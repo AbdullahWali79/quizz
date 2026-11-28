@@ -111,12 +111,13 @@
   "rounds": [
     {
       "roundNumber": 1,
-      "title": "Battle of Brains — Combined Grand Quiz",
-      "stageBadge": "Official Single Round • All 7 CS Subjects",
+      "title": "Single Combined Grand Quiz (All 7 CS Subjects)",
+      "stageBadge": "Official Championship Round • 7 CS Subjects",
       "timeLimitSeconds": 15,
       "questionsCount": 14,
       "markingCorrect": 1,
       "markingNegative": 0,
+      "qualificationRule": "Highest overall score determines the Champion of Battle of Brains.",
       "strictRule": "Strict 15 seconds per question. Answers will NOT be accepted after timer expires.",
       "isActive": true,
       "isCompleted": false
@@ -197,6 +198,29 @@
   },
   "participants": [
     {
+      "id": "BOB-2026-249",
+      "fullName": "Test Candidate 9696",
+      "studentId": "STU-9612",
+      "mobile": "0300969612",
+      "phone": "0300969612",
+      "email": "test9696@comsats.edu.pk",
+      "universityName": "COMSATS University Islamabad",
+      "campus": "Islamabad Campus",
+      "region": "Federal Capital",
+      "department": "Computer Science",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "passwordHash": "$2b$10$K41znMP9RO4HEVFjEVbvae/k5y.UkJ6hpgCGtgVlZLx4uqsIa1LWi",
+      "registrationStatus": "Rejected",
+      "status": "Rejected",
+      "role": "Participant",
+      "rulesAccepted": true,
+      "teamId": null,
+      "registeredAt": "2026-11-28T15:04:01.028Z",
+      "adminNotes": "Disciplinary review",
+      "updatedAt": "2026-11-28T15:04:01.178Z"
+    },
+    {
       "id": "BOB-2026-985",
       "fullName": "Alpha Leader",
       "studentId": "LEAD-0449",
@@ -215,7 +239,8 @@
       "rulesAccepted": true,
       "isTeamLeader": true,
       "registeredAt": "2026-11-11T18:03:40.658Z",
-      "teamId": "TEAM-220659"
+      "teamId": "TEAM-220659",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-954",
@@ -236,7 +261,8 @@
       "rulesAccepted": true,
       "teamId": "TEAM-159491",
       "isTeamLeader": false,
-      "registeredAt": "2026-11-11T17:12:39.941Z"
+      "registeredAt": "2026-11-11T17:12:39.941Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-847",
@@ -257,7 +283,8 @@
       "rulesAccepted": true,
       "isTeamLeader": true,
       "registeredAt": "2026-11-11T17:12:39.491Z",
-      "teamId": "TEAM-159491"
+      "teamId": "TEAM-159491",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-815",
@@ -277,7 +304,8 @@
       "role": "Participant",
       "rulesAccepted": true,
       "teamId": null,
-      "registeredAt": "2026-11-11T17:12:38.675Z"
+      "registeredAt": "2026-11-11T17:12:38.675Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-399",
@@ -302,7 +330,8 @@
       "partnerEmail": null,
       "partnerDepartment": null,
       "partnerPairedAt": null,
-      "teamId": null
+      "teamId": null,
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-531",
@@ -327,7 +356,8 @@
       "partnerEmail": null,
       "partnerDepartment": null,
       "partnerPairedAt": null,
-      "teamId": null
+      "teamId": null,
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-446",
@@ -347,7 +377,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-06T13:51:22.016Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-06T13:51:22.094Z"
+      "updatedAt": "2026-11-06T13:51:22.094Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-539",
@@ -365,7 +396,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:51:21.445Z"
+      "registeredAt": "2026-11-06T13:51:21.445Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-661",
@@ -383,7 +415,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:50:48.170Z"
+      "registeredAt": "2026-11-06T13:50:48.170Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-149",
@@ -401,7 +434,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:50:48.086Z"
+      "registeredAt": "2026-11-06T13:50:48.086Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-564",
@@ -419,7 +453,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:50:48.022Z"
+      "registeredAt": "2026-11-06T13:50:48.022Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-503",
@@ -437,7 +472,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:50:47.960Z"
+      "registeredAt": "2026-11-06T13:50:47.960Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-523",
@@ -455,7 +491,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:50:47.534Z"
+      "registeredAt": "2026-11-06T13:50:47.534Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-172",
@@ -473,7 +510,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:49:51.458Z"
+      "registeredAt": "2026-11-06T13:49:51.458Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-728",
@@ -498,7 +536,8 @@
       "partnerEmail": null,
       "partnerDepartment": null,
       "partnerPairedAt": null,
-      "teamId": null
+      "teamId": null,
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-948",
@@ -523,7 +562,8 @@
       "partnerEmail": null,
       "partnerDepartment": null,
       "partnerPairedAt": null,
-      "teamId": null
+      "teamId": null,
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-796",
@@ -543,7 +583,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-06T13:39:16.667Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-06T13:39:16.766Z"
+      "updatedAt": "2026-11-06T13:39:16.766Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-581",
@@ -561,7 +602,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-06T13:39:15.956Z"
+      "registeredAt": "2026-11-06T13:39:15.956Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-115",
@@ -586,7 +628,8 @@
       "partnerEmail": "tst-a-2593@student.comsats.edu.pk",
       "partnerDepartment": "BS Computer Science",
       "partnerPairedAt": "2026-11-06T13:39:03.184Z",
-      "teamId": "TEAM-1793972343184-134"
+      "teamId": "TEAM-1793972343184-134",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-273",
@@ -611,7 +654,8 @@
       "partnerEmail": "tst-b-2593@student.comsats.edu.pk",
       "partnerDepartment": "BS Software Engineering",
       "partnerPairedAt": "2026-11-06T13:39:03.184Z",
-      "teamId": "TEAM-1793972343184-134"
+      "teamId": "TEAM-1793972343184-134",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-918",
@@ -631,7 +675,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-05T17:00:12.308Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-05T17:00:12.491Z"
+      "updatedAt": "2026-11-05T17:00:12.491Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-593",
@@ -649,7 +694,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T17:00:10.520Z"
+      "registeredAt": "2026-11-05T17:00:10.520Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-164",
@@ -669,7 +715,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-05T16:49:33.636Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-05T16:49:33.760Z"
+      "updatedAt": "2026-11-05T16:49:33.760Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-512",
@@ -687,7 +734,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T16:49:32.828Z"
+      "registeredAt": "2026-11-05T16:49:32.828Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-371",
@@ -707,7 +755,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-05T16:41:34.685Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-05T16:41:34.805Z"
+      "updatedAt": "2026-11-05T16:41:34.805Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-695",
@@ -725,7 +774,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T16:41:33.941Z"
+      "registeredAt": "2026-11-05T16:41:33.941Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-509",
@@ -745,7 +795,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-05T16:24:46.582Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-05T16:24:46.661Z"
+      "updatedAt": "2026-11-05T16:24:46.661Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-760",
@@ -763,7 +814,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T16:24:46.079Z"
+      "registeredAt": "2026-11-05T16:24:46.079Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-859",
@@ -783,7 +835,8 @@
       "rulesAccepted": true,
       "registeredAt": "2026-11-05T16:00:53.369Z",
       "adminNotes": "Documents verified at desk",
-      "updatedAt": "2026-11-05T16:00:53.455Z"
+      "updatedAt": "2026-11-05T16:00:53.455Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-272",
@@ -801,7 +854,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T16:00:52.944Z"
+      "registeredAt": "2026-11-05T16:00:52.944Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-274",
@@ -819,7 +873,8 @@
       "registrationStatus": "Approved",
       "role": "Participant",
       "rulesAccepted": true,
-      "registeredAt": "2026-11-05T15:44:28.525Z"
+      "registeredAt": "2026-11-05T15:44:28.525Z",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-101",
@@ -829,7 +884,9 @@
       "phone": "+92 300 1234567",
       "department": "Computer Science",
       "semester": "6th Semester",
-      "registeredAt": "2026-11-01T10:00:00.000Z"
+      "registeredAt": "2026-11-01T10:00:00.000Z",
+      "registrationStatus": "Approved",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-102",
@@ -839,7 +896,9 @@
       "phone": "+92 301 2345678",
       "department": "Software Engineering",
       "semester": "4th Semester",
-      "registeredAt": "2026-11-01T11:30:00.000Z"
+      "registeredAt": "2026-11-01T11:30:00.000Z",
+      "registrationStatus": "Approved",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-103",
@@ -849,7 +908,9 @@
       "phone": "+92 302 3456789",
       "department": "Artificial Intelligence",
       "semester": "4th Semester",
-      "registeredAt": "2026-11-02T09:15:00.000Z"
+      "registeredAt": "2026-11-02T09:15:00.000Z",
+      "registrationStatus": "Approved",
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-4457",
@@ -894,7 +955,8 @@
           "pairedAt": "2026-11-07T15:14:34.974Z",
           "teamId": "TEAM-SP24BCS272"
         }
-      ]
+      ],
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-4657",
@@ -920,7 +982,8 @@
       "partnerDepartment": "Software Engineering",
       "partnerPairedAt": "2026-11-07T15:14:34.709Z",
       "teamId": "TEAM-SP24BCS272",
-      "teamMembers": []
+      "teamMembers": [],
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-4816",
@@ -946,7 +1009,8 @@
       "partnerDepartment": null,
       "partnerPairedAt": null,
       "teamId": null,
-      "teamMembers": []
+      "teamMembers": [],
+      "status": "Verified"
     },
     {
       "id": "BOB-2026-4931",
@@ -972,7 +1036,8 @@
       "partnerDepartment": "Software Engineering",
       "partnerPairedAt": "2026-11-07T15:14:34.974Z",
       "teamId": "TEAM-SP24BCS272",
-      "teamMembers": []
+      "teamMembers": [],
+      "status": "Verified"
     }
   ],
   "questions": [
@@ -991,6 +1056,7 @@
       ],
       "correct": 1,
       "explanation": "The ampersand (&) operator returns the memory address of its operand.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1009,6 +1075,7 @@
       ],
       "correct": 1,
       "explanation": "A base case specifies the terminating condition to stop further self-calls, preventing infinite recursion.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1027,6 +1094,7 @@
       ],
       "correct": 1,
       "explanation": "continue bypasses remaining statements in the current iteration and passes control to the loop update/condition.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1045,6 +1113,7 @@
       ],
       "correct": 1,
       "explanation": "*ptr dereferences the pointer to access the actual value stored at the referenced memory address.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1063,6 +1132,7 @@
       ],
       "correct": 1,
       "explanation": "malloc(size_t size) allocates the requested bytes of raw, uninitialized memory on the heap.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1081,6 +1151,7 @@
       ],
       "correct": 1,
       "explanation": "A static local variable retains its value between multiple function invocations throughout program lifetime.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1099,6 +1170,7 @@
       ],
       "correct": 1,
       "explanation": "int *arr = new int[10]; allocates 10 integers on the heap and assigns the base address to ptr arr.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1117,6 +1189,7 @@
       ],
       "correct": 1,
       "explanation": "Method Overriding occurs when a child class provides a new implementation of an inherited virtual method with identical signature.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1135,6 +1208,7 @@
       ],
       "correct": 1,
       "explanation": "Without a virtual base destructor, deleting a derived object via a base pointer leads to undefined behavior / resource leaks as the derived destructor won't be called.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1153,6 +1227,7 @@
       ],
       "correct": 1,
       "explanation": "Virtual base classes ensure that only one instance of the grandparent base class is shared across multiple derived inheritance paths.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1171,6 +1246,7 @@
       ],
       "correct": 1,
       "explanation": "Encapsulation hides the internal state of an object and exposes functionality through public interfaces.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1189,6 +1265,7 @@
       ],
       "correct": 1,
       "explanation": "A pure virtual function (= 0) renders a class abstract, preventing direct instantiation.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1207,6 +1284,7 @@
       ],
       "correct": 0,
       "explanation": "A friend function is granted special access to private and protected members of the class granting friendship.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1225,6 +1303,7 @@
       ],
       "correct": 1,
       "explanation": "The Open/Closed Principle dictates that code should allow new behavior to be added without modifying existing tested code.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1243,6 +1322,7 @@
       ],
       "correct": 1,
       "explanation": "A balanced BST like an AVL tree maintains a maximum height of O(log n), ensuring searches take at most O(log n) comparisons in the worst case.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1261,6 +1341,7 @@
       ],
       "correct": 1,
       "explanation": "QuickSort partitions the array around a pivot in O(n) and recurses in O(log n) tree depth on average, yielding O(n log n).",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1279,6 +1360,7 @@
       ],
       "correct": 1,
       "explanation": "BFS explores graph vertices level by level, necessitating a FIFO Queue structure.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1297,6 +1379,7 @@
       ],
       "correct": 1,
       "explanation": "Linear probing increments the probe index by 1 on each collision until an open bucket is found.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1315,6 +1398,7 @@
       ],
       "correct": 1,
       "explanation": "Kruskal's algorithm sorts edges by weight and iteratively adds non-cycle-forming edges using Disjoint-Set Union.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1333,6 +1417,7 @@
       ],
       "correct": 1,
       "explanation": "Removing root and percolating down (heapify) to restore min-heap invariant requires O(log n) time.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1351,6 +1436,7 @@
       ],
       "correct": 1,
       "explanation": "Operands are pushed onto a LIFO Stack; when an operator is encountered, operands are popped and evaluated.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1369,6 +1455,7 @@
       ],
       "correct": 2,
       "explanation": "3NF is satisfied if the relation is in 2NF and every non-prime attribute is non-transitively dependent on candidate keys.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1387,6 +1474,7 @@
       ],
       "correct": 2,
       "explanation": "Isolation prevents concurrent transactions from seeing uncommitted or intermediate states of one another.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1405,6 +1493,7 @@
       ],
       "correct": 1,
       "explanation": "In B+ Trees, internal nodes only store index keys, and leaf nodes contain data pointers linked in a doubly-linked list for fast range queries.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1423,6 +1512,7 @@
       ],
       "correct": 0,
       "explanation": "WHERE filters individual rows prior to grouping; HAVING applies conditional filtering to aggregated group results.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1441,6 +1531,7 @@
       ],
       "correct": 1,
       "explanation": "Referential integrity guarantees that foreign key relationships between tables remain consistent without orphaned rows.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1459,6 +1550,7 @@
       ],
       "correct": 0,
       "explanation": "Strict Two-Phase Locking ensures transactions acquire all locks before releasing any locks, preventing cascading aborts.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1477,6 +1569,7 @@
       ],
       "correct": 1,
       "explanation": "A LEFT JOIN preserves every row from the left relation, filling unmatched right attributes with NULL values.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1495,6 +1588,7 @@
       ],
       "correct": 1,
       "explanation": "ARP operates between Network Layer (Layer 3) and Data Link Layer (Layer 2) to resolve 32-bit IPv4 addresses into 48-bit physical MAC addresses.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1513,6 +1607,7 @@
       ],
       "correct": 1,
       "explanation": "Client sends SYN, server responds with SYN-ACK, and client completes connection with ACK.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1531,6 +1626,7 @@
       ],
       "correct": 1,
       "explanation": "Port 443 is universally standardized for HTTPS over TLS/SSL.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1549,6 +1645,7 @@
       ],
       "correct": 1,
       "explanation": "A /26 subnet leaves 6 host bits (2^6 = 64). Subtracting 2 for network address and broadcast address yields 62 usable host addresses.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1567,6 +1664,7 @@
       ],
       "correct": 1,
       "explanation": "DNS name resolution uses UDP port 53 for fast, lightweight question-and-answer exchanges.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1585,6 +1683,7 @@
       ],
       "correct": 0,
       "explanation": "The TCP sliding window allows the receiver to advertise its available buffer space (rwnd) in every acknowledgment header.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1603,6 +1702,7 @@
       ],
       "correct": 1,
       "explanation": "OSPF is a link-state routing protocol that constructs complete network topology graphs and runs Dijkstra's algorithm to compute routing tables.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1621,6 +1721,7 @@
       ],
       "correct": 1,
       "explanation": "MVC isolates application business logic (Model) from UI presentation (View) and user input routing (Controller).",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1639,6 +1740,7 @@
       ],
       "correct": 1,
       "explanation": "Sprint Retrospective allows the Scrum team to inspect people, relationships, processes, and tools, creating an improvement plan for the next sprint.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1657,6 +1759,7 @@
       ],
       "correct": 0,
       "explanation": "Equivalence Partitioning divides input domains into classes where all elements are assumed to produce equivalent behavior, forming a core black-box technique.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1675,6 +1778,7 @@
       ],
       "correct": 1,
       "explanation": "High cohesion ensures a module focuses tightly on one job, while loose coupling minimizes inter-module dependencies.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1693,6 +1797,7 @@
       ],
       "correct": 1,
       "explanation": "Cyclomatic complexity M = E - N + 2P computes the number of independent basis paths required to thoroughly test a program.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1711,6 +1816,7 @@
       ],
       "correct": 0,
       "explanation": "Continuous Integration automates code merging, building, and automated test execution to detect bugs early.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1729,6 +1835,7 @@
       ],
       "correct": 1,
       "explanation": "Regression testing ensures that new bug fixes or code changes have not introduced unintended defects into existing functionality.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1747,6 +1854,7 @@
       ],
       "correct": 2,
       "explanation": "For deadlock to occur, resources must be non-preemptive. If preemption is allowed, deadlock cannot form.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1765,6 +1873,7 @@
       ],
       "correct": 0,
       "explanation": "Thrashing occurs when the active working sets of processes exceed physical memory capacity, driving page fault rates to near 100%.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1783,6 +1892,7 @@
       ],
       "correct": 1,
       "explanation": "When time quantum is longer than the burst times of processes, each process runs to completion, matching FCFS behavior.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1801,6 +1911,7 @@
       ],
       "correct": 0,
       "explanation": "A Mutex enforces strict lock ownership where the thread that locks must unlock it. A counting semaphore manages access to finite instances of a resource.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1819,6 +1930,7 @@
       ],
       "correct": 0,
       "explanation": "Dijkstra's Banker's Algorithm simulates resource allocation to check for safe sequences before granting resource requests.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1837,6 +1949,7 @@
       ],
       "correct": 1,
       "explanation": "Context switching saves program counters, CPU registers, and process control blocks (PCBs) to swap CPU execution between tasks.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     },
@@ -1855,11 +1968,239 @@
       ],
       "correct": 0,
       "explanation": "The TLB is a high-speed associative hardware cache that caches recent virtual-to-physical page table translations, avoiding multiple memory lookups.",
+      "isTieBreaker": false,
       "version": 1,
       "isActive": true
     }
   ],
   "attempts": [
+    {
+      "id": "ATT-1-STU-9612-1795878241148",
+      "attemptNumber": 1,
+      "studentId": "STU-9612",
+      "studentName": "Test Candidate 9696",
+      "roundNumber": 1,
+      "startedAt": "2026-11-28T15:04:01.148Z",
+      "expiresAt": "2026-11-28T15:07:41.148Z",
+      "finishedAt": null,
+      "status": "in_progress",
+      "score": 0,
+      "allocatedQuestionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DSA-02",
+        "DBMS-01",
+        "DBMS-02",
+        "CN-01",
+        "CN-02",
+        "SE-01",
+        "SE-02",
+        "OS-01",
+        "OS-02"
+      ],
+      "allocatedQuestions": [
+        {
+          "id": "PF-01",
+          "order": 1,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ]
+        },
+        {
+          "id": "PF-02",
+          "order": 2,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ]
+        },
+        {
+          "id": "OOP-01",
+          "order": 3,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ]
+        },
+        {
+          "id": "OOP-02",
+          "order": 4,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ]
+        },
+        {
+          "id": "DSA-01",
+          "order": 5,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ]
+        },
+        {
+          "id": "DSA-02",
+          "order": 6,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the optimal average-case time complexity of QuickSort algorithm with random pivot selection?",
+          "options": [
+            "O(n)",
+            "O(n log n)",
+            "O(n^2)",
+            "O(log n)"
+          ]
+        },
+        {
+          "id": "DBMS-01",
+          "order": 7,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ]
+        },
+        {
+          "id": "DBMS-02",
+          "order": 8,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "In the ACID model of database transactions, which property ensures that concurrent execution of transactions results in a state equivalent to serial execution?",
+          "options": [
+            "Atomicity",
+            "Consistency",
+            "Isolation",
+            "Durability"
+          ]
+        },
+        {
+          "id": "CN-01",
+          "order": 9,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ]
+        },
+        {
+          "id": "CN-02",
+          "order": 10,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "What is the standard packet sequence exchanged between client and server during a TCP Three-Way Handshake?",
+          "options": [
+            "ACK -> SYN -> SYN-ACK",
+            "SYN -> SYN-ACK -> ACK",
+            "FIN -> ACK -> FIN-ACK",
+            "RST -> SYN -> ACK"
+          ]
+        },
+        {
+          "id": "SE-01",
+          "order": 11,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ]
+        },
+        {
+          "id": "SE-02",
+          "order": 12,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Easy",
+          "question": "What is the primary objective of a 'Sprint Retrospective' ceremony in Agile Scrum?",
+          "options": [
+            "To demonstrate working software to stakeholders",
+            "To inspect how the last sprint went and plan team process improvements",
+            "To estimate user story story-points",
+            "To assign daily programming tasks to individual coders"
+          ]
+        },
+        {
+          "id": "OS-01",
+          "order": 13,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ]
+        },
+        {
+          "id": "OS-02",
+          "order": 14,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "In virtual memory management, what phenomenon occurs when a system spends more time servicing page faults and paging than executing actual instructions?",
+          "options": [
+            "Thrashing",
+            "Internal Fragmentation",
+            "Deadlock",
+            "Starvation"
+          ]
+        }
+      ],
+      "answers": []
+    },
     {
       "id": "ATT-1-TEST-1287-1793973081735",
       "studentId": "TEST-1287",
@@ -4516,6 +4857,24 @@
     }
   ],
   "notifications": [
+    {
+      "id": "NOTIF-1795878241185-873",
+      "studentId": "STU-9612",
+      "title": "Registration Status Update: Rejected",
+      "message": "Your registration status is now Rejected. Note: Disciplinary review",
+      "type": "error",
+      "isRead": false,
+      "createdAt": "2026-11-28T15:04:01.185Z"
+    },
+    {
+      "id": "NOTIF-1795878241111-474",
+      "studentId": "STU-9612",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. Note: Verified credentials",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-11-28T15:04:01.111Z"
+    },
     {
       "id": "NOTIF-1794064474990-236",
       "studentId": "MEMBER-3-1794064474912",
@@ -13359,6 +13718,51 @@
   ],
   "auditLogs": [
     {
+      "id": "LOG-1795878241192-939",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-249",
+      "details": {
+        "status": "Rejected",
+        "notes": "Disciplinary review"
+      },
+      "timestamp": "2026-11-28T15:04:01.192Z"
+    },
+    {
+      "id": "LOG-1795878241155-348",
+      "actor": "STU-9612",
+      "action": "QUIZ_ATTEMPT_STARTED",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-1-STU-9612-1795878241148",
+      "details": {
+        "count": 14,
+        "attemptNumber": 1
+      },
+      "timestamp": "2026-11-28T15:04:01.155Z"
+    },
+    {
+      "id": "LOG-1795878241121-140",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-249",
+      "details": {
+        "status": "Approved",
+        "notes": "Verified credentials"
+      },
+      "timestamp": "2026-11-28T15:04:01.121Z"
+    },
+    {
+      "id": "LOG-1795878241087-577",
+      "actor": "admin@comsats.edu.pk",
+      "action": "ADMIN_LOGIN",
+      "targetType": "auth",
+      "targetId": "admin@comsats.edu.pk",
+      "details": {},
+      "timestamp": "2026-11-28T15:04:01.087Z"
+    },
+    {
       "id": "LOG-1794064475007-582",
       "actor": "SP24-BCS-272",
       "action": "TEAM_MEMBER_ADDED",
@@ -18523,5 +18927,17 @@
       "version": 1,
       "isActive": true
     }
-  ]
+  ],
+  "buzzerState": {
+    "round": 4,
+    "activeQuestionIndex": 0,
+    "lockedStudentId": null,
+    "status": "idle"
+  },
+  "rapidFireState": {
+    "status": "idle"
+  },
+  "encryptedDocuments": [],
+  "documentSecurityLogs": [],
+  "retakePermissions": []
 }

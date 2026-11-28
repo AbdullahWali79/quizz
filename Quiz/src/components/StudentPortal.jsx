@@ -84,6 +84,7 @@ import {
   apiGetScheduleStatus,
   apiSendStudentHeartbeat,
   apiStudentLogout,
+  apiGetMe,
   apiGetNextAIPracticeQuestion,
   apiSubmitAIPracticeAnswer,
   apiGetAIPracticeStats,
@@ -518,25 +519,80 @@ export default function StudentPortal({
   const [, setSyncTick] = useState(0);
   useEffect(() => {
     const handleStorageUpdate = (e) => {
-      if (e.key === 'bob_questions' || e.key?.startsWith('bob_student_results_') || e.key === 'bob_retake_permissions') {
+      if (
+        e.key === 'bob_questions' || 
+        e.key?.startsWith('bob_student_results_') || 
+        e.key === 'bob_retake_permissions' ||
+        e.key === 'bob_participants_updated' ||
+        e.key === 'bob_registered_participants_v2' ||
+        e.key === 'bob_student_session'
+      ) {
         setSyncTick((prev) => prev + 1);
         checkRetakeStatus(1);
+        loadStudentDashboardData();
       }
     };
+    const handleCustomSync = () => {
+      loadStudentDashboardData();
+    };
     window.addEventListener('storage', handleStorageUpdate);
-    return () => window.removeEventListener('storage', handleStorageUpdate);
+    window.addEventListener('bob_participants_updated', handleCustomSync);
+    window.addEventListener('bob_student_status_changed', handleCustomSync);
+    return () => {
+      window.removeEventListener('storage', handleStorageUpdate);
+      window.removeEventListener('bob_participants_updated', handleCustomSync);
+      window.removeEventListener('bob_student_status_changed', handleCustomSync);
+    };
   }, [currentUser]);
+
+  // Periodic background check so when Admin approves, dashboard updates live within seconds
+  useEffect(() => {
+    if (!isOpen || !currentUser) return;
+    const interval = setInterval(() => {
+      loadStudentDashboardData();
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [isOpen, Boolean(currentUser)]);
 
   const loadStudentDashboardData = async () => {
     try {
-      const [statusData, annList, notifList, lbData, questionList, scheduleRes] = await Promise.all([
+      const [statusData, annList, notifList, lbData, questionList, scheduleRes, meRes] = await Promise.all([
         apiGetStudentQuizStatus(),
         apiGetAnnouncements(),
         apiGetNotifications(),
         apiGetLeaderboard(),
         apiGetQuestions(),
         apiGetScheduleStatus(),
+        apiGetMe(),
       ]);
+
+      // Always synchronize latest approval and registration status directly from backend
+      if (meRes && meRes.user) {
+        const latestStatus = meRes.user.registrationStatus || meRes.user.status || 'Pending';
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          const updated = {
+            ...prev,
+            ...meRes.user,
+            registrationStatus: latestStatus,
+            status: meRes.user.status || (latestStatus === 'Approved' ? 'Verified' : 'Pending'),
+          };
+          setLoggedInStudent(updated);
+          return updated;
+        });
+      } else if (statusData?.studentApproval) {
+        const latestStatus = statusData.studentApproval.status || 'Pending';
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          const updated = {
+            ...prev,
+            registrationStatus: latestStatus,
+            status: latestStatus === 'Approved' ? 'Verified' : 'Pending',
+          };
+          setLoggedInStudent(updated);
+          return updated;
+        });
+      }
 
       if (statusData) {
         setStudentStatus(statusData);
@@ -761,8 +817,8 @@ export default function StudentPortal({
             department: 'Software Engineering',
             degreeProgram: 'BS Software Engineering',
             semester: '4th Semester',
-            registrationStatus: 'Approved',
-            status: 'Verified',
+            registrationStatus: 'Pending',
+            status: 'Pending',
             isOnline: true,
             lastLoginAt: new Date().toISOString(),
             teamMembers: [],
@@ -811,8 +867,8 @@ export default function StudentPortal({
           department: 'Software Engineering',
           degreeProgram: 'BS Software Engineering',
           semester: '4th Semester',
-          registrationStatus: 'Approved',
-          status: 'Verified',
+          registrationStatus: 'Pending',
+          status: 'Pending',
           isOnline: true,
           lastLoginAt: new Date().toISOString(),
           teamMembers: [],
@@ -1742,9 +1798,27 @@ export default function StudentPortal({
                     <h2 className="text-2xl sm:text-3xl font-heading font-black text-white">
                       Welcome, {currentUser.fullName}!
                     </h2>
-                    <p className="text-xs sm:text-sm text-sky-100 font-medium mt-1 max-w-xl">
-                      Student ID: <span className="font-mono text-white underline font-black">{currentUser.studentId}</span> • {currentUser.degreeProgram || currentUser.department} ({currentUser.semester || '4th Semester'})
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                      <p className="text-xs sm:text-sm text-sky-100 font-medium">
+                        Student ID: <span className="font-mono text-white underline font-black">{currentUser.studentId}</span> • {currentUser.degreeProgram || currentUser.department} ({currentUser.semester || '4th Semester'})
+                      </p>
+                      {(currentUser.registrationStatus || studentStatus?.registrationStatus || 'Pending') === 'Approved' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 inline-flex items-center gap-1.5 shadow-sm">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>Tournament Approved</span>
+                        </span>
+                      ) : (currentUser.registrationStatus || studentStatus?.registrationStatus) === 'Rejected' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/20 text-rose-200 border border-rose-400/40 inline-flex items-center gap-1.5 shadow-sm">
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-300" />
+                          <span>Registration Rejected</span>
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40 inline-flex items-center gap-1.5 shadow-sm">
+                          <Clock className="w-3.5 h-3.5 text-amber-300" />
+                          <span>Pending Admin Approval</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3">
@@ -3169,7 +3243,13 @@ export default function StudentPortal({
                   const isStopped = currentAccessState === 'STOPPED';
                   const isNoQuestions = currentAccessState === 'NO_QUESTIONS';
 
-                  const isEligible = !currentUser || (currentUser.registrationStatus !== 'Rejected' && currentUser.status !== 'Rejected');
+                  const regStatus = currentUser?.registrationStatus || studentStatus?.registrationStatus || studentStatus?.studentApproval?.status || 'Pending';
+                  const isApproved = regStatus === 'Approved';
+                  const isPending = regStatus === 'Pending';
+                  const isRejected = regStatus === 'Rejected';
+                  const isCorrection = regStatus === 'Correction_Requested';
+
+                  const isEligible = isApproved;
                   const canStartQuiz = isLive && isEligible && (!hasCompletedAttempt || retakePermissionInfo?.hasPermission);
 
                   return (
@@ -3295,11 +3375,47 @@ export default function StudentPortal({
                       </div>
 
                       {/* Attempt Status Notifications */}
-                      {!isEligible && (
+                      {isPending && (
+                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1.5 animate-fadeIn">
+                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
+                            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                            <span>REGISTRATION PENDING ADMIN APPROVAL</span>
+                          </div>
+                          <p className="text-xs text-amber-800 font-medium">
+                            Your student registration is awaiting administrator approval for tournament rounds. Once approved, tournament access will unlock automatically.
+                          </p>
+                        </div>
+                      )}
+
+                      {isRejected && (
                         <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
                           <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>STUDENT ACCOUNT NOT ELIGIBLE</span>
+                            <span>REGISTRATION NOT APPROVED / REJECTED</span>
+                          </div>
+                          <p className="text-xs text-rose-800 font-medium">
+                            Your student registration has been rejected for tournament rounds. Please contact the tournament administrator.
+                          </p>
+                        </div>
+                      )}
+
+                      {isCorrection && (
+                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-purple-50 border-2 border-purple-300 text-center space-y-1.5 animate-fadeIn">
+                          <div className="flex items-center justify-center gap-2 text-purple-900 font-bold text-xs sm:text-sm">
+                            <AlertCircle className="w-4 h-4 text-purple-600 shrink-0" />
+                            <span>CORRECTION REQUESTED ON REGISTRATION</span>
+                          </div>
+                          <p className="text-xs text-purple-800 font-medium">
+                            The administrator has requested corrections to your registration details before you can enter tournament rounds.
+                          </p>
+                        </div>
+                      )}
+
+                      {!isEligible && !isPending && !isRejected && !isCorrection && (
+                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
+                          <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <span>STUDENT ACCOUNT NOT APPROVED</span>
                           </div>
                           <p className="text-xs text-rose-800 font-medium">
                             Your registration status does not permit quiz participation. Please contact the administrator.
@@ -3387,8 +3503,14 @@ export default function StudentPortal({
                             <span>
                               {hasCompletedAttempt && !retakePermissionInfo?.hasPermission
                                 ? 'ATTEMPT COMPLETED – LOCKED'
+                                : isPending
+                                ? 'REGISTRATION PENDING APPROVAL'
+                                : isRejected
+                                ? 'REGISTRATION REJECTED'
+                                : isCorrection
+                                ? 'CORRECTION REQUIRED'
                                 : !isEligible
-                                ? 'STUDENT NOT ELIGIBLE'
+                                ? 'STUDENT NOT APPROVED'
                                 : isNotPublished
                                 ? 'QUIZ NOT PUBLISHED'
                                 : isNotActivated

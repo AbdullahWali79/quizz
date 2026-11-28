@@ -214,6 +214,11 @@ export default function RegistrationManager({ isDark }) {
         setStatusMessage({ text: `Registration status updated to ${status}!`, isError: false });
         fetchRegistrations();
         setActionPrompt(null);
+        try {
+          localStorage.setItem('bob_participants_updated', Date.now().toString());
+          window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+          window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id, status } }));
+        } catch {}
       } else {
         setStatusMessage({ text: res.error || 'Status update failed.', isError: true });
       }

@@ -1943,8 +1943,12 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                   <span className="text-blue-300 font-bold block">{successIndividual.semester || '4th Semester'}</span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[11px]">Status:</span>
-                  <span className="text-emerald-400 font-bold block">Approved</span>
+                  <span className="text-slate-400 block text-[11px]">Tournament Status:</span>
+                  {(successIndividual.registrationStatus || successIndividual.status || 'Pending') === 'Approved' ? (
+                    <span className="text-emerald-400 font-bold block">Approved</span>
+                  ) : (
+                    <span className="text-amber-400 font-bold block">Pending Admin Approval</span>
+                  )}
                 </div>
               </div>
             </div>

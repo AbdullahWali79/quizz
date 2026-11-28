@@ -219,7 +219,8 @@ export async function apiStudentRegister(formData) {
       ...formData,
       studentId: cleanId,
       email: cleanEmail,
-      status: 'Verified',
+      status: 'Pending',
+      registrationStatus: 'Pending',
       registeredAt: new Date().toISOString(),
     };
 
@@ -314,7 +315,8 @@ export async function apiStudentLogin(identifier, password) {
           teamId: teamMatch.id,
           teamName: teamMatch.name,
           role: 'Participant',
-          status: 'Verified',
+          status: 'Pending',
+      registrationStatus: 'Pending',
         };
       }
     }
@@ -353,7 +355,8 @@ export async function apiStudentLogin(identifier, password) {
         semester: '4th Semester',
         password: password || 'Student@123',
         registrationStatus: 'Approved',
-        status: 'Verified',
+        status: 'Pending',
+      registrationStatus: 'Pending',
         isOnline: true,
         lastLoginAt: new Date().toISOString(),
         rulesAccepted: true,
@@ -570,8 +573,70 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
     });
     const data = await safeJson(res);
     if (!res.ok) throw new Error(data.error || 'Failed to update status.');
+
+    // Keep localStorage synchronized for student session if applicable
+    try {
+      const cleanId = String(id).trim().toLowerCase();
+      const participants = getStoredParticipants() || [];
+      const idx = participants.findIndex((p) =>
+        (p.id && String(p.id).trim().toLowerCase() === cleanId) ||
+        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
+      );
+      if (idx >= 0) {
+        participants[idx].registrationStatus = status;
+        participants[idx].status = status === 'Approved' ? 'Verified' : status;
+        if (notes) participants[idx].adminNotes = notes;
+        saveStoredParticipants(participants);
+      }
+      const logged = getLoggedInStudent();
+      if (logged && (
+        (logged.id && String(logged.id).trim().toLowerCase() === cleanId) ||
+        (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId)
+      )) {
+        setLoggedInStudent({
+          ...logged,
+          registrationStatus: status,
+          status: status === 'Approved' ? 'Verified' : status,
+          adminNotes: notes || logged.adminNotes,
+        });
+      }
+      localStorage.setItem('bob_participants_updated', Date.now().toString());
+      window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+      window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id, status } }));
+    } catch {}
+
     return { success: true, participant: data.participant };
   } catch (err) {
+    // Offline / fallback handling
+    try {
+      const cleanId = String(id).trim().toLowerCase();
+      const participants = getStoredParticipants() || [];
+      const idx = participants.findIndex((p) =>
+        (p.id && String(p.id).trim().toLowerCase() === cleanId) ||
+        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
+      );
+      if (idx >= 0) {
+        participants[idx].registrationStatus = status;
+        participants[idx].status = status === 'Approved' ? 'Verified' : status;
+        if (notes) participants[idx].adminNotes = notes;
+        saveStoredParticipants(participants);
+        const logged = getLoggedInStudent();
+        if (logged && (
+          (logged.id && String(logged.id).trim().toLowerCase() === cleanId) ||
+          (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId)
+        )) {
+          setLoggedInStudent({
+            ...logged,
+            registrationStatus: status,
+            status: status === 'Approved' ? 'Verified' : status,
+          });
+        }
+        localStorage.setItem('bob_participants_updated', Date.now().toString());
+        window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+        window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id, status } }));
+        return { success: true, participant: participants[idx] };
+      }
+    } catch {}
     return { success: false, error: err.message };
   }
 }
@@ -1824,7 +1889,8 @@ export async function apiRegisterIndividual(formData) {
       mobile: formData.mobile,
       phone: formData.mobile,
       email: `${cleanMobile || 'student'}@student.bob.pk`,
-      status: 'Verified',
+      status: 'Pending',
+      registrationStatus: 'Pending',
       registeredAt: new Date().toISOString(),
     };
     saveParticipant(newParticipant);

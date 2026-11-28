@@ -1228,7 +1228,8 @@ app.post('/api/auth/register-individual', (req, res) => {
     degreeProgram: (degreeProgram || 'BS Computer Science').trim(),
     semester: (semester || '4th Semester').trim(),
     passwordHash: bcrypt.hashSync(password, 10),
-    registrationStatus: 'Approved',
+    registrationStatus: 'Pending',
+    status: 'Pending',
     role: 'Participant',
     rulesAccepted: true,
     teamId: null,
@@ -1332,7 +1333,8 @@ app.post('/api/auth/register-student', (req, res) => {
     degreeProgram: (degreeProgram || 'BS Computer Science').trim(),
     semester: (semester || '4th Semester').trim(),
     passwordHash: bcrypt.hashSync(password, 8),
-    registrationStatus: 'Approved', // Auto-approved or pending per config
+    registrationStatus: 'Pending',
+    status: 'Pending',
     role: 'Participant',
     rulesAccepted: true,
     registeredAt: new Date().toISOString(),
@@ -1459,8 +1461,8 @@ app.post('/api/auth/student-login', (req, res) => {
       degreeProgram: 'BS Software Engineering',
       semester: '4th Semester',
       passwordHash: bcrypt.hashSync(password || 'Student@123', 8),
-      registrationStatus: 'Approved',
-      status: 'Verified',
+      registrationStatus: 'Pending',
+      status: 'Pending',
       role: 'Participant',
       rulesAccepted: true,
       registeredAt: new Date().toISOString(),
@@ -1690,12 +1692,24 @@ app.get('/api/auth/me', authenticateJWT, (req, res) => {
 
   const db = readDB();
   const participants = db.participants || [];
-  const found = participants.find((p) => p.studentId === req.user.studentId);
+  const cleanSid = (req.user.studentId || '').trim().toUpperCase();
+  const cleanEmail = (req.user.email || '').trim().toLowerCase();
+  const cleanId = (req.user.id || '').trim().toUpperCase();
+
+  const found = participants.find((p) => 
+    (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
+    (p.id && p.id.trim().toUpperCase() === cleanId) ||
+    (p.email && p.email.trim().toLowerCase() === cleanEmail)
+  );
   if (!found) {
     return res.status(404).json({ error: 'User profile not found.' });
   }
 
-  const safeProfile = { ...found };
+  const safeProfile = { 
+    ...found,
+    registrationStatus: found.registrationStatus || found.status || 'Pending',
+    status: found.status || (found.registrationStatus === 'Approved' ? 'Verified' : 'Pending'),
+  };
   delete safeProfile.passwordHash;
   res.json({ role: 'participant', user: safeProfile });
 });
@@ -1782,18 +1796,33 @@ app.put('/api/registrations/:id/status', requireAdmin, (req, res) => {
 
   const db = readDB();
   const participants = db.participants || [];
-  const index = participants.findIndex((p) => p.id === id || p.studentId === id);
+  const cleanId = (id || '').trim().toLowerCase();
+  const index = participants.findIndex((p) => 
+    (p.id && p.id.trim().toLowerCase() === cleanId) || 
+    (p.studentId && p.studentId.trim().toLowerCase() === cleanId) ||
+    (p.email && p.email.trim().toLowerCase() === cleanId)
+  );
 
   if (index === -1) {
     return res.status(404).json({ error: 'Candidate registration not found.' });
   }
 
   participants[index].registrationStatus = status;
-  if (notes) participants[index].adminNotes = notes;
+  participants[index].status = status === 'Approved' ? 'Verified' : status;
+  if (notes !== undefined) participants[index].adminNotes = notes;
   participants[index].updatedAt = new Date().toISOString();
 
   db.participants = participants;
   writeDB(db);
+
+  // Directly sync to MongoDB ParticipantModel if connected
+  if (isMongoDBConnected()) {
+    ParticipantModel.findOneAndUpdate(
+      { studentId: participants[index].studentId },
+      { $set: participants[index] },
+      { upsert: true }
+    ).catch((err) => console.warn('Mongo participant status update error:', err.message));
+  }
 
   // Send in-app notification to student
   addNotification(
@@ -2284,11 +2313,46 @@ app.post('/api/quiz/start', requireParticipant, (req, res) => {
     });
   }
 
-  // 2. Check Registration Status
+  // 2. Check Registration Status & Tournament Approval
   const participants = db.participants || [];
-  const student = participants.find((p) => p.studentId === studentId);
-  if (!student || student.registrationStatus === 'Rejected') {
-    return res.status(403).json({ error: 'Your student registration is not approved for tournament rounds.' });
+  const cleanSid = (studentId || '').trim().toUpperCase();
+  const cleanEmail = (req.user.email || '').trim().toLowerCase();
+  const cleanId = (req.user.id || '').trim().toUpperCase();
+  const student = participants.find((p) => 
+    (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
+    (p.id && p.id.trim().toUpperCase() === cleanId) ||
+    (p.email && p.email.trim().toLowerCase() === cleanEmail)
+  );
+
+  if (!student) {
+    return res.status(403).json({
+      error: 'Student registration record not found. Please register or contact the administrator.',
+      isNotApproved: true,
+      registrationStatus: 'Not_Found'
+    });
+  }
+
+  const regStatus = student.registrationStatus || student.status || 'Pending';
+  if (regStatus !== 'Approved') {
+    if (regStatus === 'Pending') {
+      return res.status(403).json({
+        error: 'Your student registration is pending administrator approval for tournament rounds. Please wait for an administrator to approve your account.',
+        isPending: true,
+        registrationStatus: 'Pending',
+      });
+    }
+    if (regStatus === 'Rejected') {
+      return res.status(403).json({
+        error: 'Your student registration has been rejected for tournament rounds. ' + (student.adminNotes ? `Reason: ${student.adminNotes}` : 'Please contact the administrator.'),
+        isRejected: true,
+        registrationStatus: 'Rejected',
+      });
+    }
+    return res.status(403).json({
+      error: 'Your student registration is not approved for tournament rounds.',
+      isNotApproved: true,
+      registrationStatus: regStatus,
+    });
   }
 
   // 3. Strict One-Attempt System with Admin-Controlled Retake Permission
@@ -2633,8 +2697,26 @@ app.get('/api/quiz/my-status', requireParticipant, (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
 
-  const attempts = (db.attempts || []).filter((a) => a.studentId === studentId);
-  const results = (db.results || []).filter((r) => r.studentId === studentId);
+  const cleanSid = (studentId || '').trim().toUpperCase();
+  const cleanEmail = (req.user.email || '').trim().toLowerCase();
+  const cleanId = (req.user.id || '').trim().toUpperCase();
+  const student = (db.participants || []).find((p) => 
+    (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
+    (p.id && p.id.trim().toUpperCase() === cleanId) ||
+    (p.email && p.email.trim().toLowerCase() === cleanEmail)
+  );
+
+  const regStatus = student ? (student.registrationStatus || student.status || 'Pending') : 'Pending';
+  const isApproved = regStatus === 'Approved';
+
+  const attempts = (db.attempts || []).filter((a) => {
+    const aSid = (a.studentId || '').trim().toUpperCase();
+    return aSid === cleanSid || (student && aSid === (student.studentId || '').trim().toUpperCase());
+  });
+  const results = (db.results || []).filter((r) => {
+    const rSid = (r.studentId || '').trim().toUpperCase();
+    return rSid === cleanSid || (student && rSid === (student.studentId || '').trim().toUpperCase());
+  });
   const rounds = db.rounds || DEFAULT_ROUNDS;
 
   const totalScore = results.reduce((acc, r) => acc + (Number(r.score) || 0), 0);
@@ -2643,7 +2725,7 @@ app.get('/api/quiz/my-status', requireParticipant, (req, res) => {
   const activeRound = rounds.find((r) => r.isActive) || rounds[0];
 
   const activePermissions = (db.retakePermissions || []).filter(
-    (p) => p.studentId === studentId && p.status === 'GRANTED'
+    (p) => (p.studentId || '').trim().toUpperCase() === cleanSid && p.status === 'GRANTED'
   );
 
   const competitionAccess = getCompetitionAccessStatus(db);
@@ -2657,6 +2739,24 @@ app.get('/api/quiz/my-status', requireParticipant, (req, res) => {
 
   res.json({
     studentId,
+    registrationStatus: regStatus,
+    isApproved,
+    studentApproval: {
+      status: regStatus,
+      isApproved,
+      notes: student?.adminNotes || '',
+    },
+    student: student ? {
+      id: student.id,
+      studentId: student.studentId,
+      fullName: student.fullName,
+      email: student.email,
+      department: student.department || student.degreeProgram,
+      semester: student.semester,
+      registrationStatus: regStatus,
+      status: student.status || (isApproved ? 'Verified' : 'Pending'),
+      adminNotes: student.adminNotes || '',
+    } : null,
     roundScores: results,
     totalScore: Number(totalScore.toFixed(2)),
     activeRound,
@@ -3545,7 +3645,8 @@ app.post('/api/teams/join', (req, res) => {
     degreeProgram: 'BS Computer Science',
     semester: (semester || '4th Semester').trim(),
     passwordHash: bcrypt.hashSync(password, 10),
-    registrationStatus: 'Approved',
+    registrationStatus: 'Pending',
+    status: 'Pending',
     role: 'Participant',
     rulesAccepted: true,
     teamId: team.id,
@@ -3673,7 +3774,8 @@ app.post('/api/teams/add-member-direct', requireParticipant, (req, res) => {
     degreeProgram: caller.degreeProgram || 'BS Computer Science',
     semester: (semester || caller.semester || '4th Semester').trim(),
     passwordHash: bcrypt.hashSync(password, 10),
-    registrationStatus: 'Approved',
+    registrationStatus: 'Pending',
+    status: 'Pending',
     role: 'Participant',
     rulesAccepted: true,
     teamId: team.id,
