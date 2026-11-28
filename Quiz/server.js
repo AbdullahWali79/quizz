@@ -1418,7 +1418,7 @@ app.post('/api/auth/register-student', async (req, res) => {
 });
 
 // Student Login (POST /api/auth/student-login)
-app.post('/api/auth/student-login', (req, res) => {
+app.post('/api/auth/student-login', async (req, res) => {
   const { identifier, password } = req.body;
   if (!identifier) {
     return res.status(400).json({ error: 'Student ID/Email is required.' });
@@ -1504,7 +1504,7 @@ app.post('/api/auth/student-login', (req, res) => {
     };
     participants.unshift(newStudent);
     db.participants = participants;
-    writeDB(db);
+    await persistDB(db);
     student = newStudent;
   }
 
@@ -1566,7 +1566,7 @@ app.post('/api/auth/student-login', (req, res) => {
   );
   db.liveLoginEvents = [loginEvent, ...remainingEvents].slice(0, 50);
 
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(student.studentId, 'STUDENT_LOGGED_IN', 'auth', student.studentId, {
     fullName: student.fullName,
@@ -1709,7 +1709,7 @@ app.post('/api/auth/reset-password', (req, res) => {
 });
 
 // Verify Current User (GET /api/auth/me)
-app.get('/api/auth/me', authenticateJWT, (req, res) => {
+app.get('/api/auth/me', authenticateJWT, async (req, res) => {
   if (req.user.role === 'admin') {
     return res.json({ role: 'admin', user: req.user });
   }
@@ -1720,11 +1720,30 @@ app.get('/api/auth/me', authenticateJWT, (req, res) => {
   const cleanEmail = (req.user.email || '').trim().toLowerCase();
   const cleanId = (req.user.id || '').trim().toUpperCase();
 
-  const found = participants.find((p) => 
+  let found = participants.find((p) => 
     (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
+
+  // MongoDB fallback if container in-memory snapshot misses it
+  if (!found && isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [
+          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
+          { id: new RegExp('^' + cleanId + '$', 'i') },
+          { email: new RegExp('^' + cleanEmail + '$', 'i') }
+        ]
+      }).lean();
+      if (doc) {
+        found = doc;
+        participants.unshift(doc);
+        db.participants = participants;
+      }
+    } catch {}
+  }
+
   if (!found) {
     return res.status(404).json({ error: 'User profile not found.' });
   }
@@ -2768,18 +2787,35 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
 });
 
 // Get Student's Tournament Status & History
-app.get('/api/quiz/my-status', requireParticipant, (req, res) => {
+app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
 
   const cleanSid = (studentId || '').trim().toUpperCase();
   const cleanEmail = (req.user.email || '').trim().toLowerCase();
   const cleanId = (req.user.id || '').trim().toUpperCase();
-  const student = (db.participants || []).find((p) => 
+  let student = (db.participants || []).find((p) => 
     (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
+
+  // MongoDB fallback if container in-memory snapshot misses it
+  if (!student && isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [
+          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
+          { id: new RegExp('^' + cleanId + '$', 'i') },
+          { email: new RegExp('^' + cleanEmail + '$', 'i') }
+        ]
+      }).lean();
+      if (doc) {
+        student = doc;
+        db.participants = [doc, ...(db.participants || [])];
+      }
+    } catch {}
+  }
 
   const regStatus = student ? (student.registrationStatus || student.status || 'Pending') : 'Pending';
   const isApproved = regStatus === 'Approved';

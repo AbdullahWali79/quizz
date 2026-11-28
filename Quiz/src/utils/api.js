@@ -460,6 +460,30 @@ export async function apiGetMe() {
   }
 }
 
+export async function apiGetStudentMe() {
+  try {
+    const studentToken = getStudentAuthToken();
+    if (studentToken) {
+      try {
+        const res = await fetch(`${API_BASE}/auth/me`, {
+          headers: { Authorization: `Bearer ${studentToken}` }
+        });
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (data && data.user && data.role === 'participant') return data;
+        }
+      } catch {}
+    }
+    const student = getLoggedInStudent();
+    if (student) return { user: student, role: 'participant' };
+    return null;
+  } catch {
+    const student = getLoggedInStudent();
+    if (student) return { user: student, role: 'participant' };
+    return null;
+  }
+}
+
 // ==========================================
 // COMPETITION CONFIGURATION
 // ==========================================
