@@ -405,16 +405,7 @@ export const saveStoredPublishedQuestions = (questions) => {
 
 export const getCompetitionAccessStatusLocal = (customSchedule) => {
   const schedule = customSchedule || getStoredSchedule() || DEFAULT_SCHEDULE;
-  const now = Date.now();
 
-  const startParsed = parsePKTDateTime(schedule.startDate, schedule.startTime);
-  const endParsed = parsePKTDateTime(schedule.endDate, schedule.endTime);
-
-  const startMs = startParsed?.timestamp || schedule.startMs || 0;
-  const endMs = endParsed?.timestamp || schedule.endMs || 0;
-
-  const publishedQuestions = getStoredPublishedQuestions() || [];
-  const hasPublished = Boolean(schedule.isPublished && (publishedQuestions.length >= 7 || schedule.publishedQuestionCount >= 7));
   const isActivated = schedule.status === "live";
   const isStopped = schedule.status === "stopped";
 
@@ -426,23 +417,12 @@ export const getCompetitionAccessStatusLocal = (customSchedule) => {
     state = "STOPPED";
     lockReason = "Competition has been halted by the administrator.";
     message = lockReason;
-  } else if (!hasPublished) {
-    state = "NOT_PUBLISHED";
-    lockReason = "Quiz not published. The administrator has not published the quiz yet.";
-    message = lockReason;
   } else if (!isActivated) {
     state = "NOT_ACTIVATED";
-    lockReason = "Competition not activated. Waiting for administrator to activate the competition.";
-    message = lockReason;
-  } else if (startMs && now < startMs) {
-    state = "NOT_STARTED";
-    lockReason = "Competition has not started. Please wait for the scheduled start time.";
-    message = lockReason;
-  } else if (endMs && now >= endMs) {
-    state = "TIME_OVER";
-    lockReason = "Competition has ended. The scheduled competition time is over.";
+    lockReason = "Competition is currently not active. Waiting for administrator to activate.";
     message = lockReason;
   } else {
+    // ADMIN ACTIVATION = QUIZ IS LIVE IMMEDIATELY FOR ALL STUDENTS (NO TIME CONSTRAINTS)
     state = "LIVE";
     lockReason = "";
     message = "Competition is currently LIVE! Eligible students can now begin their quiz.";
@@ -453,25 +433,17 @@ export const getCompetitionAccessStatusLocal = (customSchedule) => {
   return {
     state,
     isLive,
-    isOver: state === "TIME_OVER" || state === "STOPPED",
-    isPublished: hasPublished,
+    isOver: state === "STOPPED",
+    isPublished: true,
     isActivated,
     lockReason,
     message,
-    currentTimeMs: now,
-    startMs,
-    endMs,
-    timeRemainingToStartMs: startMs ? Math.max(0, startMs - now) : 0,
-    timeRemainingToEndMs: endMs ? Math.max(0, endMs - now) : 0,
-    publishedQuestionCount: publishedQuestions.length || schedule.publishedQuestionCount || 14,
+    currentTimeMs: Date.now(),
+    publishedQuestionCount: schedule.publishedQuestionCount || 14,
     schedule: {
       ...schedule,
-      startMs,
-      endMs,
-      startIso: startParsed?.iso,
-      endIso: endParsed?.iso,
-      isPublished: hasPublished,
-      status: schedule.status || (isLive ? 'live' : 'scheduled')
+      isPublished: true,
+      status: schedule.status || (isLive ? 'live' : 'not_activated')
     }
   };
 };

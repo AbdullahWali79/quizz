@@ -198,23 +198,12 @@ export default function StudentPortal({
       const access = getCompetitionAccessStatusLocal(competitionSchedule);
       setScheduleStatus(access);
 
-      const now = Date.now();
-      if (access.state === 'NOT_STARTED' && access.startMs) {
-        const diff = Math.max(0, access.startMs - now);
-        const hours = Math.floor(diff / 3600000);
-        const mins = Math.floor((diff % 3600000) / 60000);
-        const secs = Math.floor((diff % 60000) / 1000);
-        setScheduleCountdown(`Starts in: ${hours}h ${mins}m ${secs}s`);
-      } else if (access.state === 'LIVE' && access.endMs) {
-        const diff = Math.max(0, access.endMs - now);
-        const hours = Math.floor(diff / 3600000);
-        const mins = Math.floor((diff % 3600000) / 60000);
-        const secs = Math.floor((diff % 60000) / 1000);
-        setScheduleCountdown(`Closes in: ${hours}h ${mins}m ${secs}s`);
-      } else if (access.state === 'TIME_OVER') {
-        setScheduleCountdown('Competition Concluded (Time Over)');
+      if (access.state === 'LIVE') {
+        setScheduleCountdown('🟢 Competition is LIVE! Start your quiz below.');
       } else if (access.state === 'STOPPED') {
         setScheduleCountdown('Competition Halted by Admin');
+      } else {
+        setScheduleCountdown('Waiting for Admin to Activate Competition');
       }
     };
 
@@ -3268,22 +3257,26 @@ export default function StudentPortal({
                         </div>
                       </div>
 
-                      {/* Scheduled Time & Rules Grid */}
+                      {/* Competition Status & Rules Grid */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-2xl mx-auto text-left text-xs">
-                        <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                          <strong className="block text-slate-900 font-bold">📅 Competition Start:</strong>
-                          <span className="text-slate-600 font-mono">
-                            {competitionSchedule?.startDate || '10/12/2026'} at {competitionSchedule?.startTime || '10:00 AM'}
+                        <div className={`p-3.5 rounded-xl border ${
+                          isLive ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
+                        }`}>
+                          <strong className="block text-slate-900 font-bold">📢 Competition Status:</strong>
+                          <span className={`font-black uppercase text-xs ${
+                            isLive ? 'text-emerald-700' : 'text-amber-700'
+                          }`}>
+                            {isLive ? '🟢 LIVE & ACTIVE' : isStopped ? '🛑 STOPPED' : '⏸️ INACTIVE'}
                           </span>
-                          <span className="block text-[10px] text-blue-600 font-bold mt-0.5">PKT (Asia/Karachi)</span>
+                          <span className="block text-[10px] text-slate-500 font-bold mt-0.5">Admin-Controlled</span>
                         </div>
 
                         <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                          <strong className="block text-slate-900 font-bold">⌛ Competition End:</strong>
-                          <span className="text-slate-600 font-mono">
-                            {competitionSchedule?.endDate || '10/12/2026'} at {competitionSchedule?.endTime || '11:00 AM'}
+                          <strong className="block text-slate-900 font-bold">🏆 Stage:</strong>
+                          <span className="text-slate-800 font-mono font-bold">
+                            Round 01 Official
                           </span>
-                          <span className="block text-[10px] text-blue-600 font-bold mt-0.5">PKT (Asia/Karachi)</span>
+                          <span className="block text-[10px] text-blue-600 font-bold mt-0.5">All 7 CS Domains</span>
                         </div>
 
                         <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
@@ -3338,62 +3331,26 @@ export default function StudentPortal({
                         </div>
                       )}
 
-                      {isNotPublished && (
-                        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>QUIZ NOT PUBLISHED</span>
-                          </div>
-                          <p className="text-xs text-amber-800 font-medium">
-                            The administrator has not yet published the competition question set.
-                          </p>
-                        </div>
-                      )}
-
-                      {!isNotPublished && isNotActivated && (
-                        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
-                            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>COMPETITION NOT ACTIVATED</span>
-                          </div>
-                          <p className="text-xs text-amber-800 font-medium">
-                            The competition schedule is set, but the competition has not been activated by the administrator yet.
-                          </p>
-                        </div>
-                      )}
-
-                      {!isNotPublished && !isNotActivated && isNoQuestions && (
-                        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>NO QUESTIONS AVAILABLE</span>
-                          </div>
-                          <p className="text-xs text-rose-800 font-medium">
-                            No published questions are available in the question bank. Please contact the administrator.
-                          </p>
-                        </div>
-                      )}
-
-                      {isTimeOver && (
+                      {isStopped && (
                         <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
                           <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>COMPETITION TIME OVER</span>
+                            <span>COMPETITION HALTED</span>
                           </div>
                           <p className="text-xs text-rose-800 font-medium">
-                            The scheduled competition has ended. New quiz attempts are no longer allowed.
+                            The competition has been temporarily stopped by the administrator.
                           </p>
                         </div>
                       )}
 
-                      {!isNotPublished && !isNotActivated && isNotStarted && (
-                        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1 animate-fadeIn">
+                      {isNotActivated && !isStopped && (
+                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1.5 animate-fadeIn">
                           <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
                             <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>COMPETITION NOT STARTED</span>
+                            <span>WAITING FOR ADMINISTRATOR</span>
                           </div>
                           <p className="text-xs text-amber-800 font-medium">
-                            The quiz competition is scheduled to start on {competitionSchedule?.startDate || '10/12/2026'} at {competitionSchedule?.startTime || '10:00 AM'} (PKT).
+                            The administrator has not activated the competition yet. Once activated, the quiz will start immediately.
                           </p>
                         </div>
                       )}

@@ -2,6 +2,10 @@
 // Works 100% offline with zero external audio assets!
 
 let audioCtx = null;
+const pageLoadTimestamp = Date.now();
+
+// Guard against playing sounds on website open / page load
+export const isInitialPageOpen = () => (Date.now() - pageLoadTimestamp < 3500);
 
 const getAudioContext = () => {
   if (!audioCtx) {
@@ -19,6 +23,7 @@ const getAudioContext = () => {
 // 1. Loud Warning Buzzer Alarm (Tab switch / cheating / infraction)
 export const playAntiCheatBuzzer = () => {
   try {
+    if (isInitialPageOpen()) return; // Never sound alarm when opening the website
     const ctx = getAudioContext();
     if (!ctx) return;
 
@@ -48,6 +53,7 @@ export const playAntiCheatBuzzer = () => {
 // 2. High-Urgency Disqualification Siren
 export const playDisqualificationSiren = () => {
   try {
+    if (isInitialPageOpen()) return;
     const ctx = getAudioContext();
     if (!ctx) return;
 

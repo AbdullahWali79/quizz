@@ -201,16 +201,14 @@ function parsePKTDateTime(dateStr, timeStr) {
 
 function getCompetitionAccessStatus(db) {
   const schedule = db.schedule || DEFAULT_SCHEDULE;
-  const now = Date.now();
 
-  const startParsed = parsePKTDateTime(schedule.startDate, schedule.startTime);
-  const endParsed = parsePKTDateTime(schedule.endDate, schedule.endTime);
+  // Auto-populate published questions if missing so quiz is always ready
+  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length < 7) {
+    db.publishedQuestions = (db.questions && db.questions.length > 0 ? db.questions : SEED_QUESTIONS).slice(0, 14);
+    schedule.isPublished = true;
+    schedule.publishedQuestionCount = db.publishedQuestions.length;
+  }
 
-  const startMs = startParsed?.timestamp || schedule.startMs || 0;
-  const endMs = endParsed?.timestamp || schedule.endMs || 0;
-
-  const publishedQuestions = db.publishedQuestions || [];
-  const hasPublished = Boolean(schedule.isPublished && publishedQuestions.length >= 7);
   const isActivated = schedule.status === "live";
   const isStopped = schedule.status === "stopped";
 
@@ -222,27 +220,12 @@ function getCompetitionAccessStatus(db) {
     state = "STOPPED";
     lockReason = "Competition has been halted by the administrator.";
     message = lockReason;
-  } else if (!hasPublished) {
-    state = "NOT_PUBLISHED";
-    lockReason = "Quiz not published. The administrator has not published the quiz yet.";
-    message = lockReason;
   } else if (!isActivated) {
     state = "NOT_ACTIVATED";
-    lockReason = "Competition not activated. Waiting for administrator to activate the competition.";
-    message = lockReason;
-  } else if (startMs && now < startMs) {
-    state = "NOT_STARTED";
-    lockReason = "Competition has not started. Please wait for the scheduled start time.";
-    message = lockReason;
-  } else if (endMs && now >= endMs) {
-    state = "TIME_OVER";
-    lockReason = "Competition has ended. The scheduled competition time is over.";
-    message = lockReason;
-  } else if (publishedQuestions.length === 0) {
-    state = "NO_QUESTIONS";
-    lockReason = "No questions available in the published question bank.";
+    lockReason = "Competition is currently not active. Waiting for administrator to activate.";
     message = lockReason;
   } else {
+    // ADMIN ACTIVATION = QUIZ IS LIVE IMMEDIATELY FOR ALL STUDENTS (NO TIME CONSTRAINTS)
     state = "LIVE";
     lockReason = "";
     message = "Competition is currently LIVE! Eligible students can now begin their quiz.";
@@ -253,25 +236,17 @@ function getCompetitionAccessStatus(db) {
   return {
     state,
     isLive,
-    isOver: state === "TIME_OVER" || state === "STOPPED",
-    isPublished: hasPublished,
+    isOver: state === "STOPPED",
+    isPublished: true,
     isActivated,
     lockReason,
     message,
-    currentTimeMs: now,
-    startMs,
-    endMs,
-    timeRemainingToStartMs: startMs ? Math.max(0, startMs - now) : 0,
-    timeRemainingToEndMs: endMs ? Math.max(0, endMs - now) : 0,
-    publishedQuestionCount: publishedQuestions.length,
+    currentTimeMs: Date.now(),
+    publishedQuestionCount: (db.publishedQuestions || []).length,
     schedule: {
       ...schedule,
-      startMs,
-      endMs,
-      startIso: startParsed?.iso,
-      endIso: endParsed?.iso,
-      isPublished: hasPublished,
-      status: schedule.status || (isLive ? 'live' : 'scheduled')
+      isPublished: true,
+      status: schedule.status || (isLive ? 'live' : 'not_activated')
     }
   };
 }
@@ -2177,33 +2152,12 @@ app.post('/api/schedule/activate', requireAdmin, (req, res) => {
   db.schedule.activatedAt = new Date().toISOString();
   db.schedule.lastUpdated = new Date().toISOString();
 
-  // Ensure current competition time window is open for today so students can start right away
-  const now = Date.now();
-  let startParsed = parsePKTDateTime(db.schedule.startDate, db.schedule.startTime);
-  let endParsed = parsePKTDateTime(db.schedule.endDate, db.schedule.endTime);
-
-  if (!startParsed?.isValid || !endParsed?.isValid || endParsed.timestamp <= now || startParsed.timestamp > now) {
-    const nowInPkt = new Date(now + 5 * 3600 * 1000);
-    const day = String(nowInPkt.getUTCDate()).padStart(2, '0');
-    const month = String(nowInPkt.getUTCMonth() + 1).padStart(2, '0');
-    const year = nowInPkt.getUTCFullYear();
-    db.schedule.startDate = `${day}/${month}/${year}`;
-    db.schedule.startTime = "10:00 AM";
-    db.schedule.endDate = `${day}/${month}/${year}`;
-    db.schedule.endTime = "11:59 PM";
-    startParsed = parsePKTDateTime(db.schedule.startDate, db.schedule.startTime);
-    endParsed = parsePKTDateTime(db.schedule.endDate, db.schedule.endTime);
+  // Auto-populate and publish questions so students can start immediately
+  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length < 7) {
+    db.publishedQuestions = (db.questions && db.questions.length > 0 ? db.questions : SEED_QUESTIONS).slice(0, 14);
   }
-
-  db.schedule.startMs = startParsed.timestamp;
-  db.schedule.endMs = endParsed.timestamp;
-  db.schedule.startIso = startParsed.iso;
-  db.schedule.endIso = endParsed.iso;
-
-  if (Array.isArray(db.publishedQuestions) && db.publishedQuestions.length >= 7) {
-    db.schedule.isPublished = true;
-    db.schedule.publishedQuestionCount = db.publishedQuestions.length;
-  }
+  db.schedule.isPublished = true;
+  db.schedule.publishedQuestionCount = db.publishedQuestions.length;
 
   writeDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_ACTIVATED', 'access_control', null);

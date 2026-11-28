@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   LayoutDashboard,
   Settings, 
@@ -192,10 +192,13 @@ export default function AdminPanel({
   const [onlineStudents, setOnlineStudents] = useState([]);
   const [recentLoginToast, setRecentLoginToast] = useState(null);
   const [seenLoginEventIds, setSeenLoginEventIds] = useState(new Set());
+  const isInitialLoginPollRef = useRef(true);
+  const isInitialAlertPollRef = useRef(true);
 
   // Web Audio API Soft Chime for Student Login
   const playStudentLoginChime = () => {
     try {
+      if (!isOpen) return; // Never play sound when admin portal is not actively open
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
@@ -215,7 +218,7 @@ export default function AdminPanel({
 
   // Real-Time Student Login Poller & Cross-Tab Broadcast Listener
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isOpen || !isAuthenticated) return;
 
     const refreshParticipantsList = async () => {
       try {

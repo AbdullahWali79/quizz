@@ -99,34 +99,19 @@ export default function QuizScheduleAccessControl({ isDark = true }) {
     });
   }, [questionCount]);
 
-  // Live Countdown Timer
+  // Live Competition Status Monitor
   useEffect(() => {
     const updateCountdown = () => {
       if (!statusData) return;
-      const now = Date.now();
-      const start = statusData.startMs;
-      const end = statusData.endMs;
-
       if (statusData.state === 'STOPPED') {
         setCountdownText('Competition Halted by Admin');
         return;
       }
-
-      if (start && now < start) {
-        const diff = Math.max(0, start - now);
-        const hours = Math.floor(diff / 3600000);
-        const mins = Math.floor((diff % 3600000) / 60000);
-        const secs = Math.floor((diff % 60000) / 1000);
-        setCountdownText(`Starts in: ${hours}h ${mins}m ${secs}s`);
-      } else if (end && now < end) {
-        const diff = Math.max(0, end - now);
-        const hours = Math.floor(diff / 3600000);
-        const mins = Math.floor((diff % 3600000) / 60000);
-        const secs = Math.floor((diff % 60000) / 1000);
-        setCountdownText(`Live: Ends in: ${hours}h ${mins}m ${secs}s`);
-      } else if (end && now >= end) {
-        setCountdownText('Competition Concluded (Time Over)');
+      if (statusData.state === 'LIVE') {
+        setCountdownText('🟢 LIVE: Students Can Take Quiz Now');
+        return;
       }
+      setCountdownText('⏸️ Inactive: Click Activate to Start Quiz');
     };
 
     updateCountdown();
@@ -289,23 +274,70 @@ export default function QuizScheduleAccessControl({ isDark = true }) {
           </div>
         </div>
 
-        {/* Live Countdown ribbon */}
+        {/* Instant Access Mode Ribbon */}
         <div className={`mt-5 pt-4 border-t flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm ${
           isDark ? 'border-slate-800 text-slate-300' : 'border-slate-200 text-slate-700'
         }`}>
           <div className="flex items-center gap-2 font-medium">
-            <Clock className="w-4 h-4 text-blue-500" />
-            <span>Timezone: <strong className={headingColor}>Asia/Karachi (PKT UTC+5)</strong></span>
+            <Zap className="w-4 h-4 text-emerald-500" />
+            <span>Mode: <strong className={headingColor}>1-Click Direct Competition Activation</strong></span>
           </div>
           {countdownText && (
             <div className={`px-3 py-1 rounded-lg border font-mono text-xs font-bold ${
-              isDark 
-                ? 'bg-blue-500/15 border-blue-500/30 text-blue-300' 
-                : 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm'
+              isLive
+                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                : isStopped
+                ? 'bg-rose-500/15 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                : 'bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-400'
             }`}>
               {countdownText}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Direct Competition Controls (Activate / Stop) - PRIMARY MASTER CONTROLLER */}
+      <div className={`p-6 rounded-2xl border-2 ${
+        isLive
+          ? isDark ? 'bg-emerald-950/30 border-emerald-500/50 text-white' : 'bg-emerald-50/80 border-emerald-400 text-slate-900 shadow-md'
+          : cardTheme
+      }`}>
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className={`w-3 h-3 rounded-full ${isLive ? 'bg-emerald-500 animate-ping' : 'bg-slate-400'}`} />
+              <h3 className={`text-base font-heading font-black ${headingColor}`}>
+                {isLive ? '🟢 Competition is LIVE & Active' : isStopped ? '🛑 Competition is Stopped' : '⏸️ Competition is Inactive'}
+              </h3>
+            </div>
+            <p className={`text-xs mt-1 font-medium ${subtextColor}`}>
+              {isLive 
+                ? 'Students can immediately start the quiz from their portal. No time or date locks are blocking access.'
+                : 'Click "Activate Competition" to immediately open and start the quiz for all students.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* ACTIVATE COMPETITION button */}
+            <button
+              onClick={handleActivateCompetition}
+              disabled={actionLoading || isLive}
+              className="py-3 px-6 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-heading font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center gap-2 transition disabled:opacity-50 cursor-pointer hover:scale-[1.02]"
+            >
+              <Play className="w-4 h-4 fill-white" />
+              <span>ACTIVATE COMPETITION (START QUIZ)</span>
+            </button>
+
+            {/* STOP COMPETITION button */}
+            <button
+              onClick={handleStopCompetition}
+              disabled={actionLoading || isStopped}
+              className="py-3 px-5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-heading font-black text-xs uppercase tracking-wider shadow-lg shadow-rose-500/20 flex items-center gap-2 transition disabled:opacity-50 cursor-pointer hover:scale-[1.02]"
+            >
+              <Square className="w-4 h-4 fill-white" />
+              <span>STOP COMPETITION</span>
+            </button>
+          </div>
         </div>
       </div>
 
