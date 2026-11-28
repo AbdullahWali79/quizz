@@ -1425,14 +1425,17 @@ app.post('/api/auth/student-login', (req, res) => {
     student = teamStudents.find((p) => p.passwordHash && password && bcrypt.compareSync(password, p.passwordHash)) || teamStudents[0];
   }
 
-  // 2. Match by mobile number, studentId, email, or id
+  // 2. Match by mobile number, studentId, email, id, full name, or email prefix
   if (!student) {
     student = participants.find(
       (p) =>
         (cleanMobile && cleanMobile.length >= 7 && normalizeMobile(p.mobile || p.phone) === cleanMobile) ||
         (p.studentId && p.studentId.toLowerCase() === cleanIdent) ||
         (p.email && (p.email || '').toLowerCase() === cleanIdent) ||
-        (p.id && p.id.toLowerCase() === cleanIdent)
+        (p.id && p.id.toLowerCase() === cleanIdent) ||
+        (p.email && (p.email || '').toLowerCase().split('@')[0] === cleanIdent) ||
+        (p.fullName && p.fullName.toLowerCase() === cleanIdent) ||
+        (p.fullName && p.fullName.toLowerCase().replace(/\s+/g, '') === cleanIdent.replace(/\s+/g, ''))
     );
   }
 
@@ -1765,7 +1768,7 @@ app.get('/api/registrations', requireAdmin, (req, res) => {
   }
 
   if (status && status !== 'All') {
-    list = list.filter((p) => (p.registrationStatus || 'Approved').toLowerCase() === status.toLowerCase());
+    list = list.filter((p) => (p.registrationStatus || p.status || 'Pending').toLowerCase() === status.toLowerCase());
   }
   if (department && department !== 'All') {
     list = list.filter((p) => (p.department || '').toLowerCase() === department.toLowerCase());
@@ -1774,12 +1777,24 @@ app.get('/api/registrations', requireAdmin, (req, res) => {
     const s = search.toLowerCase();
     list = list.filter(
       (p) =>
-        p.fullName.toLowerCase().includes(s) ||
-        p.studentId.toLowerCase().includes(s) ||
-        p.id.toLowerCase().includes(s) ||
-        (p.email || '').toLowerCase().includes(s)
+        (p.fullName && p.fullName.toLowerCase().includes(s)) ||
+        (p.studentId && p.studentId.toLowerCase().includes(s)) ||
+        (p.id && p.id.toLowerCase().includes(s)) ||
+        (p.email && p.email.toLowerCase().includes(s))
     );
   }
+
+  // Sort: Pending registrations first (so admin sees them immediately at top), then newest first
+  list.sort((a, b) => {
+    const aStatus = a.registrationStatus || a.status || 'Pending';
+    const bStatus = b.registrationStatus || b.status || 'Pending';
+    const aPending = aStatus === 'Pending' ? 1 : 0;
+    const bPending = bStatus === 'Pending' ? 1 : 0;
+    if (aPending !== bPending) return bPending - aPending;
+    const timeA = new Date(a.registeredAt || a.lastLoginAt || a.createdAt || 0).getTime();
+    const timeB = new Date(b.registeredAt || b.lastLoginAt || b.createdAt || 0).getTime();
+    return timeB - timeA;
+  });
 
   res.json(list);
 });

@@ -106,7 +106,8 @@ import {
   apiUploadEncryptedDocument,
   apiGetScheduleStatus,
   apiGetLiveStudentLogins,
-  apiDismissStudentLoginEvent
+  apiDismissStudentLoginEvent,
+  apiUpdateRegistrationStatus
 } from '../utils/api';
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import RegistrationManager from './admin/RegistrationManager';
@@ -139,6 +140,7 @@ export default function AdminPanel({
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [localTheme, setLocalTheme] = useState(currentTheme || 'dark');
+  const [highlightStudentSearch, setHighlightStudentSearch] = useState('');
 
   // Real-Time Anti-Cheat Proctoring & Siren States
   const [liveProctorAlerts, setLiveProctorAlerts] = useState([]);
@@ -3539,7 +3541,7 @@ export default function AdminPanel({
           )}
 
           {activeTab === 'registrations' && (
-            <RegistrationManager isDark={isDark} />
+            <RegistrationManager isDark={isDark} highlightSearch={highlightStudentSearch} />
           )}
 
           {activeTab === 'results' && (
@@ -3933,16 +3935,34 @@ export default function AdminPanel({
                 <span className="text-slate-400 font-mono">
                   Online Now • {new Date(recentLoginToast.timestamp || Date.now()).toLocaleTimeString()}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('registrations');
-                    setRecentLoginToast(null);
-                  }}
-                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs transition cursor-pointer"
-                >
-                  View Candidate
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const sid = recentLoginToast.studentId || recentLoginToast.email;
+                      try {
+                        await apiUpdateRegistrationStatus(sid, 'Approved', 'Quick approved via login alert');
+                        setRecentLoginToast(null);
+                        setSaveAlert({ type: 'success', text: `Approved candidate ${recentLoginToast.fullName || sid}!` });
+                        setTimeout(() => setSaveAlert(null), 3500);
+                      } catch {}
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs transition cursor-pointer shadow-sm"
+                  >
+                    ✓ Approve Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHighlightStudentSearch(recentLoginToast.studentId || recentLoginToast.fullName || '');
+                      setActiveTab('registrations');
+                      setRecentLoginToast(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-heading font-bold text-xs transition cursor-pointer"
+                  >
+                    View Candidate
+                  </button>
+                </div>
               </div>
             </div>
           </div>

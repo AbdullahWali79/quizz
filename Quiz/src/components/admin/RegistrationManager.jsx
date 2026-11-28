@@ -40,13 +40,20 @@ import {
   apiGetOutboxEmails
 } from '../../utils/api';
 
-export default function RegistrationManager({ isDark }) {
+export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
   const [registrations, setRegistrations] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(highlightSearch || '');
   const [statusFilter, setStatusFilter] = useState('All');
   const [deptFilter, setDeptFilter] = useState('All');
+
+  useEffect(() => {
+    if (highlightSearch) {
+      setSearch(highlightSearch);
+      setStatusFilter('All');
+    }
+  }, [highlightSearch]);
 
   // Semester Progression state
   const [cohortsData, setCohortsData] = useState([]);
@@ -84,6 +91,17 @@ export default function RegistrationManager({ isDark }) {
             unique.push(item);
           }
         }
+        // Prioritize Pending candidates at the top so admin can approve immediately, then newest first
+        unique.sort((a, b) => {
+          const aStatus = a.registrationStatus || a.status || 'Pending';
+          const bStatus = b.registrationStatus || b.status || 'Pending';
+          const aPending = aStatus === 'Pending' ? 1 : 0;
+          const bPending = bStatus === 'Pending' ? 1 : 0;
+          if (aPending !== bPending) return bPending - aPending;
+          const timeA = new Date(a.registeredAt || a.lastLoginAt || 0).getTime();
+          const timeB = new Date(b.registeredAt || b.lastLoginAt || 0).getTime();
+          return timeB - timeA;
+        });
         setRegistrations(unique);
       }
     } catch (err) {
@@ -376,28 +394,68 @@ export default function RegistrationManager({ isDark }) {
               </div>
             </div>
 
-            {/* Stats Row */}
+            {/* Stats Row with Quick Filter Clicks */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('All')}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  statusFilter === 'All'
+                    ? 'ring-2 ring-blue-500 bg-blue-500/10 border-blue-500/40'
+                    : isDark ? 'bg-slate-900/60 border-slate-800 hover:bg-slate-800/80' : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
                 <span className="text-[10px] font-heading font-semibold text-slate-400 uppercase tracking-wider">Total</span>
                 <div className="text-xl font-heading font-black text-blue-400 mt-0.5">{stats.total}</div>
-              </div>
-              <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('Approved')}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  statusFilter === 'Approved'
+                    ? 'ring-2 ring-emerald-500 bg-emerald-500/10 border-emerald-500/40'
+                    : isDark ? 'bg-slate-900/60 border-slate-800 hover:bg-slate-800/80' : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
                 <span className="text-[10px] font-heading font-semibold text-emerald-400 uppercase tracking-wider">Approved</span>
                 <div className="text-xl font-heading font-black text-emerald-400 mt-0.5">{stats.approved}</div>
-              </div>
-              <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
-                <span className="text-[10px] font-heading font-semibold text-amber-400 uppercase tracking-wider">Pending</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('Pending')}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  statusFilter === 'Pending'
+                    ? 'ring-2 ring-amber-500 bg-amber-500/10 border-amber-500/40'
+                    : isDark ? 'bg-slate-900/60 border-slate-800 hover:bg-slate-800/80' : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <span className="text-[10px] font-heading font-semibold text-amber-400 uppercase tracking-wider">Pending (Action)</span>
                 <div className="text-xl font-heading font-black text-amber-400 mt-0.5">{stats.pending}</div>
-              </div>
-              <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('Rejected')}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  statusFilter === 'Rejected'
+                    ? 'ring-2 ring-rose-500 bg-rose-500/10 border-rose-500/40'
+                    : isDark ? 'bg-slate-900/60 border-slate-800 hover:bg-slate-800/80' : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
                 <span className="text-[10px] font-heading font-semibold text-rose-400 uppercase tracking-wider">Rejected</span>
                 <div className="text-xl font-heading font-black text-rose-400 mt-0.5">{stats.rejected}</div>
-              </div>
-              <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('Correction_Requested')}
+                className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  statusFilter === 'Correction_Requested'
+                    ? 'ring-2 ring-purple-500 bg-purple-500/10 border-purple-500/40'
+                    : isDark ? 'bg-slate-900/60 border-slate-800 hover:bg-slate-800/80' : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
                 <span className="text-[10px] font-heading font-semibold text-purple-400 uppercase tracking-wider">Corrections</span>
                 <div className="text-xl font-heading font-black text-purple-400 mt-0.5">{stats.corrections}</div>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -532,9 +590,14 @@ export default function RegistrationManager({ isDark }) {
                             {status !== 'Approved' && (
                               <button
                                 onClick={() => handleStatusChange(student.id, 'Approved')}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-[11px] font-heading font-semibold border border-emerald-500/30 transition-colors cursor-pointer"
+                                className={`px-3 py-1 rounded-lg text-xs font-heading font-black transition-all cursor-pointer ${
+                                  status === 'Pending'
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/30 ring-2 ring-emerald-400/50 hover:scale-105'
+                                    : 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30'
+                                }`}
+                                title="Approve Student for Tournament Rounds"
                               >
-                                Approve
+                                ✓ Approve
                               </button>
                             )}
 
@@ -1111,7 +1174,10 @@ COMSATS University Islamabad`
               </div>
               <div className="flex justify-between border-b border-white/5 pb-1.5">
                 <span className="text-slate-400">Registration Status:</span>
-                <strong className="text-emerald-400">{viewStudent.registrationStatus || 'Approved'}</strong>
+                <strong className={
+                  (viewStudent.registrationStatus || viewStudent.status || 'Pending') === 'Approved' ? 'text-emerald-400' :
+                  (viewStudent.registrationStatus || viewStudent.status) === 'Rejected' ? 'text-rose-400' : 'text-amber-400'
+                }>{viewStudent.registrationStatus || viewStudent.status || 'Pending'}</strong>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Enrolled Timestamp:</span>
@@ -1119,10 +1185,35 @@ COMSATS University Islamabad`
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+              {(viewStudent.registrationStatus || viewStudent.status || 'Pending') !== 'Approved' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleStatusChange(viewStudent.id, 'Approved');
+                    setViewStudent(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md shadow-emerald-600/30 cursor-pointer"
+                >
+                  ✓ Approve Candidate
+                </button>
+              )}
+              {(viewStudent.registrationStatus || viewStudent.status) !== 'Rejected' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionPrompt({ id: viewStudent.id, studentName: viewStudent.fullName, action: 'Rejected', note: '' });
+                    setViewStudent(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 text-xs font-bold border border-rose-500/30 cursor-pointer"
+                >
+                  Reject
+                </button>
+              )}
               <button
+                type="button"
                 onClick={() => setViewStudent(null)}
-                className="px-5 py-2 rounded-xl bg-white/10 text-slate-300 text-xs font-semibold hover:bg-white/20"
+                className="px-4 py-2 rounded-xl bg-white/10 text-slate-300 text-xs font-semibold hover:bg-white/20 cursor-pointer"
               >
                 Close
               </button>
