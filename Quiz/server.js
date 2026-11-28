@@ -52,12 +52,22 @@ connectMongoDB().then(async (connected) => {
   }
 }).catch(() => {});
 
-// Ensure MongoDB is connected for incoming API requests
+// Ensure MongoDB is connected and latest state is synchronized for incoming requests
 app.use(async (req, res, next) => {
-  if (process.env.MONGODB_URI && !isMongoDBConnected()) {
-    try {
-      await connectMongoDB();
-    } catch {}
+  if (process.env.MONGODB_URI) {
+    if (!isMongoDBConnected()) {
+      try {
+        await connectMongoDB();
+      } catch {}
+    }
+    if (isMongoDBConnected()) {
+      try {
+        const mongoData = await loadDbFromMongoDB();
+        if (mongoData && Array.isArray(mongoData.participants) && mongoData.participants.length > 0) {
+          cachedDB = mongoData;
+        }
+      } catch {}
+    }
   }
   next();
 });
@@ -960,6 +970,17 @@ function writeDB(data) {
   }
 }
 
+async function persistDB(data) {
+  writeDB(data);
+  if (isMongoDBConnected()) {
+    try {
+      await syncDbToMongoDB(data);
+    } catch (err) {
+      console.warn('Persist to MongoDB error:', err.message);
+    }
+  }
+}
+
 // Helper: Add Audit Log
 function addAuditLog(actor, action, targetType, targetId, details = {}) {
   const db = readDB();
@@ -1166,7 +1187,7 @@ function normalizeMobile(phone) {
 
 // Student Individual Registration (POST /api/auth/register-individual)
 // Enforces individual registration with Full Name, unique Mobile Number, and hashed Password
-app.post('/api/auth/register-individual', (req, res) => {
+app.post('/api/auth/register-individual', async (req, res) => {
   const {
     fullName,
     email,
@@ -1237,7 +1258,7 @@ app.post('/api/auth/register-individual', (req, res) => {
   };
 
   db.participants = [newStudent, ...participants];
-  writeDB(db);
+  await persistDB(db);
 
   const token = jwt.sign(
     {
@@ -1263,7 +1284,7 @@ app.post('/api/auth/register-individual', (req, res) => {
 });
 
 // Student Individual Registration (POST /api/auth/register-student)
-app.post('/api/auth/register-student', (req, res) => {
+app.post('/api/auth/register-student', async (req, res) => {
   const {
     fullName,
     studentId,
@@ -1356,7 +1377,7 @@ app.post('/api/auth/register-student', (req, res) => {
   };
 
   db.emailOutbox = [emailNotification, ...(db.emailOutbox || [])].slice(0, 500);
-  writeDB(db);
+  await persistDB(db);
 
   addNotification(
     cleanStudentId,
@@ -1800,7 +1821,7 @@ app.get('/api/registrations', requireAdmin, (req, res) => {
 });
 
 // Update Registration Status (Approve / Reject / Correction)
-app.put('/api/registrations/:id/status', requireAdmin, (req, res) => {
+app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const { status, notes } = req.body;
 
@@ -1812,11 +1833,28 @@ app.put('/api/registrations/:id/status', requireAdmin, (req, res) => {
   const db = readDB();
   const participants = db.participants || [];
   const cleanId = (id || '').trim().toLowerCase();
-  const index = participants.findIndex((p) => 
+  let index = participants.findIndex((p) => 
     (p.id && p.id.trim().toLowerCase() === cleanId) || 
     (p.studentId && p.studentId.trim().toLowerCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanId)
   );
+
+  // If not found in memory cachedDB, fallback query MongoDB
+  if (index === -1 && isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [
+          { id: new RegExp('^' + cleanId + '$', 'i') },
+          { studentId: new RegExp('^' + cleanId + '$', 'i') },
+          { email: new RegExp('^' + cleanId + '$', 'i') }
+        ]
+      }).lean();
+      if (doc) {
+        participants.unshift(doc);
+        index = 0;
+      }
+    } catch {}
+  }
 
   if (index === -1) {
     return res.status(404).json({ error: 'Candidate registration not found.' });
@@ -1828,15 +1866,19 @@ app.put('/api/registrations/:id/status', requireAdmin, (req, res) => {
   participants[index].updatedAt = new Date().toISOString();
 
   db.participants = participants;
-  writeDB(db);
+  await persistDB(db);
 
   // Directly sync to MongoDB ParticipantModel if connected
   if (isMongoDBConnected()) {
-    ParticipantModel.findOneAndUpdate(
-      { studentId: participants[index].studentId },
-      { $set: participants[index] },
-      { upsert: true }
-    ).catch((err) => console.warn('Mongo participant status update error:', err.message));
+    try {
+      await ParticipantModel.findOneAndUpdate(
+        { studentId: participants[index].studentId },
+        { $set: participants[index] },
+        { upsert: true }
+      );
+    } catch (err) {
+      console.warn('Mongo participant status update error:', err.message);
+    }
   }
 
   // Send in-app notification to student
@@ -2311,7 +2353,7 @@ app.get('/api/rounds', (req, res) => {
 // ====================================================================
 
 // Start Quiz Attempt (Server Authoritative)
-app.post('/api/quiz/start', requireParticipant, (req, res) => {
+app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
 
@@ -2333,11 +2375,29 @@ app.post('/api/quiz/start', requireParticipant, (req, res) => {
   const cleanSid = (studentId || '').trim().toUpperCase();
   const cleanEmail = (req.user.email || '').trim().toLowerCase();
   const cleanId = (req.user.id || '').trim().toUpperCase();
-  const student = participants.find((p) => 
+  let student = participants.find((p) => 
     (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
+
+  // If not found in memory, query MongoDB directly
+  if (!student && isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [
+          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
+          { id: new RegExp('^' + cleanId + '$', 'i') },
+          { email: new RegExp('^' + cleanEmail + '$', 'i') }
+        ]
+      }).lean();
+      if (doc) {
+        student = doc;
+        participants.unshift(doc);
+        db.participants = participants;
+      }
+    } catch {}
+  }
 
   if (!student) {
     return res.status(403).json({
