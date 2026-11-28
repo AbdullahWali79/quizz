@@ -14,7 +14,8 @@ import {
   RefreshCw,
   Layers,
   ShieldCheck,
-  ChevronRight
+  ChevronRight,
+  Zap
 } from 'lucide-react';
 import {
   apiGetScheduleStatus,
