@@ -578,7 +578,8 @@ export default function StudentPortal({
       ]);
 
       // Determine authoritative approval status across all sync channels
-      const isApprovedFromStatus = Boolean(
+      // When server endpoints return data, server status is authoritative over local storage
+      const serverApproved = Boolean(
         statusData?.isApproved ||
         statusData?.registrationStatus === 'Approved' ||
         statusData?.studentApproval?.status === 'Approved' ||
@@ -586,24 +587,34 @@ export default function StudentPortal({
         meRes?.user?.registrationStatus === 'Approved' ||
         meRes?.user?.status === 'Verified'
       );
-      const isRejectedFromStatus = Boolean(
+      const serverRejected = Boolean(
         statusData?.registrationStatus === 'Rejected' ||
         statusData?.studentApproval?.status === 'Rejected' ||
         meRes?.user?.registrationStatus === 'Rejected'
       );
-      const isCorrectionFromStatus = Boolean(
+      const serverCorrection = Boolean(
         statusData?.registrationStatus === 'Correction_Requested' ||
         statusData?.studentApproval?.status === 'Correction_Requested' ||
         meRes?.user?.registrationStatus === 'Correction_Requested'
       );
+      const serverPending = Boolean(
+        statusData?.registrationStatus === 'Pending' ||
+        statusData?.studentApproval?.status === 'Pending' ||
+        meRes?.user?.registrationStatus === 'Pending' ||
+        meRes?.user?.status === 'Pending'
+      );
 
       let resolvedStatus = 'Pending';
-      if (isApprovedFromStatus) {
-        resolvedStatus = 'Approved';
-      } else if (isRejectedFromStatus) {
+      if (serverRejected) {
         resolvedStatus = 'Rejected';
-      } else if (isCorrectionFromStatus) {
+      } else if (serverCorrection) {
         resolvedStatus = 'Correction_Requested';
+      } else if (serverPending && !serverApproved) {
+        resolvedStatus = 'Pending';
+      } else if (serverApproved) {
+        resolvedStatus = 'Approved';
+      } else {
+        resolvedStatus = currentUser?.registrationStatus || 'Pending';
       }
 
       setCurrentUser((prev) => {

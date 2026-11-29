@@ -2202,7 +2202,7 @@ app.get('/api/schedule/status', (req, res) => {
 });
 
 // 2. Save / Update Competition Schedule (Admin Protected)
-app.put('/api/schedule', requireAdmin, (req, res) => {
+app.put('/api/schedule', requireAdmin, async (req, res) => {
   const { startDate, startTime, endDate, endTime } = req.body;
   if (!startDate || !startTime || !endDate || !endTime) {
     return res.status(400).json({ error: 'Start Date, Start Time, End Date, and End Time are all required.' });
@@ -2247,7 +2247,7 @@ app.put('/api/schedule', requireAdmin, (req, res) => {
   }
   db.schedule.lastUpdated = new Date().toISOString();
 
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'SCHEDULE_UPDATED', 'competition_schedule', null, {
     startDate, startTime, endDate, endTime, startIso: startParsed.iso, endIso: endParsed.iso
@@ -2308,7 +2308,7 @@ app.post('/api/schedule/stop', requireAdmin, async (req, res) => {
 });
 
 // 5. Publish Quiz: Select and evenly distribute questions across all 7 subjects (Admin Protected)
-app.post('/api/quiz/publish-bank', requireAdmin, (req, res) => {
+app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
   const { totalQuestionsCount } = req.body;
   const count = Number(totalQuestionsCount);
 
@@ -2345,7 +2345,7 @@ app.post('/api/quiz/publish-bank', requireAdmin, (req, res) => {
     db.rounds[0].questionsCount = count;
   }
 
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_PUBLISHED', 'quiz_engine', null, {
     totalQuestions: count,
@@ -3117,7 +3117,7 @@ app.get('/api/retake/permissions', requireAdmin, (req, res) => {
 });
 
 // 2. Grant Retake Permission for a specific student and round (Admin Protected)
-app.post('/api/retake/grant', requireAdmin, (req, res) => {
+app.post('/api/retake/grant', requireAdmin, async (req, res) => {
   const { studentId, roundNumber, reason } = req.body;
   if (!studentId || !roundNumber) {
     return res.status(400).json({ error: 'Student ID and Round Number are required.' });
@@ -3165,7 +3165,7 @@ app.post('/api/retake/grant', requireAdmin, (req, res) => {
   };
 
   db.retakePermissions.unshift(newPermission);
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'GRANT_RETAKE_ACCESS', 'admin_action', newPermission.id, {
     studentId,
@@ -3182,7 +3182,7 @@ app.post('/api/retake/grant', requireAdmin, (req, res) => {
 });
 
 // 3. Revoke Retake Permission (Admin Protected)
-app.post('/api/retake/revoke', requireAdmin, (req, res) => {
+app.post('/api/retake/revoke', requireAdmin, async (req, res) => {
   const { permissionId, studentId, roundNumber } = req.body;
   const db = readDB();
 
@@ -3206,7 +3206,7 @@ app.post('/api/retake/revoke', requireAdmin, (req, res) => {
   perm.status = 'REVOKED';
   perm.revokedAt = new Date().toISOString();
   perm.revokedBy = req.user?.username || 'ADMINISTRATOR';
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'REVOKE_RETAKE_ACCESS', 'admin_action', perm.id, {
     studentId: perm.studentId,

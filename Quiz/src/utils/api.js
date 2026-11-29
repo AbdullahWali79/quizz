@@ -470,7 +470,11 @@ export async function apiGetStudentMe() {
         });
         if (res && res.ok) {
           const data = await safeJson(res);
-          if (data && data.user && data.role === 'participant') return data;
+          if (data && data.user && data.role === 'participant') {
+            // Synchronize authoritative server user profile with localStorage
+            setLoggedInStudent(data.user);
+            return data;
+          }
         }
       } catch {}
     }
