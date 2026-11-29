@@ -591,24 +591,43 @@ export async function apiGetRegistrations(filters = {}) {
 
 export async function apiUpdateRegistrationStatus(id, status, notes = '') {
   try {
-    const res = await fetch(`${API_BASE}/registrations/${id}/status`, {
+    const rawId = String(id || '').trim();
+    const encodedId = encodeURIComponent(rawId);
+    let res = await fetch(`${API_BASE}/registrations/${encodedId}/status`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`,
       },
-      body: JSON.stringify({ status, notes }),
+      body: JSON.stringify({ id: rawId, status, notes }),
     });
+
+    // Fallback to route without param if path encoding failed
+    if (!res.ok && res.status === 404) {
+      try {
+        res = await fetch(`${API_BASE}/registrations/status`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getAdminAuthToken()}`,
+          },
+          body: JSON.stringify({ id: rawId, status, notes }),
+        });
+      } catch {}
+    }
+
     const data = await safeJson(res);
     if (!res.ok) throw new Error(data.error || 'Failed to update status.');
 
     // Keep localStorage synchronized for student session if applicable
     try {
-      const cleanId = String(id).trim().toLowerCase();
+      const cleanId = rawId.toLowerCase();
       const participants = getStoredParticipants() || [];
       const idx = participants.findIndex((p) =>
         (p.id && String(p.id).trim().toLowerCase() === cleanId) ||
-        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
+        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId) ||
+        (p.email && String(p.email).trim().toLowerCase() === cleanId) ||
+        (p.fullName && String(p.fullName).trim().toLowerCase() === cleanId)
       );
       if (idx >= 0) {
         participants[idx].registrationStatus = status;
@@ -619,7 +638,8 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
       const logged = getLoggedInStudent();
       if (logged && (
         (logged.id && String(logged.id).trim().toLowerCase() === cleanId) ||
-        (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId)
+        (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId) ||
+        (logged.email && String(logged.email).trim().toLowerCase() === cleanId)
       )) {
         setLoggedInStudent({
           ...logged,
@@ -630,7 +650,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
       }
       localStorage.setItem('bob_participants_updated', Date.now().toString());
       window.dispatchEvent(new CustomEvent('bob_participants_updated'));
-      window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id, status } }));
+      window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id: rawId, status } }));
     } catch {}
 
     return { success: true, participant: data.participant };
@@ -641,7 +661,9 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
       const participants = getStoredParticipants() || [];
       const idx = participants.findIndex((p) =>
         (p.id && String(p.id).trim().toLowerCase() === cleanId) ||
-        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
+        (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId) ||
+        (p.email && String(p.email).trim().toLowerCase() === cleanId) ||
+        (p.fullName && String(p.fullName).trim().toLowerCase() === cleanId)
       );
       if (idx >= 0) {
         participants[idx].registrationStatus = status;
@@ -651,7 +673,8 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
         const logged = getLoggedInStudent();
         if (logged && (
           (logged.id && String(logged.id).trim().toLowerCase() === cleanId) ||
-          (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId)
+          (logged.studentId && String(logged.studentId).trim().toLowerCase() === cleanId) ||
+          (logged.email && String(logged.email).trim().toLowerCase() === cleanId)
         )) {
           setLoggedInStudent({
             ...logged,

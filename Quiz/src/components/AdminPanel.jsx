@@ -308,13 +308,14 @@ export default function AdminPanel({
           if (Array.isArray(res.events) && res.events.length > 0) {
             setLiveStudentLogins(deduplicateLoginsList(res.events));
             const unseen = res.events.find(
-              (ev) => !ev.seenByAdmin && !seenLoginEventIds.has(ev.eventId)
+              (ev) => !ev.seenByAdmin && !seenLoginEventIds.has(ev.id || ev.eventId)
             );
             if (unseen) {
-              setSeenLoginEventIds((prev) => new Set([...prev, unseen.eventId]));
+              const eventKey = unseen.id || unseen.eventId;
+              setSeenLoginEventIds((prev) => new Set([...prev, eventKey]));
               setRecentLoginToast(unseen);
               playStudentLoginChime();
-              apiDismissStudentLoginEvent(unseen.eventId).catch(() => {});
+              apiDismissStudentLoginEvent(eventKey).catch(() => {});
             }
           }
         }
@@ -3939,13 +3940,24 @@ export default function AdminPanel({
                   <button
                     type="button"
                     onClick={async () => {
-                      const sid = recentLoginToast.studentId || recentLoginToast.email;
+                      const sid = recentLoginToast.studentId || recentLoginToast.email || recentLoginToast.fullName;
+                      const sName = recentLoginToast.fullName || sid;
                       try {
                         await apiUpdateRegistrationStatus(sid, 'Approved', 'Quick approved via login alert');
                         setRecentLoginToast(null);
-                        setSaveAlert({ type: 'success', text: `Approved candidate ${recentLoginToast.fullName || sid}!` });
+                        setSaveAlert({ type: 'success', text: `Approved candidate ${sName}!` });
                         setTimeout(() => setSaveAlert(null), 3500);
-                      } catch {}
+                        setHighlightStudentSearch(recentLoginToast.studentId || sName);
+                        setActiveTab('registrations');
+                        try {
+                          localStorage.setItem('bob_participants_updated', Date.now().toString());
+                          window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+                        } catch {}
+                        refreshParticipantsList();
+                      } catch (err) {
+                        setSaveAlert({ type: 'error', text: err.message || 'Failed to approve candidate.' });
+                        setTimeout(() => setSaveAlert(null), 3500);
+                      }
                     }}
                     className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs transition cursor-pointer shadow-sm"
                   >

@@ -42,6 +42,7 @@ import {
 
 export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
+  const [allRegistrations, setAllRegistrations] = useState([]);
   const [registrations, setRegistrations] = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState(highlightSearch || '');
@@ -75,35 +76,71 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const fetchRegistrations = async (isBackground = false) => {
     if (!isBackground) setLoading(true);
     try {
-      const data = await apiGetRegistrations({
-        status: statusFilter,
-        search,
-        department: deptFilter,
-      });
-      if (Array.isArray(data)) {
-        const seen = new Set();
-        const unique = [];
-        for (const item of data) {
+      // Always fetch full candidate list to calculate authoritative global stats
+      const allData = await apiGetRegistrations({ status: 'All' });
+      let allUnique = [];
+      if (Array.isArray(allData)) {
+        const seenAll = new Set();
+        for (const item of allData) {
           if (!item) continue;
           const key = (item.studentId || item.email || item.id || '').toUpperCase().trim();
-          if (key && !seen.has(key)) {
-            seen.add(key);
-            unique.push(item);
+          if (key && !seenAll.has(key)) {
+            seenAll.add(key);
+            allUnique.push(item);
           }
         }
-        // Prioritize Pending candidates at the top so admin can approve immediately, then newest first
-        unique.sort((a, b) => {
-          const aStatus = a.registrationStatus || a.status || 'Pending';
-          const bStatus = b.registrationStatus || b.status || 'Pending';
-          const aPending = aStatus === 'Pending' ? 1 : 0;
-          const bPending = bStatus === 'Pending' ? 1 : 0;
-          if (aPending !== bPending) return bPending - aPending;
-          const timeA = new Date(a.registeredAt || a.lastLoginAt || 0).getTime();
-          const timeB = new Date(b.registeredAt || b.lastLoginAt || 0).getTime();
-          return timeB - timeA;
-        });
-        setRegistrations(unique);
+        setAllRegistrations(allUnique);
       }
+
+      // Filter and sort for the active view
+      const activeSearch = (search || '').toLowerCase().trim();
+      let filtered = allUnique.length > 0 ? [...allUnique] : [];
+
+      if (statusFilter && statusFilter !== 'All') {
+        const sLower = statusFilter.toLowerCase();
+        filtered = filtered.filter((r) => {
+          const isApproved = r.registrationStatus === 'Approved' || r.status === 'Verified' || r.status === 'Approved';
+          if (sLower === 'approved') return isApproved;
+          const isPending = !isApproved && ((!r.registrationStatus && !r.status) || r.registrationStatus === 'Pending' || r.status === 'Pending');
+          if (sLower === 'pending') return isPending;
+          const cur = (r.registrationStatus || r.status || 'Pending').toLowerCase();
+          return cur === sLower;
+        });
+      }
+
+      if (deptFilter && deptFilter !== 'All') {
+        filtered = filtered.filter((r) => (r.department || '').toLowerCase() === deptFilter.toLowerCase());
+      }
+
+      if (activeSearch) {
+        filtered = filtered.filter((r) =>
+          (r.fullName && r.fullName.toLowerCase().includes(activeSearch)) ||
+          (r.studentId && r.studentId.toLowerCase().includes(activeSearch)) ||
+          (r.id && r.id.toLowerCase().includes(activeSearch)) ||
+          (r.email && r.email.toLowerCase().includes(activeSearch)) ||
+          (r.phone && r.phone.includes(activeSearch)) ||
+          (r.mobile && r.mobile.includes(activeSearch))
+        );
+      }
+
+      // Sorting: if search is active, exact matches at top; otherwise pending first, then newest first
+      filtered.sort((a, b) => {
+        if (activeSearch) {
+          const aMatch = (a.studentId && a.studentId.toLowerCase() === activeSearch) || (a.fullName && a.fullName.toLowerCase() === activeSearch) ? 1 : 0;
+          const bMatch = (b.studentId && b.studentId.toLowerCase() === activeSearch) || (b.fullName && b.fullName.toLowerCase() === activeSearch) ? 1 : 0;
+          if (aMatch !== bMatch) return bMatch - aMatch;
+        }
+        const aStatus = a.registrationStatus === 'Approved' || a.status === 'Verified' ? 'Approved' : (a.registrationStatus || a.status || 'Pending');
+        const bStatus = b.registrationStatus === 'Approved' || b.status === 'Verified' ? 'Approved' : (b.registrationStatus || b.status || 'Pending');
+        const aPending = aStatus === 'Pending' ? 1 : 0;
+        const bPending = bStatus === 'Pending' ? 1 : 0;
+        if (aPending !== bPending) return bPending - aPending;
+        const timeA = new Date(a.registeredAt || a.lastLoginAt || 0).getTime();
+        const timeB = new Date(b.registeredAt || b.lastLoginAt || 0).getTime();
+        return timeB - timeA;
+      });
+
+      setRegistrations(filtered);
     } catch (err) {
       console.error('Error fetching registrations:', err);
     } finally {
@@ -230,7 +267,11 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       const res = await apiUpdateRegistrationStatus(id, status, notes);
       if (res.success) {
         setStatusMessage({ text: `Registration status updated to ${status}!`, isError: false });
-        fetchRegistrations();
+        if (status === 'Approved' && statusFilter === 'Pending') {
+          // Switch to 'All' so newly approved candidate remains visible in table
+          setStatusFilter('All');
+        }
+        await fetchRegistrations();
         setActionPrompt(null);
         try {
           localStorage.setItem('bob_participants_updated', Date.now().toString());
@@ -290,12 +331,13 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
     document.body.removeChild(link);
   };
 
+  const statsSource = allRegistrations.length > 0 ? allRegistrations : registrations;
   const stats = {
-    total: registrations.length,
-    approved: registrations.filter((r) => r.registrationStatus === 'Approved' || r.status === 'Verified').length,
-    pending: registrations.filter((r) => (!r.registrationStatus && !r.status) || r.registrationStatus === 'Pending' || r.status === 'Pending').length,
-    rejected: registrations.filter((r) => r.registrationStatus === 'Rejected' || r.status === 'Rejected').length,
-    corrections: registrations.filter((r) => r.registrationStatus === 'Correction_Requested').length,
+    total: statsSource.length,
+    approved: statsSource.filter((r) => r.registrationStatus === 'Approved' || r.status === 'Verified' || r.status === 'Approved').length,
+    pending: statsSource.filter((r) => (!r.registrationStatus && !r.status) || r.registrationStatus === 'Pending' || r.status === 'Pending').length,
+    rejected: statsSource.filter((r) => r.registrationStatus === 'Rejected' || r.status === 'Rejected').length,
+    corrections: statsSource.filter((r) => r.registrationStatus === 'Correction_Requested').length,
   };
 
   return (
@@ -531,12 +573,33 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                     </tr>
                   ) : (
                     registrations.map((student) => {
-                      const isStudentApproved = student.registrationStatus === 'Approved' || student.status === 'Verified';
+                      const isStudentApproved = student.registrationStatus === 'Approved' || student.status === 'Verified' || student.status === 'Approved';
                       const status = isStudentApproved ? 'Approved' : (student.registrationStatus || student.status || 'Pending');
+                      const hTerm = (highlightSearch || search || '').toLowerCase().trim();
+                      const isHighlighted = hTerm && (
+                        (student.studentId && student.studentId.toLowerCase() === hTerm) ||
+                        (student.fullName && student.fullName.toLowerCase() === hTerm) ||
+                        (student.id && student.id.toLowerCase() === hTerm) ||
+                        (student.email && student.email.toLowerCase() === hTerm)
+                      );
                       return (
-                        <tr key={student.id} className={`border-b transition-colors ${isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'}`}>
+                        <tr
+                          key={student.id || student.studentId}
+                          className={`border-b transition-colors ${
+                            isHighlighted
+                              ? isDark ? 'border-emerald-500/60 bg-emerald-500/15 text-white ring-1 ring-emerald-500/40' : 'border-emerald-500 bg-emerald-50 text-slate-900 ring-1 ring-emerald-500/50'
+                              : isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'
+                          }`}
+                        >
                           <td className="p-3.5 font-mono font-black text-blue-600 dark:text-blue-400">
-                            {student.id}
+                            <div className="flex items-center gap-1.5">
+                              <span>{student.id}</span>
+                              {isHighlighted && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-heading font-black bg-emerald-600 text-white uppercase tracking-wider">
+                                  Selected
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3.5">
                             <div className={`font-heading font-black text-sm ${isDark ? 'text-white' : 'text-slate-950'}`}>{student.fullName}</div>

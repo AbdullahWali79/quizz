@@ -1645,7 +1645,7 @@ app.post('/api/admin/dismiss-login-event', requireAdmin, (req, res) => {
   if (dismissAll) {
     db.liveLoginEvents.forEach((e) => (e.seenByAdmin = true));
   } else if (eventId) {
-    const target = db.liveLoginEvents.find((e) => e.id === eventId);
+    const target = db.liveLoginEvents.find((e) => e.id === eventId || e.eventId === eventId);
     if (target) target.seenByAdmin = true;
   }
 
@@ -1808,19 +1808,29 @@ app.get('/api/registrations', requireAdmin, (req, res) => {
   }
 
   if (status && status !== 'All') {
-    list = list.filter((p) => (p.registrationStatus || p.status || 'Pending').toLowerCase() === status.toLowerCase());
+    const sLower = status.toLowerCase();
+    list = list.filter((p) => {
+      const isApproved = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+      if (sLower === 'approved') return isApproved;
+      const isPending = !isApproved && ((!p.registrationStatus && !p.status) || p.registrationStatus === 'Pending' || p.status === 'Pending');
+      if (sLower === 'pending') return isPending;
+      const currentStatus = (p.registrationStatus || p.status || 'Pending').toLowerCase();
+      return currentStatus === sLower;
+    });
   }
   if (department && department !== 'All') {
     list = list.filter((p) => (p.department || '').toLowerCase() === department.toLowerCase());
   }
   if (search) {
-    const s = search.toLowerCase();
+    const s = search.toLowerCase().trim();
     list = list.filter(
       (p) =>
         (p.fullName && p.fullName.toLowerCase().includes(s)) ||
         (p.studentId && p.studentId.toLowerCase().includes(s)) ||
         (p.id && p.id.toLowerCase().includes(s)) ||
-        (p.email && p.email.toLowerCase().includes(s))
+        (p.email && p.email.toLowerCase().includes(s)) ||
+        (p.phone && p.phone.includes(s)) ||
+        (p.mobile && p.mobile.includes(s))
     );
   }
 
@@ -1840,8 +1850,8 @@ app.get('/api/registrations', requireAdmin, (req, res) => {
 });
 
 // Update Registration Status (Approve / Reject / Correction)
-app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
-  const { id } = req.params;
+const handleUpdateRegistrationStatus = async (req, res) => {
+  const targetIdParam = (req.body.id || req.params.id || '').trim();
   const { status, notes } = req.body;
 
   const validStatuses = ['Approved', 'Pending', 'Rejected', 'Correction_Requested'];
@@ -1851,11 +1861,17 @@ app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
 
   const db = readDB();
   const participants = db.participants || [];
-  const cleanId = (id || '').trim().toLowerCase();
+  let cleanId = targetIdParam.toLowerCase();
+  try {
+    cleanId = decodeURIComponent(cleanId).trim().toLowerCase();
+  } catch {}
+
   let index = participants.findIndex((p) => 
     (p.id && p.id.trim().toLowerCase() === cleanId) || 
     (p.studentId && p.studentId.trim().toLowerCase() === cleanId) ||
-    (p.email && p.email.trim().toLowerCase() === cleanId)
+    (p.email && p.email.trim().toLowerCase() === cleanId) ||
+    (p.fullName && p.fullName.trim().toLowerCase() === cleanId) ||
+    (cleanId.length >= 7 && normalizeMobile(p.mobile || p.phone) === normalizeMobile(cleanId))
   );
 
   // If not found in memory cachedDB, fallback query MongoDB
@@ -1865,7 +1881,8 @@ app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
         $or: [
           { id: new RegExp('^' + cleanId + '$', 'i') },
           { studentId: new RegExp('^' + cleanId + '$', 'i') },
-          { email: new RegExp('^' + cleanId + '$', 'i') }
+          { email: new RegExp('^' + cleanId + '$', 'i') },
+          { fullName: new RegExp('^' + cleanId + '$', 'i') }
         ]
       }).lean();
       if (doc) {
@@ -1882,13 +1899,15 @@ app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
   const targetStudentId = participants[index].studentId;
   const targetEmail = participants[index].email;
   const targetId = participants[index].id;
+  const targetName = participants[index].fullName;
 
   for (let i = 0; i < participants.length; i++) {
     const p = participants[i];
     if (
       (targetId && p.id === targetId) ||
       (targetStudentId && p.studentId === targetStudentId) ||
-      (targetEmail && p.email && p.email.toLowerCase() === targetEmail.toLowerCase())
+      (targetEmail && p.email && p.email.toLowerCase() === targetEmail.toLowerCase()) ||
+      (targetName && p.fullName && p.fullName.toLowerCase() === targetName.toLowerCase())
     ) {
       participants[i].registrationStatus = status;
       participants[i].status = status === 'Approved' ? 'Verified' : status;
@@ -1921,10 +1940,13 @@ app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
     status === 'Approved' ? 'success' : status === 'Rejected' ? 'error' : 'warning'
   );
 
-  addAuditLog(req.user.username, 'REGISTRATION_STATUS_CHANGED', 'participant', id, { status, notes });
+  addAuditLog(req.user.username, 'REGISTRATION_STATUS_CHANGED', 'participant', targetIdParam, { status, notes });
 
   res.json({ success: true, participant: participants[index] });
-});
+};
+
+app.put('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.put('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
 
 // Update Permitted Participant Information
 app.put('/api/participants/:id', requireAdmin, (req, res) => {
