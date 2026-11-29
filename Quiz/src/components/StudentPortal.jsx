@@ -771,7 +771,7 @@ export default function StudentPortal({
   }, [activeQuizAttempt, quizTimeRemaining, isDisqualified]);
 
   // One-click quick login for testing/demo
-  const handleQuickLogin = (demoStudentId, demoPassword = 'password123') => {
+  const handleQuickLogin = (demoStudentId, demoPassword = 'Student@123') => {
     setIdentifier(demoStudentId);
     setPassword(demoPassword);
     setLoginError('');
@@ -783,22 +783,11 @@ export default function StudentPortal({
         setLoggedInStudent(res.user);
         if (res.token) setStudentAuthToken(res.token);
       } else {
-        // Fallback directly to storage
-        const all = getStoredParticipants();
-        const found = all.find(p => p.studentId === demoStudentId);
-        if (found) {
-          setCurrentUser(found);
-          setLoggedInStudent(found);
-        }
+        setLoginError(res.error || 'Account not found. Please register first.');
       }
-    }).catch(() => {
+    }).catch((err) => {
       setIsLoggingIn(false);
-      const all = getStoredParticipants();
-      const found = all.find(p => p.studentId === demoStudentId);
-      if (found) {
-        setCurrentUser(found);
-        setLoggedInStudent(found);
-      }
+      setLoginError(err.message || 'Login failed.');
     });
   };
 
@@ -809,10 +798,14 @@ export default function StudentPortal({
       setLoginError('Please enter your Student Registration ID or Email.');
       return;
     }
+    if (!password) {
+      setLoginError('Please enter your account password.');
+      return;
+    }
 
     setIsLoggingIn(true);
     try {
-      const res = await apiStudentLogin(identifier.trim(), password || 'Student@123');
+      const res = await apiStudentLogin(identifier.trim(), password);
       if (res.success && res.user) {
         setCurrentUser(res.user);
         setLoggedInStudent(res.user);
@@ -822,104 +815,14 @@ export default function StudentPortal({
           localStorage.setItem('bob_participants_updated', Date.now().toString());
           window.dispatchEvent(new CustomEvent('bob_participants_updated', { detail: res.user }));
         } catch {}
+        setIdentifier('');
+        setPassword('');
+        requestFullScreen();
       } else {
-        // Fallback: auto-register local candidate so ANY random student ID or Email logs in successfully
-        const rawIdent = identifier.trim();
-        const isEmail = rawIdent.includes('@');
-        const existing = getStoredParticipants() || [];
-        const cleanId = rawIdent.toUpperCase();
-        let user = existing.find(p => 
-          (p.studentId && p.studentId.toUpperCase() === cleanId) ||
-          (p.email && p.email.toLowerCase() === rawIdent.toLowerCase())
-        );
-        if (!user) {
-          const studentEmail = isEmail 
-            ? rawIdent.toLowerCase() 
-            : `${rawIdent.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.comsats.edu.pk`;
-          const studentName = isEmail
-            ? rawIdent.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-            : `Student ${cleanId}`;
-
-          user = {
-            id: generateParticipantId(existing),
-            fullName: studentName,
-            studentId: cleanId,
-            universityName: 'COMSATS University Islamabad',
-            campus: 'Islamabad Campus',
-            region: 'Federal Capital',
-            email: studentEmail,
-            phone: '+92 300 0000000',
-            department: 'Software Engineering',
-            degreeProgram: 'BS Software Engineering',
-            semester: '4th Semester',
-            registrationStatus: 'Pending',
-            status: 'Pending',
-            isOnline: true,
-            lastLoginAt: new Date().toISOString(),
-            teamMembers: [],
-            registeredAt: new Date().toISOString(),
-          };
-          saveParticipant(user);
-          try {
-            localStorage.setItem('bob_participants_updated', Date.now().toString());
-            window.dispatchEvent(new CustomEvent('bob_participants_updated', { detail: user }));
-          } catch {}
-        }
-        setCurrentUser(user);
-        setLoggedInStudent(user);
-        setStudentAuthToken('local_jwt_' + Date.now());
+        setLoginError(res.error || 'Account not found. You must register first on the Registration page before logging in.');
       }
-      setIdentifier('');
-      setPassword('');
-      requestFullScreen();
     } catch (err) {
-      // Fallback in case of network issue
-      const rawIdent = identifier.trim();
-      const isEmail = rawIdent.includes('@');
-      const existing = getStoredParticipants() || [];
-      const cleanId = rawIdent.toUpperCase();
-      let user = existing.find(p => 
-        (p.studentId && p.studentId.toUpperCase() === cleanId) ||
-        (p.email && p.email.toLowerCase() === rawIdent.toLowerCase())
-      );
-      if (!user) {
-        const studentEmail = isEmail 
-          ? rawIdent.toLowerCase() 
-          : `${rawIdent.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.comsats.edu.pk`;
-        const studentName = isEmail
-          ? rawIdent.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-          : `Student ${cleanId}`;
-
-        user = {
-          id: generateParticipantId(existing),
-          fullName: studentName,
-          studentId: cleanId,
-          universityName: 'COMSATS University Islamabad',
-          campus: 'Islamabad Campus',
-          region: 'Federal Capital',
-          email: studentEmail,
-          phone: '+92 300 0000000',
-          department: 'Software Engineering',
-          degreeProgram: 'BS Software Engineering',
-          semester: '4th Semester',
-          registrationStatus: 'Pending',
-          status: 'Pending',
-          isOnline: true,
-          lastLoginAt: new Date().toISOString(),
-          teamMembers: [],
-          registeredAt: new Date().toISOString(),
-        };
-        saveParticipant(user);
-        try {
-          localStorage.setItem('bob_participants_updated', Date.now().toString());
-          window.dispatchEvent(new CustomEvent('bob_participants_updated', { detail: user }));
-        } catch {}
-      }
-      setCurrentUser(user);
-      setLoggedInStudent(user);
-      setStudentAuthToken('local_jwt_' + Date.now());
-      setIdentifier('');
-      setPassword('');
+      setLoginError(err.message || 'Unable to log in. Please check your credentials and try again.');
     } finally {
       setIsLoggingIn(false);
     }

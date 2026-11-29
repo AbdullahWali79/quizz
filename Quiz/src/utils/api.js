@@ -293,8 +293,11 @@ export async function apiStudentLogin(identifier, password) {
     if (res && data && data.error) {
       return { success: false, error: data.error };
     }
+    if (res && !res.ok) {
+      return { success: false, error: data.error || 'Account not found. Please register first on the Registration page.' };
+    }
 
-    // Offline / static host fallback (e.g. Vercel deployment)
+    // Offline / static host fallback (only if server request failed completely)
     const participants = getStoredParticipants() || [];
     const teams = getStoredTeams ? getStoredTeams() : [];
     const rawId = (identifier || '').trim();
@@ -307,18 +310,6 @@ export async function apiStudentLogin(identifier, password) {
     const teamMatch = teams.find(t => (t.name || '').trim().toLowerCase() === cleanId || (t.id || '').toLowerCase() === cleanId);
     if (teamMatch) {
       found = participants.find(p => p.teamId === teamMatch.id || (teamMatch.members || []).some(m => m.id === p.id || m.studentId === p.studentId));
-      if (!found && teamMatch.members && teamMatch.members[0]) {
-        found = {
-          id: teamMatch.members[0].id || 'BOB-TEAM-LEAD',
-          fullName: teamMatch.members[0].fullName || teamMatch.name,
-          studentId: teamMatch.members[0].studentId || `TEAM-${teamMatch.name.replace(/[^A-Za-z0-9]/g, '')}`,
-          teamId: teamMatch.id,
-          teamName: teamMatch.name,
-          role: 'Participant',
-          status: 'Pending',
-      registrationStatus: 'Pending',
-        };
-      }
     }
 
     // 2. Check mobile number, student ID, or email
@@ -326,48 +317,17 @@ export async function apiStudentLogin(identifier, password) {
       found = participants.find(p => 
         (cleanMobile.length >= 7 && (p.mobile || p.phone || '').replace(/[^\d]/g, '').endsWith(cleanMobile.slice(-10))) ||
         (p.studentId && p.studentId.toLowerCase() === cleanId) || 
-        (p.email && p.email.toLowerCase() === cleanId)
+        (p.email && p.email.toLowerCase() === cleanId) ||
+        (p.id && p.id.toLowerCase() === cleanId)
       );
     }
 
+    // Strictly enforce registration: DO NOT auto-register
     if (!found) {
-      const isEmail = rawId.includes('@');
-      const upperId = rawId.toUpperCase();
-      const studentEmail = isEmail 
-        ? rawId.toLowerCase() 
-        : `${rawId.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.comsats.edu.pk`;
-      const studentId = isEmail ? rawId.toUpperCase() : upperId;
-      const studentName = isEmail
-        ? rawId.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-        : `Student ${upperId}`;
-
-      found = {
-        id: generateParticipantId(participants),
-        fullName: studentName,
-        studentId: studentId,
-        universityName: 'COMSATS University Islamabad',
-        campus: 'Islamabad Campus',
-        region: 'Federal Capital',
-        email: studentEmail,
-        phone: '+92 300 0000000',
-        department: 'Software Engineering',
-        degreeProgram: 'BS Software Engineering',
-        semester: '4th Semester',
-        password: password || 'Student@123',
-        registrationStatus: 'Approved',
-        status: 'Pending',
-      registrationStatus: 'Pending',
-        isOnline: true,
-        lastLoginAt: new Date().toISOString(),
-        rulesAccepted: true,
-        registeredAt: new Date().toISOString(),
-        teamMembers: [],
+      return {
+        success: false,
+        error: 'Account not found. You must register your account first on the Registration page before logging in.'
       };
-      saveParticipant(found);
-      try {
-        localStorage.setItem('bob_participants_updated', Date.now().toString());
-        window.dispatchEvent(new CustomEvent('bob_participants_updated', { detail: found }));
-      } catch {}
     }
 
     const mockToken = 'local_jwt_' + Date.now();

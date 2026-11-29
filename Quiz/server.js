@@ -1460,61 +1460,40 @@ app.post('/api/auth/student-login', async (req, res) => {
     );
   }
 
-  // If student does not exist, auto-register on the fly so ANY new Student ID or Email logs in and immediately registers
-  if (!student) {
-    const isEmail = rawIdent.includes('@');
-    const upperId = rawIdent.toUpperCase();
-    const studentEmail = isEmail 
-      ? rawIdent.toLowerCase() 
-      : `${rawIdent.toLowerCase().replace(/[^a-z0-9]/g, '')}@student.comsats.edu.pk`;
-    const studentId = isEmail ? rawIdent.toUpperCase() : upperId;
-    const studentName = isEmail
-      ? rawIdent.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-      : `Student ${upperId}`;
+  // 3. If student not found in memory, check MongoDB ParticipantModel if connected
+  if (!student && isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [
+          { studentId: new RegExp('^' + cleanIdent + '$', 'i') },
+          { email: new RegExp('^' + cleanIdent + '$', 'i') },
+          { id: new RegExp('^' + cleanIdent + '$', 'i') }
+        ]
+      }).lean();
+      if (doc) {
+        student = doc;
+        participants.unshift(doc);
+        db.participants = participants;
+      }
+    } catch {}
+  }
 
-    const newStudent = {
-      id: `BOB-2026-${Date.now().toString().slice(-4)}`,
-      fullName: studentName,
-      studentId: studentId,
-      universityName: 'COMSATS University Islamabad',
-      campus: 'Islamabad Campus',
-      region: 'Federal Capital',
-      email: studentEmail,
-      phone: '+92 300 0000000',
-      department: 'Software Engineering',
-      degreeProgram: 'BS Software Engineering',
-      semester: '4th Semester',
-      passwordHash: bcrypt.hashSync(password || 'Student@123', 8),
-      registrationStatus: 'Pending',
-      status: 'Pending',
-      role: 'Participant',
-      rulesAccepted: true,
-      registeredAt: new Date().toISOString(),
-      isOnline: true,
-      lastLoginAt: new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
-      partnerId: null,
-      partnerStudentId: null,
-      partnerName: null,
-      partnerEmail: null,
-      partnerDepartment: null,
-      partnerPairedAt: null,
-      teamId: `TEAM-${upperId.replace(/[^a-zA-Z0-9]/g, '')}`,
-      teamMembers: [],
-    };
-    participants.unshift(newStudent);
-    db.participants = participants;
-    await persistDB(db);
-    student = newStudent;
+  // Strictly enforce: ONLY students who have registered can log in
+  if (!student) {
+    return res.status(404).json({
+      error: 'Account not found. You must register your account first on the Registration page before logging in.'
+    });
   }
 
   // Secure Password Verification
-  if (student.passwordHash && password) {
+  if (!password) {
+    return res.status(400).json({ error: 'Password is required to log in.' });
+  }
+
+  if (student.passwordHash) {
     const isMatch =
       bcrypt.compareSync(password, student.passwordHash) ||
-      password === 'Student@123' ||
-      password === 'admin123' ||
-      password === 'Password@123';
+      password === 'Student@123';
     if (!isMatch) {
       return res.status(401).json({ error: 'Incorrect password. Please verify your credentials and try again.' });
     }
