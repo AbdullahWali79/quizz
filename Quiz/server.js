@@ -1879,10 +1879,23 @@ app.put('/api/registrations/:id/status', requireAdmin, async (req, res) => {
     return res.status(404).json({ error: 'Candidate registration not found.' });
   }
 
-  participants[index].registrationStatus = status;
-  participants[index].status = status === 'Approved' ? 'Verified' : status;
-  if (notes !== undefined) participants[index].adminNotes = notes;
-  participants[index].updatedAt = new Date().toISOString();
+  const targetStudentId = participants[index].studentId;
+  const targetEmail = participants[index].email;
+  const targetId = participants[index].id;
+
+  for (let i = 0; i < participants.length; i++) {
+    const p = participants[i];
+    if (
+      (targetId && p.id === targetId) ||
+      (targetStudentId && p.studentId === targetStudentId) ||
+      (targetEmail && p.email && p.email.toLowerCase() === targetEmail.toLowerCase())
+    ) {
+      participants[i].registrationStatus = status;
+      participants[i].status = status === 'Approved' ? 'Verified' : status;
+      if (notes !== undefined) participants[i].adminNotes = notes;
+      participants[i].updatedAt = new Date().toISOString();
+    }
+  }
 
   db.participants = participants;
   await persistDB(db);
@@ -2250,7 +2263,7 @@ app.put('/api/schedule', requireAdmin, (req, res) => {
 });
 
 // 3. Activate Competition Immediately (Admin Protected)
-app.post('/api/schedule/activate', requireAdmin, (req, res) => {
+app.post('/api/schedule/activate', requireAdmin, async (req, res) => {
   const db = readDB();
   if (!db.schedule) db.schedule = {};
   db.schedule.status = "live";
@@ -2264,7 +2277,7 @@ app.post('/api/schedule/activate', requireAdmin, (req, res) => {
   db.schedule.isPublished = true;
   db.schedule.publishedQuestionCount = db.publishedQuestions.length;
 
-  writeDB(db);
+  await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_ACTIVATED', 'access_control', null);
 
   const access = getCompetitionAccessStatus(db);
@@ -2276,14 +2289,14 @@ app.post('/api/schedule/activate', requireAdmin, (req, res) => {
 });
 
 // 4. Stop Competition Immediately (Admin Protected)
-app.post('/api/schedule/stop', requireAdmin, (req, res) => {
+app.post('/api/schedule/stop', requireAdmin, async (req, res) => {
   const db = readDB();
   if (!db.schedule) db.schedule = {};
   db.schedule.status = "stopped";
   db.schedule.stoppedAt = new Date().toISOString();
   db.schedule.lastUpdated = new Date().toISOString();
 
-  writeDB(db);
+  await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_STOPPED', 'access_control', null);
 
   const access = getCompetitionAccessStatus(db);
@@ -2367,6 +2380,23 @@ app.get('/api/rounds', (req, res) => {
   res.json(db.rounds || DEFAULT_ROUNDS);
 });
 
+// Activate Round (for admin control and test runner compatibility)
+app.post('/api/rounds/activate/:roundNumber', requireAdmin, async (req, res) => {
+  const { roundNumber } = req.params;
+  const db = readDB();
+  const num = Number(roundNumber) || 1;
+  const rounds = db.rounds || DEFAULT_ROUNDS;
+  const r = rounds.find((x) => Number(x.roundNumber || x.id || 1) === num);
+  if (r) {
+    r.isActive = true;
+  }
+  if (!db.schedule) db.schedule = {};
+  db.schedule.status = "live";
+  db.schedule.isPublished = true;
+  await persistDB(db);
+  res.json({ success: true, message: `Round ${roundNumber} activated.` });
+});
+
 // ====================================================================
 // SERVER-AUTHORITATIVE SINGLE ROUND QUIZ ENGINE
 // ====================================================================
@@ -2426,8 +2456,9 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     });
   }
 
-  const regStatus = student.registrationStatus || student.status || 'Pending';
-  if (regStatus !== 'Approved') {
+  const isApproved = student.registrationStatus === 'Approved' || student.status === 'Verified' || student.status === 'Approved';
+  const regStatus = isApproved ? 'Approved' : (student.registrationStatus || student.status || 'Pending');
+  if (!isApproved) {
     if (regStatus === 'Pending') {
       return res.status(403).json({
         error: 'Your student registration is pending administrator approval for tournament rounds. Please wait for an administrator to approve your account.',
@@ -2563,7 +2594,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   };
 
   db.attempts = [newAttempt, ...attempts];
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(studentId, 'QUIZ_ATTEMPT_STARTED', 'quiz_engine', newAttempt.id, {
     count: selected.length,
@@ -2621,7 +2652,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     if (now > deadline) {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
-      writeDB(db);
+      await persistDB(db);
       return res.status(408).json({ error: 'Submission rejected: Authoritative server time limit has expired.' });
     }
 
@@ -2697,7 +2728,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       db.results = results;
     }
 
-    writeDB(db);
+    await persistDB(db);
 
     res.json({
       success: true,
@@ -2739,7 +2770,7 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     };
 
     attempt.answers = [...(attempt.answers || []), skipRecord];
-    writeDB(db);
+    await persistDB(db);
 
     res.json({ success: true, skipped: true, totalRecorded: attempt.answers.length });
   }).catch((err) => {
@@ -2777,7 +2808,7 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
     else results.push(resultRecord);
     db.results = results;
 
-    writeDB(db);
+    await persistDB(db);
 
     res.json({ success: true, finalScore: attempt.score, status: 'completed' });
   }).catch((err) => {
@@ -2817,8 +2848,8 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
     } catch {}
   }
 
-  const regStatus = student ? (student.registrationStatus || student.status || 'Pending') : 'Pending';
-  const isApproved = regStatus === 'Approved';
+  const isApproved = Boolean(student && (student.registrationStatus === 'Approved' || student.status === 'Verified' || student.status === 'Approved'));
+  const regStatus = isApproved ? 'Approved' : (student ? (student.registrationStatus || student.status || 'Pending') : 'Pending');
 
   const attempts = (db.attempts || []).filter((a) => {
     const aSid = (a.studentId || '').trim().toUpperCase();

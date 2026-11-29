@@ -292,9 +292,9 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
 
   const stats = {
     total: registrations.length,
-    approved: registrations.filter((r) => (r.registrationStatus || 'Approved') === 'Approved').length,
-    pending: registrations.filter((r) => r.registrationStatus === 'Pending').length,
-    rejected: registrations.filter((r) => r.registrationStatus === 'Rejected').length,
+    approved: registrations.filter((r) => r.registrationStatus === 'Approved' || r.status === 'Verified').length,
+    pending: registrations.filter((r) => (!r.registrationStatus && !r.status) || r.registrationStatus === 'Pending' || r.status === 'Pending').length,
+    rejected: registrations.filter((r) => r.registrationStatus === 'Rejected' || r.status === 'Rejected').length,
     corrections: registrations.filter((r) => r.registrationStatus === 'Correction_Requested').length,
   };
 
@@ -531,7 +531,8 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                     </tr>
                   ) : (
                     registrations.map((student) => {
-                      const status = student.registrationStatus || 'Approved';
+                      const isStudentApproved = student.registrationStatus === 'Approved' || student.status === 'Verified';
+                      const status = isStudentApproved ? 'Approved' : (student.registrationStatus || student.status || 'Pending');
                       return (
                         <tr key={student.id} className={`border-b transition-colors ${isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'}`}>
                           <td className="p-3.5 font-mono font-black text-blue-600 dark:text-blue-400">

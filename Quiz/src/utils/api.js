@@ -862,13 +862,16 @@ export async function apiStartQuizAttempt(roundNumber = 1) {
     if (res.ok && data.success && data.attempt && Array.isArray(data.attempt.questions) && data.attempt.questions.length > 0) {
       return { success: true, attempt: data.attempt };
     }
-    // Strict refusal from server (already completed, locked without admin permission, or timed out)
-    if (res.status === 403 || res.status === 409 || data?.isLocked) {
+    // Specific response from server (e.g. pending approval, schedule locked, attempt completed)
+    if (!res.ok || data?.error) {
       return {
         success: false,
-        error: data.error || 'You have already completed this round. Retake permission is required from the administrator.',
-        isLocked: true,
-        completed: true,
+        error: data.error || (res.status === 403 ? 'Tournament round access denied.' : 'Failed to start quiz attempt.'),
+        isLocked: Boolean(data?.isLocked),
+        isPending: Boolean(data?.isPending),
+        isRejected: Boolean(data?.isRejected),
+        isNotApproved: Boolean(data?.isNotApproved),
+        completed: Boolean(data?.completed),
         score: data.score,
       };
     }

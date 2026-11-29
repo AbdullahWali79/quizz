@@ -15,8 +15,8 @@ const ParticipantSchema = new mongoose.Schema({
   campus: { type: String, default: 'Islamabad Campus' },
   region: { type: String, default: 'Federal Capital' },
   passwordHash: { type: String },
-  registrationStatus: { type: String, default: 'Approved' },
-  status: { type: String, default: 'Verified' },
+  registrationStatus: { type: String, default: 'Pending' },
+  status: { type: String, default: 'Pending' },
   role: { type: String, default: 'Participant' },
   rulesAccepted: { type: Boolean, default: true },
   isOnline: { type: Boolean, default: false },
@@ -154,9 +154,35 @@ export async function loadDbFromMongoDB() {
   if (!isMongoDBConnected()) return null;
   try {
     const backup = await AppDataBackupModel.findOne({ key: 'current_database_snapshot' }).lean();
-    if (backup && backup.data) {
-      return backup.data;
+    let data = backup && backup.data ? backup.data : null;
+
+    // Merge latest participant records directly from ParticipantModel collection
+    const participants = await ParticipantModel.find({}).lean();
+    if (participants && participants.length > 0) {
+      if (!data) {
+        data = { participants: [] };
+      }
+      if (!Array.isArray(data.participants)) {
+        data.participants = [];
+      }
+      const participantMap = new Map();
+      // Start with participants in data
+      for (const p of data.participants) {
+        if (p.studentId) participantMap.set(p.studentId, p);
+      }
+      // Overlay with latest participants from ParticipantModel
+      for (const p of participants) {
+        if (p.studentId) {
+          const cleanP = { ...p };
+          delete cleanP._id;
+          delete cleanP.__v;
+          participantMap.set(p.studentId, cleanP);
+        }
+      }
+      data.participants = Array.from(participantMap.values());
     }
+
+    return data;
   } catch (err) {
     console.warn('Failed to load DB snapshot from MongoDB:', err.message);
   }

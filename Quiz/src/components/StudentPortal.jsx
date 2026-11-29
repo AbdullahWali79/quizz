@@ -511,10 +511,20 @@ export default function StudentPortal({
 
   // Synchronize student data upon open or user state change
   useEffect(() => {
+    if (isOpen) {
+      const stored = getLoggedInStudent();
+      if (stored && (!currentUser || stored.studentId !== currentUser.studentId || stored.registrationStatus !== currentUser.registrationStatus)) {
+        setCurrentUser(stored);
+      }
+      loadStudentDashboardData();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen && currentUser) {
       loadStudentDashboardData();
     }
-  }, [isOpen, currentUser]);
+  }, [currentUser]);
 
   // Real-time synchronization when questions or status change in other tabs
   const [, setSyncTick] = useState(0);
@@ -572,32 +582,27 @@ export default function StudentPortal({
         statusData?.isApproved ||
         statusData?.registrationStatus === 'Approved' ||
         statusData?.studentApproval?.status === 'Approved' ||
-        statusData?.studentApproval?.isApproved
+        statusData?.studentApproval?.isApproved ||
+        meRes?.user?.registrationStatus === 'Approved' ||
+        meRes?.user?.status === 'Verified'
       );
       const isRejectedFromStatus = Boolean(
         statusData?.registrationStatus === 'Rejected' ||
-        statusData?.studentApproval?.status === 'Rejected'
+        statusData?.studentApproval?.status === 'Rejected' ||
+        meRes?.user?.registrationStatus === 'Rejected'
       );
       const isCorrectionFromStatus = Boolean(
         statusData?.registrationStatus === 'Correction_Requested' ||
-        statusData?.studentApproval?.status === 'Correction_Requested'
+        statusData?.studentApproval?.status === 'Correction_Requested' ||
+        meRes?.user?.registrationStatus === 'Correction_Requested'
       );
-
-      // Also check stored participants list in case Admin approved locally or cross-tab
-      const stored = getStoredParticipants() || [];
-      const myStoredRecord = stored.find((p) => 
-        (currentUser?.id && p.id && String(p.id).trim().toLowerCase() === String(currentUser.id).trim().toLowerCase()) ||
-        (currentUser?.studentId && p.studentId && String(p.studentId).trim().toUpperCase() === String(currentUser.studentId).trim().toUpperCase()) ||
-        (currentUser?.email && p.email && String(p.email).trim().toLowerCase() === String(currentUser.email).trim().toLowerCase())
-      );
-      const isApprovedStored = myStoredRecord?.registrationStatus === 'Approved' || myStoredRecord?.status === 'Verified';
 
       let resolvedStatus = 'Pending';
-      if (isApprovedFromStatus || isApprovedStored || meRes?.user?.registrationStatus === 'Approved' || meRes?.user?.status === 'Verified') {
+      if (isApprovedFromStatus) {
         resolvedStatus = 'Approved';
-      } else if (isRejectedFromStatus || myStoredRecord?.registrationStatus === 'Rejected' || meRes?.user?.registrationStatus === 'Rejected') {
+      } else if (isRejectedFromStatus) {
         resolvedStatus = 'Rejected';
-      } else if (isCorrectionFromStatus || myStoredRecord?.registrationStatus === 'Correction_Requested' || meRes?.user?.registrationStatus === 'Correction_Requested') {
+      } else if (isCorrectionFromStatus) {
         resolvedStatus = 'Correction_Requested';
       }
 
@@ -1166,8 +1171,8 @@ export default function StudentPortal({
         checkRetakeStatus(roundNumber);
         return;
       }
-      if (res && (res.isLocked || !res.success)) {
-        setQuizError(res.error || 'You have already completed this round. Retake permission is required from the administrator.');
+      if (res && !res.success) {
+        setQuizError(res.error || 'Unable to start tournament quiz. Please contact administrator.');
         checkRetakeStatus(roundNumber);
         return;
       }
@@ -1825,16 +1830,9 @@ export default function StudentPortal({
                         const isStudentApproved = 
                           currentUser?.registrationStatus === 'Approved' ||
                           currentUser?.status === 'Verified' ||
-                          studentStatus?.registrationStatus === 'Approved' ||
-                          studentStatus?.studentApproval?.status === 'Approved' ||
                           studentStatus?.isApproved ||
-                          studentStatus?.studentApproval?.isApproved ||
-                          (getStoredParticipants() || []).some((p) => 
-                            (p.registrationStatus === 'Approved' || p.status === 'Verified') &&
-                            ((currentUser?.id && p.id === currentUser.id) ||
-                             (currentUser?.studentId && (p.studentId || '').toUpperCase() === (currentUser.studentId || '').toUpperCase()) ||
-                             (currentUser?.email && (p.email || '').toLowerCase() === (currentUser.email || '').toLowerCase()))
-                          );
+                          studentStatus?.registrationStatus === 'Approved' ||
+                          studentStatus?.studentApproval?.isApproved;
                         const isStudentRejected = !isStudentApproved && (
                           currentUser?.registrationStatus === 'Rejected' ||
                           studentStatus?.registrationStatus === 'Rejected' ||
@@ -3285,16 +3283,9 @@ export default function StudentPortal({
                   const isApproved = 
                     currentUser?.registrationStatus === 'Approved' ||
                     currentUser?.status === 'Verified' ||
-                    studentStatus?.registrationStatus === 'Approved' ||
-                    studentStatus?.studentApproval?.status === 'Approved' ||
                     studentStatus?.isApproved ||
-                    studentStatus?.studentApproval?.isApproved ||
-                    (getStoredParticipants() || []).some((p) => 
-                      (p.registrationStatus === 'Approved' || p.status === 'Verified') &&
-                      ((currentUser?.id && p.id === currentUser.id) ||
-                       (currentUser?.studentId && (p.studentId || '').toUpperCase() === (currentUser.studentId || '').toUpperCase()) ||
-                       (currentUser?.email && (p.email || '').toLowerCase() === (currentUser.email || '').toLowerCase()))
-                    );
+                    studentStatus?.registrationStatus === 'Approved' ||
+                    studentStatus?.studentApproval?.isApproved;
 
                   const isRejected = !isApproved && (
                     currentUser?.registrationStatus === 'Rejected' ||
