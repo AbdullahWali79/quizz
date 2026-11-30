@@ -19,6 +19,61 @@ export function getSupabaseServerClient() {
 }
 
 /**
+ * Map local participant object to Supabase schema row
+ */
+export function mapParticipantToSupabaseRow(p) {
+  if (!p) return null;
+  return {
+    id: p.id,
+    student_id: p.studentId || p.student_id || p.id,
+    full_name: p.fullName || p.full_name || 'Participant',
+    email: p.email || null,
+    phone: p.phone || p.mobile || null,
+    department: p.department || 'Computer Science',
+    degree_program: p.degreeProgram || 'BS Computer Science',
+    semester: p.semester || '4th Semester',
+    university_name: p.universityName || 'COMSATS University Islamabad',
+    campus: p.campus || 'Islamabad Campus',
+    region: p.region || 'Federal Capital',
+    password_hash: p.passwordHash || null,
+    registration_status: p.registrationStatus || p.status || 'Pending',
+    status: p.status || p.registrationStatus || 'Pending',
+    role: p.role || 'Participant',
+    rules_accepted: p.rulesAccepted !== false,
+    registered_at: p.registeredAt || new Date().toISOString(),
+    admin_notes: p.adminNotes || null,
+    raw_data: p,
+    updated_at: new Date().toISOString()
+  };
+}
+
+/**
+ * Sync an individual student participant directly to Supabase participants table
+ */
+export async function syncParticipantToSupabase(participant) {
+  const client = getSupabaseServerClient();
+  if (!client || !participant) return false;
+
+  try {
+    const row = mapParticipantToSupabaseRow(participant);
+    if (!row) return false;
+
+    const { error } = await client
+      .from('participants')
+      .upsert(row, { onConflict: 'id' });
+
+    if (error) {
+      console.warn('⚠️ Supabase participants table sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing participant to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
  * Load the latest application database snapshot from Supabase
  */
 export async function loadDbFromSupabase() {
@@ -33,7 +88,6 @@ export async function loadDbFromSupabase() {
       .maybeSingle();
 
     if (error) {
-      // Table might not exist yet if SQL hasn't been run
       return null;
     }
 
@@ -48,7 +102,7 @@ export async function loadDbFromSupabase() {
 }
 
 /**
- * Sync in-memory DB snapshot and active events to Supabase in background
+ * Sync in-memory DB snapshot, participants, and active events to Supabase in background
  */
 export async function syncDbToSupabase(db) {
   const client = getSupabaseServerClient();
@@ -62,9 +116,17 @@ export async function syncDbToSupabase(db) {
         key: 'latest_full_snapshot',
         data: db,
         updated_at: new Date().toISOString()
-      }, { onConflict: 'key' });
+      }, { onConflict: 'key' }).catch(() => {});
 
-    // 2. Sync dynamic competition settings (buzzer state, details) for real-time listeners
+    // 2. Sync participants table if present
+    if (Array.isArray(db.participants) && db.participants.length > 0) {
+      const rows = db.participants.map(mapParticipantToSupabaseRow).filter(Boolean);
+      // Sync top 20 latest participants for fast responsiveness
+      const recent = rows.slice(0, 20);
+      await client.from('participants').upsert(recent, { onConflict: 'id' }).catch(() => {});
+    }
+
+    // 3. Sync dynamic competition settings (buzzer state, details) for real-time listeners
     if (db.buzzerState) {
       await client
         .from('competition_settings')

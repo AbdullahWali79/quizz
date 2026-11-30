@@ -1,6 +1,31 @@
 import { supabase } from './supabase';
 
 /**
+ * Subscribe to real-time changes on the participants table
+ * Instant notification when a student registers or their status is updated
+ */
+export function subscribeToParticipantsRealtime(onUpdate) {
+  if (!supabase) return () => {};
+
+  const channel = supabase
+    .channel('realtime_participants')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'participants' },
+      (payload) => {
+        if (typeof onUpdate === 'function') {
+          onUpdate(payload);
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+/**
  * Subscribe to real-time announcements
  */
 export function subscribeToAnnouncements(onUpdate) {

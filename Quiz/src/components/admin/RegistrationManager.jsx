@@ -39,6 +39,7 @@ import {
   apiPromoteStudentSemester,
   apiGetOutboxEmails
 } from '../../utils/api';
+import { subscribeToParticipantsRealtime } from '../../utils/supabaseRealtime';
 
 export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
@@ -198,6 +199,10 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       window.addEventListener('bob_student_login_detected', handleCustomEvent);
       window.addEventListener('bob_participants_updated', handleCustomEvent);
 
+      const unsubscribeRealtime = subscribeToParticipantsRealtime(() => {
+        fetchRegistrations(true);
+      });
+
       const poller = setInterval(() => {
         fetchRegistrations(true);
       }, 3000);
@@ -206,6 +211,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
         window.removeEventListener('storage', handleStorageUpdate);
         window.removeEventListener('bob_student_login_detected', handleCustomEvent);
         window.removeEventListener('bob_participants_updated', handleCustomEvent);
+        if (typeof unsubscribeRealtime === 'function') unsubscribeRealtime();
         clearInterval(poller);
       };
     } else if (activeTab === 'cohorts') {

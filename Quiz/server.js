@@ -14,6 +14,7 @@ import {
 } from './models/mongodb.js';
 import {
   syncDbToSupabase,
+  syncParticipantToSupabase,
   loadDbFromSupabase,
 } from './models/supabaseSync.js';
 import {
@@ -1276,6 +1277,7 @@ app.post('/api/auth/register-individual', async (req, res) => {
 
   db.participants = [newStudent, ...participants];
   await persistDB(db);
+  syncParticipantToSupabase(newStudent).catch(() => {});
 
   const token = jwt.sign(
     {
@@ -1395,6 +1397,7 @@ app.post('/api/auth/register-student', async (req, res) => {
 
   db.emailOutbox = [emailNotification, ...(db.emailOutbox || [])].slice(0, 500);
   await persistDB(db);
+  syncParticipantToSupabase(newStudent).catch(() => {});
 
   addNotification(
     cleanStudentId,
@@ -1914,6 +1917,7 @@ const handleUpdateRegistrationStatus = async (req, res) => {
 
   db.participants = participants;
   await persistDB(db);
+  syncParticipantToSupabase(participants[index]).catch(() => {});
 
   // Directly sync to MongoDB ParticipantModel if connected
   if (isMongoDBConnected()) {
