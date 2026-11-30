@@ -2513,19 +2513,41 @@ export async function apiRegisterIndividual(formData) {
 
     // Offline / fallback handling
     const existing = getStoredParticipants() || [];
+    const cleanStudentId = (formData.studentId || formData.registrationId || '').trim().toUpperCase();
+    if (!cleanStudentId) {
+      return { success: false, error: 'Registration ID is strictly required.' };
+    }
+    const isDupId = existing.some(
+      (p) => (p.studentId || '').trim().toUpperCase() === cleanStudentId
+    );
+    if (isDupId) {
+      return { success: false, error: `Registration ID "${cleanStudentId}" is already registered.` };
+    }
+
     const cleanMobile = (formData.mobile || '').replace(/[^\d]/g, '');
-    const isDup = existing.some((p) => (p.mobile || p.phone || '').replace(/[^\d]/g, '').endsWith(cleanMobile.slice(-10)));
-    if (isDup) {
+    const isDupMobile = cleanMobile.length >= 10 && existing.some(
+      (p) => (p.mobile || p.phone || '').replace(/[^\d]/g, '').endsWith(cleanMobile.slice(-10))
+    );
+    if (isDupMobile) {
       return { success: false, error: `Mobile number "${formData.mobile}" is already registered.` };
     }
 
+    const cleanEmail = (formData.email || '').trim().toLowerCase() || `${cleanMobile || 'student'}@student.bob.pk`;
+    const isDupEmail = formData.email && formData.email.trim() && existing.some(
+      (p) => (p.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (isDupEmail) {
+      return { success: false, error: `Email "${formData.email.trim()}" is already registered.` };
+    }
+
+    const { password: _pwd, confirmPassword: _cpwd, ...safeFormData } = formData;
     const newParticipant = {
       id: generateParticipantId(existing),
-      ...formData,
-      studentId: `STU-${cleanMobile.slice(-4) || '2026'}`,
+      ...safeFormData,
+      studentId: cleanStudentId,
       mobile: formData.mobile,
       phone: formData.mobile,
-      email: `${cleanMobile || 'student'}@student.bob.pk`,
+      email: cleanEmail,
       status: 'Pending',
       registrationStatus: 'Pending',
       registeredAt: new Date().toISOString(),

@@ -23,7 +23,8 @@ import {
   HelpCircle,
   RefreshCw,
   Mail,
-  GraduationCap
+  GraduationCap,
+  IdCard
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { saveParticipant, setLoggedInStudent, getLoggedInStudent, localFinalizeTeam } from '../utils/storage';
@@ -56,6 +57,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
   // -------------------------------------------------------------
   const [indivForm, setIndivForm] = useState({
     fullName: '',
+    studentId: '',
     email: '',
     mobile: '',
     password: '',
@@ -249,6 +251,9 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     const newErrors = {};
 
     if (!indivForm.fullName.trim()) newErrors.fullName = 'Full student name is strictly required';
+    if (!indivForm.studentId.trim()) {
+      newErrors.studentId = 'Registration ID is strictly required';
+    }
     if (!indivForm.email.trim()) {
       newErrors.email = 'Email address is required';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(indivForm.email.trim())) {
@@ -280,7 +285,11 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
 
     setIsIndivSubmitting(true);
     try {
-      const res = await apiRegisterIndividual(indivForm);
+      const payload = {
+        ...indivForm,
+        studentId: indivForm.studentId.trim().toUpperCase(),
+      };
+      const res = await apiRegisterIndividual(payload);
       if (!res.success) {
         setIndivServerError(res.error || 'Registration failed.');
         setIsIndivSubmitting(false);
@@ -294,6 +303,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
       // Reset form
       setIndivForm({
         fullName: '',
+        studentId: '',
         email: '',
         mobile: '',
         password: '',
@@ -699,7 +709,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                     Individual Student Registration
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 font-medium">
-                    Create your individual contestant account with full name, mobile number, and password.
+                    Create your individual contestant account with full name, registration ID, mobile number, and password.
                   </p>
                 </div>
               </div>
@@ -765,31 +775,59 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                 </div>
               </div>
 
-              {/* Mobile Number */}
-              <div>
-                <label className="block text-xs sm:text-sm font-heading font-extrabold text-slate-900 dark:text-slate-100 mb-2 flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Mobile Number (Unique Login ID) <strong className="text-rose-500">*</strong></span>
-                </label>
-                <input
-                  type="tel"
-                  placeholder="e.g. 0300 1234567"
-                  value={indivForm.mobile}
-                  onChange={(e) => setIndivForm({ ...indivForm, mobile: e.target.value })}
-                  className={`w-full px-4 py-3 rounded-xl bg-white dark:bg-black/60 border border-slate-300 dark:border-white/20 text-slate-900 dark:text-white text-sm font-mono font-medium focus:outline-none transition-all placeholder:text-slate-500 ${
-                    indivErrors.mobile ? 'border-rose-500' : 'border-slate-300 dark:border-white/20 focus:border-blue-500'
-                  }`}
-                />
-                {indivErrors.mobile ? (
-                  <p className="text-[11px] text-rose-400 mt-1 flex items-center gap-1 font-semibold">
-                    <AlertCircle className="w-3 h-3 shrink-0" />
-                    <span>{indivErrors.mobile}</span>
-                  </p>
-                ) : (
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Each student must have a unique mobile number. You will use this to log in.
-                  </p>
-                )}
+              {/* Registration ID & Mobile Number */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                <div>
+                  <label className="block text-xs sm:text-sm font-heading font-extrabold text-slate-900 dark:text-slate-100 mb-2 flex items-center gap-1.5">
+                    <IdCard className="w-3.5 h-3.5 text-blue-400" />
+                    <span>Registration ID <strong className="text-rose-500">*</strong></span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. SP24-BSE-043"
+                    value={indivForm.studentId}
+                    onChange={(e) => setIndivForm({ ...indivForm, studentId: e.target.value })}
+                    className={`w-full px-4 py-3 rounded-xl bg-white dark:bg-black/60 border text-slate-900 dark:text-white text-sm font-mono font-medium focus:outline-none transition-all placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
+                      indivErrors.studentId ? 'border-rose-500' : 'border-slate-300 dark:border-white/20 focus:border-blue-500'
+                    }`}
+                  />
+                  {indivErrors.studentId ? (
+                    <p className="text-[11px] text-rose-400 mt-1 flex items-center gap-1 font-semibold">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>{indivErrors.studentId}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Enter your university registration ID (e.g. FA23-BCS-042).
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs sm:text-sm font-heading font-extrabold text-slate-900 dark:text-slate-100 mb-2 flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-blue-400" />
+                    <span>Mobile Number (Unique Login ID) <strong className="text-rose-500">*</strong></span>
+                  </label>
+                  <input
+                    type="tel"
+                    placeholder="e.g. 0300 1234567"
+                    value={indivForm.mobile}
+                    onChange={(e) => setIndivForm({ ...indivForm, mobile: e.target.value })}
+                    className={`w-full px-4 py-3 rounded-xl bg-white dark:bg-black/60 border border-slate-300 dark:border-white/20 text-slate-900 dark:text-white text-sm font-mono font-medium focus:outline-none transition-all placeholder:text-slate-500 ${
+                      indivErrors.mobile ? 'border-rose-500' : 'border-slate-300 dark:border-white/20 focus:border-blue-500'
+                    }`}
+                  />
+                  {indivErrors.mobile ? (
+                    <p className="text-[11px] text-rose-400 mt-1 flex items-center gap-1 font-semibold">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>{indivErrors.mobile}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Each student must have a unique mobile number. You will use this to log in.
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Password & Confirm Password */}
@@ -1935,7 +1973,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                   <strong className="text-blue-300 block font-mono">{successIndividual.mobile || successIndividual.phone}</strong>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[11px]">Student ID:</span>
+                  <span className="text-slate-400 block text-[11px]">Registration ID:</span>
                   <span className="text-white block font-mono">{successIndividual.studentId}</span>
                 </div>
                 <div>

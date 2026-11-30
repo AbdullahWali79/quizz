@@ -1663,10 +1663,13 @@ function normalizeMobile(phone) {
 app.post('/api/auth/register-individual', async (req, res) => {
   const {
     fullName,
+    studentId,
+    registrationId,
     email,
     mobile,
     password,
     universityName,
+    campus,
     department,
     degreeProgram,
     semester
@@ -1674,6 +1677,10 @@ app.post('/api/auth/register-individual', async (req, res) => {
 
   if (!fullName || !fullName.trim()) {
     return res.status(400).json({ error: 'Full student name is strictly required.' });
+  }
+  const cleanStudentId = (studentId || registrationId || '').trim().toUpperCase();
+  if (!cleanStudentId) {
+    return res.status(400).json({ error: 'Registration ID is strictly required.' });
   }
   if (!mobile || !mobile.trim()) {
     return res.status(400).json({ error: 'Mobile number is strictly required.' });
@@ -1689,6 +1696,14 @@ app.post('/api/auth/register-individual', async (req, res) => {
   const db = readDB();
   const participants = db.participants || [];
 
+  // Enforce unique Registration ID
+  const duplicateStudentId = participants.find(
+    (p) => p.studentId && String(p.studentId).trim().toUpperCase() === cleanStudentId
+  );
+  if (duplicateStudentId) {
+    return res.status(409).json({ error: `Registration ID "${cleanStudentId}" is already registered with another student account.` });
+  }
+
   // Enforce unique mobile number
   const duplicateMobile = participants.find((p) => {
     const existing = normalizeMobile(p.mobile || p.phone);
@@ -1698,25 +1713,32 @@ app.post('/api/auth/register-individual', async (req, res) => {
     return res.status(409).json({ error: `Mobile number "${mobile}" is already registered with another student account.` });
   }
 
-  // Generate unique Reference ID & Student ID
+  const cleanEmail = (email && email.trim()) ? email.trim().toLowerCase() : `${cleanMobile}@student.bob.pk`;
+  if (email && email.trim()) {
+    const duplicateEmail = participants.find(
+      (p) => p.email && p.email.trim().toLowerCase() === cleanEmail
+    );
+    if (duplicateEmail) {
+      return res.status(409).json({ error: `Email "${email.trim()}" is already registered with another student account.` });
+    }
+  }
+
+  // Generate unique Reference ID
   const usedRefs = new Set(participants.map((p) => p.id));
   let newRef;
   do {
     newRef = `BOB-2026-${Math.floor(100 + Math.random() * 900)}`;
   } while (usedRefs.has(newRef));
 
-  const generatedStudentId = `STU-${cleanMobile.slice(-4)}`;
-  const cleanEmail = (email && email.trim()) ? email.trim() : `${cleanMobile}@student.bob.pk`;
-
   const newStudent = {
     id: newRef,
     fullName: fullName.trim(),
-    studentId: generatedStudentId,
+    studentId: cleanStudentId,
     mobile: mobile.trim(),
     phone: mobile.trim(),
     email: cleanEmail,
     universityName: (universityName || 'COMSATS University Islamabad').trim(),
-    campus: 'Islamabad Campus',
+    campus: (campus || 'Islamabad Campus').trim(),
     region: 'Federal Capital',
     department: (department || degreeProgram || 'Computer Science').trim(),
     degreeProgram: (degreeProgram || 'BS Computer Science').trim(),
