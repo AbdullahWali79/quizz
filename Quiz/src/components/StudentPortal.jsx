@@ -111,6 +111,7 @@ import {
 } from '../utils/storage';
 import { playCorrectChime, playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import mascotSkyImg from '../assets/mascot-sky.jpg';
+import StudentQuizList from './StudentQuizList';
 
 export default function StudentPortal({ 
   isOpen, 
@@ -1056,8 +1057,10 @@ export default function StudentPortal({
   // Quiz Attempt Engine Handlers
   // Show the exam rules / zero-tolerance warning before the quiz can start
   const [pendingQuizRound, setPendingQuizRound] = useState(1);
-  const openQuizRules = (roundNumber = 1) => {
+  const [pendingQuizId, setPendingQuizId] = useState(null);
+  const openQuizRules = (roundNumber = 1, quizId = null) => {
     setPendingQuizRound(roundNumber);
+    setPendingQuizId(quizId);
     setQuizRulesAccepted(false);
     setShowQuizRulesModal(true);
   };
@@ -1067,10 +1070,10 @@ export default function StudentPortal({
     // Request full screen inside the click itself (browsers only allow it during a user gesture)
     requestFullScreen();
     setShowQuizRulesModal(false);
-    handleStartAttempt(pendingQuizRound);
+    handleStartAttempt(pendingQuizRound, pendingQuizId);
   };
 
-  const handleStartAttempt = async (roundNumber = 1) => {
+  const handleStartAttempt = async (roundNumber = 1, quizId = null) => {
     setQuizError('');
     setQuizResultSummary(null);
     setSelectedAttemptForView(null);
@@ -1176,10 +1179,11 @@ export default function StudentPortal({
     };
 
     try {
-      const res = await apiStartQuizAttempt(roundNumber);
+      const res = await apiStartQuizAttempt(roundNumber, quizId);
       if (res && res.success && res.attempt && Array.isArray(res.attempt.questions) && res.attempt.questions.length > 0) {
         setActiveQuizAttempt(res.attempt);
-        setCurrentQIndex(0);
+        // Resuming an unfinished attempt continues at the first unanswered question
+        setCurrentQIndex(Math.min(Number(res.attempt.submittedCount) || 0, res.attempt.questions.length - 1));
         setSelectedOption(null);
         setQuizTimeRemaining(res.attempt.timeLimitSeconds || 15);
         requestFullScreen();
@@ -1331,6 +1335,7 @@ export default function StudentPortal({
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
         quizId: activeQuizAttempt.quizId || currentQuizId || null,
+        quizTitle: activeQuizAttempt.quizTitle || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -1387,6 +1392,7 @@ export default function StudentPortal({
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
         quizId: activeQuizAttempt.quizId || currentQuizId || null,
+        quizTitle: activeQuizAttempt.quizTitle || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -3039,11 +3045,9 @@ export default function StudentPortal({
             })() : null;
 
             // Result of the CURRENT quiz (an older quiz's result must not block a newly published quiz)
-            const currentQuizResult = [quizResultSummary, pastResult].find((r) => isCurrentQuizRecord(r)) || null;
-            const activeDisplayResult = currentQuizResult
-              ? (selectedAttemptForView || currentQuizResult)
-              : (isCurrentQuizRecord(selectedAttemptForView) ? selectedAttemptForView : null);
-            const hasOlderQuizResult = !currentQuizResult && (attemptsHistory.length > 0 || Boolean(pastResult));
+            // The quiz list shows every quiz and past scores; the result card is for the attempt just finished
+            // (or one the student picked from their history)
+            const activeDisplayResult = selectedAttemptForView || quizResultSummary || null;
 
             // Check if teacher/admin has provided data or started Round 1
             // In Competition data or server, check if round is active
@@ -3161,6 +3165,21 @@ export default function StudentPortal({
                 {/* ATTEMPT COMPLETED SCORECARD (SHOWN LIVE & PERSISTENT) */}
                 {activeDisplayResult && !activeQuizAttempt && (
                   <div className="p-6 sm:p-8 rounded-3xl bg-white border-2 border-sky-300 text-center space-y-6 shadow-2xl text-slate-900 animate-fadeIn">
+                    <div className="text-left">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuizResultSummary(null);
+                          setSelectedAttemptForView(null);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-800 text-xs font-heading font-black cursor-pointer"
+                      >
+                        ← Back to all quizzes
+                      </button>
+                    </div>
+                    {activeDisplayResult.quizTitle && (
+                      <div className="text-sm font-heading font-black text-sky-800">{activeDisplayResult.quizTitle}</div>
+                    )}
                     <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-amber-400 to-amber-600 text-white flex items-center justify-center mx-auto text-3xl shadow-xl shadow-amber-500/30">
                       🏆
                     </div>
@@ -3333,338 +3352,15 @@ export default function StudentPortal({
                   </div>
                 )}
 
-                {/* WAITING LOUNGE: BATTLE OF BRAINS SINGLE ROUND QUIZ COMPETITION */}
-                {!activeQuizAttempt && !activeDisplayResult && (() => {
-                  const hasCompletedAttempt = (attemptsHistory || []).some(
-                    (a) => Number(a.roundNumber || 1) === 1 && isCurrentQuizRecord(a) &&
-                      (a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated')
-                  ) || isCurrentQuizRecord(pastResult) || !!studentStatus?.hasCompletedRound1;
-
-                  const currentAccessState = scheduleStatus?.state || 'NOT_STARTED';
-                  const isLive = scheduleStatus?.isLive || currentAccessState === 'LIVE';
-                  const isNotPublished = currentAccessState === 'NOT_PUBLISHED' || !scheduleStatus?.isPublished;
-                  const isNotActivated = currentAccessState === 'NOT_ACTIVATED' || !scheduleStatus?.isActivated;
-                  const isNotStarted = currentAccessState === 'NOT_STARTED';
-                  const isTimeOver = currentAccessState === 'TIME_OVER';
-                  const isStopped = currentAccessState === 'STOPPED';
-                  const isNoQuestions = currentAccessState === 'NO_QUESTIONS';
-
-                  const isApproved = 
-                    currentUser?.registrationStatus === 'Approved' ||
-                    currentUser?.status === 'Verified' ||
-                    studentStatus?.isApproved ||
-                    studentStatus?.registrationStatus === 'Approved' ||
-                    studentStatus?.studentApproval?.isApproved;
-
-                  const isRejected = !isApproved && (
-                    currentUser?.registrationStatus === 'Rejected' ||
-                    studentStatus?.registrationStatus === 'Rejected' ||
-                    studentStatus?.studentApproval?.status === 'Rejected'
-                  );
-
-                  const isCorrection = !isApproved && !isRejected && (
-                    currentUser?.registrationStatus === 'Correction_Requested' ||
-                    studentStatus?.registrationStatus === 'Correction_Requested'
-                  );
-
-                  const isPending = !isApproved && !isRejected && !isCorrection;
-                  const regStatus = isApproved ? 'Approved' : isRejected ? 'Rejected' : isCorrection ? 'Correction_Requested' : 'Pending';
-
-                  const isEligible = isApproved;
-                  const canStartQuiz = isLive && isEligible && (!hasCompletedAttempt || retakePermissionInfo?.hasPermission);
-
-                  return (
-                    <div className="p-8 sm:p-10 rounded-3xl bg-white border-2 border-sky-300 space-y-6 text-center shadow-xl text-slate-900 animate-fadeIn">
-                      <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center mx-auto text-3xl font-black shadow-lg shadow-blue-500/30">
-                        🏆
-                      </div>
-
-                      <div className="max-w-2xl mx-auto space-y-3">
-                        {/* Live Status Badge */}
-                        <div className="flex items-center justify-center gap-2">
-                          <span className={`px-4 py-1.5 rounded-full text-xs font-mono font-black uppercase tracking-wider border shadow-sm flex items-center gap-2 ${
-                            isLive
-                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300 animate-pulse'
-                              : isTimeOver
-                              ? 'bg-rose-100 text-rose-800 border-rose-300'
-                              : isNotPublished || isNotActivated || isNotStarted
-                              ? 'bg-amber-100 text-amber-800 border-amber-300'
-                              : 'bg-slate-100 text-slate-800 border-slate-300'
-                          }`}>
-                            <span className={`w-2 h-2 rounded-full ${
-                              isLive ? 'bg-emerald-500' : isTimeOver ? 'bg-rose-500' : 'bg-amber-500'
-                            }`} />
-                            {isLive
-                              ? 'COMPETITION LIVE'
-                              : isNotPublished
-                              ? 'QUIZ NOT PUBLISHED'
-                              : isNotActivated
-                              ? 'COMPETITION NOT ACTIVATED'
-                              : isNotStarted
-                              ? 'COMPETITION NOT STARTED'
-                              : isTimeOver
-                              ? 'COMPETITION TIME OVER'
-                              : isNoQuestions
-                              ? 'NO QUESTIONS AVAILABLE'
-                              : 'COMPETITION STOPPED'}
-                          </span>
-                        </div>
-
-                        <h3 className="text-2xl sm:text-3xl font-heading font-black text-slate-900 tracking-tight">
-                          Battle of Brains – Single Round Quiz
-                        </h3>
-                        <p className="text-xs sm:text-sm text-slate-600 font-medium leading-relaxed">
-                          Grand Championship Quiz comprising questions evenly distributed across all seven core Computer Science domains.
-                        </p>
-
-                        {/* Live Countdown Ribbon */}
-                        {scheduleCountdown && (
-                          <div className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-xl font-mono text-xs font-bold border ${
-                            isLive
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : isNotStarted
-                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                              : 'bg-rose-50 text-rose-800 border-rose-200'
-                          }`}>
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>{scheduleCountdown}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 7 CS Subjects Badges */}
-                      <div className="max-w-2xl mx-auto p-4 rounded-2xl bg-sky-50/80 border border-sky-200 space-y-2">
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                          Official Curriculum: All 7 Computer Science Subjects
-                        </span>
-                        <div className="flex flex-wrap items-center justify-center gap-1.5">
-                          {[
-                            'Programming Fundamentals',
-                            'Object Oriented Programming',
-                            'Data Structures & Algorithms',
-                            'Database Systems',
-                            'Computer Networks',
-                            'Software Engineering',
-                            'Operating Systems'
-                          ].map((subj, idx) => (
-                            <span
-                              key={subj}
-                              className="px-2.5 py-1 rounded-lg text-xs font-medium bg-white border border-sky-200 text-slate-700 shadow-sm"
-                            >
-                              <strong className="text-blue-600 mr-1">#{idx + 1}</strong>
-                              {subj}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Competition Status & Rules Grid */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-2xl mx-auto text-left text-xs">
-                        <div className={`p-3.5 rounded-xl border ${
-                          isLive ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
-                        }`}>
-                          <strong className="block text-slate-900 font-bold">📢 Competition Status:</strong>
-                          <span className={`font-black uppercase text-xs ${
-                            isLive ? 'text-emerald-700' : 'text-amber-700'
-                          }`}>
-                            {isLive ? '🟢 LIVE & ACTIVE' : isStopped ? '🛑 STOPPED' : '⏸️ INACTIVE'}
-                          </span>
-                          <span className="block text-[10px] text-slate-500 font-bold mt-0.5">Admin-Controlled</span>
-                        </div>
-
-                        <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                          <strong className="block text-slate-900 font-bold">🏆 Stage:</strong>
-                          <span className="text-slate-800 font-mono font-bold">
-                            Round 01 Official
-                          </span>
-                          <span className="block text-[10px] text-blue-600 font-bold mt-0.5">All 7 CS Domains</span>
-                        </div>
-
-                        <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                          <strong className="block text-slate-900 font-bold">🎯 Total MCQs:</strong>
-                          <span className="text-slate-600">
-                            {competitionSchedule?.publishedQuestionCount || 14} Selected Questions
-                          </span>
-                          <span className="block text-[10px] text-emerald-600 font-bold mt-0.5">Balanced Across 7 CS</span>
-                        </div>
-
-                        <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                          <strong className="block text-slate-900 font-bold">⏱️ Timer & Rules:</strong>
-                          <span className="text-slate-600">15 seconds / question</span>
-                          <span className="block text-[10px] text-indigo-600 font-bold mt-0.5">+1 Pt Correct • No Neg</span>
-                        </div>
-                      </div>
-
-                      {/* Attempt Status Notifications */}
-                      {isPending && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
-                            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>REGISTRATION PENDING ADMIN APPROVAL</span>
-                          </div>
-                          <p className="text-xs text-amber-800 font-medium">
-                            Your student registration is awaiting administrator approval for tournament rounds. Once approved, tournament access will unlock automatically.
-                          </p>
-                        </div>
-                      )}
-
-                      {isRejected && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>REGISTRATION NOT APPROVED / REJECTED</span>
-                          </div>
-                          <p className="text-xs text-rose-800 font-medium">
-                            Your student registration has been rejected for tournament rounds. Please contact the tournament administrator.
-                          </p>
-                        </div>
-                      )}
-
-                      {isCorrection && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-purple-50 border-2 border-purple-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-purple-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-purple-600 shrink-0" />
-                            <span>CORRECTION REQUESTED ON REGISTRATION</span>
-                          </div>
-                          <p className="text-xs text-purple-800 font-medium">
-                            The administrator has requested corrections to your registration details before you can enter tournament rounds.
-                          </p>
-                        </div>
-                      )}
-
-                      {!isEligible && !isPending && !isRejected && !isCorrection && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>STUDENT ACCOUNT NOT APPROVED</span>
-                          </div>
-                          <p className="text-xs text-rose-800 font-medium">
-                            Your registration status does not permit quiz participation. Please contact the administrator.
-                          </p>
-                        </div>
-                      )}
-
-                      {hasCompletedAttempt && !retakePermissionInfo?.hasPermission && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
-                            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>ATTEMPT COMPLETED – LOCKED</span>
-                          </div>
-                          <p className="text-xs text-amber-800 font-medium">
-                            You have already completed this round. Retake permission is required from the administrator.
-                          </p>
-                        </div>
-                      )}
-
-                      {retakePermissionInfo?.hasPermission && (
-                        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-emerald-50 border-2 border-emerald-300 text-center space-y-1 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-emerald-900 font-bold text-xs sm:text-sm">
-                            <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>RETAKE ACCESS GRANTED BY ADMINISTRATOR</span>
-                          </div>
-                          <p className="text-xs text-emerald-800 font-medium">
-                            You have been authorized for 1 additional attempt. Once submitted, the round will automatically lock again.
-                          </p>
-                        </div>
-                      )}
-
-                      {isStopped && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-rose-900 font-bold text-xs sm:text-sm">
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                            <span>COMPETITION HALTED</span>
-                          </div>
-                          <p className="text-xs text-rose-800 font-medium">
-                            The competition has been temporarily stopped by the administrator.
-                          </p>
-                        </div>
-                      )}
-
-                      {isNotActivated && !isStopped && (
-                        <div className="max-w-xl mx-auto p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-center space-y-1.5 animate-fadeIn">
-                          <div className="flex items-center justify-center gap-2 text-amber-900 font-bold text-xs sm:text-sm">
-                            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>WAITING FOR ADMINISTRATOR</span>
-                          </div>
-                          <p className="text-xs text-amber-800 font-medium">
-                            The administrator has not activated the competition yet. Once activated, the quiz will start immediately.
-                          </p>
-                        </div>
-                      )}
-
-                      {hasOlderQuizResult && canStartQuiz && (
-                        <div className="max-w-xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-xs sm:text-sm text-emerald-800 font-semibold">
-                          A new quiz has been published. You can attempt it now — your previous quiz results are kept in your history.
-                        </div>
-                      )}
-
-                      {/* Main Action Buttons */}
-                      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4">
-                        {canStartQuiz ? (
-                          retakePermissionInfo?.hasPermission ? (
-                            <button
-                              type="button"
-                              onClick={() => openQuizRules(1)}
-                              className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-sm shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-[1.02]"
-                            >
-                              <Unlock className="w-4 h-4" />
-                              <span>RETAKE ACCESS GRANTED – START RETAKE</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => openQuizRules(1)}
-                              className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-sm shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-[1.02]"
-                            >
-                              <Zap className="w-4 h-4" />
-                              <span>START QUIZ</span>
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            disabled
-                            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-slate-200 text-slate-500 font-heading font-bold text-sm flex items-center justify-center gap-2 cursor-not-allowed opacity-80"
-                          >
-                            <Lock className="w-4 h-4 text-slate-400" />
-                            <span>
-                              {hasCompletedAttempt && !retakePermissionInfo?.hasPermission
-                                ? 'ATTEMPT COMPLETED – LOCKED'
-                                : isPending
-                                ? 'REGISTRATION PENDING APPROVAL'
-                                : isRejected
-                                ? 'REGISTRATION REJECTED'
-                                : isCorrection
-                                ? 'CORRECTION REQUIRED'
-                                : !isEligible
-                                ? 'STUDENT NOT APPROVED'
-                                : isNotPublished
-                                ? 'QUIZ NOT PUBLISHED'
-                                : isNotActivated
-                                ? 'COMPETITION NOT ACTIVATED'
-                                : isNotStarted
-                                ? 'START QUIZ (LOCKED UNTIL START TIME)'
-                                : isTimeOver
-                                ? 'COMPETITION TIME OVER'
-                                : isNoQuestions
-                                ? 'NO QUESTIONS AVAILABLE'
-                                : 'START QUIZ (HALTED)'}
-                            </span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => loadStudentDashboardData()}
-                          className="w-full sm:w-auto px-5 py-3.5 rounded-2xl bg-sky-50 hover:bg-sky-100 border-2 border-sky-200 text-slate-700 font-heading font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Refresh Live Status</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
+                {/* ALL QUIZZES: live / upcoming / past, join and retake requests */}
+                {!activeQuizAttempt && !activeDisplayResult && (
+                  <StudentQuizList
+                    onStartQuiz={(quizId) => {
+                      setQuizError('');
+                      openQuizRules(1, quizId);
+                    }}
+                  />
+                )}
 
               </div>
             );

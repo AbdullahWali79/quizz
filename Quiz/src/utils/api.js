@@ -1238,7 +1238,38 @@ export async function apiActivateRound(roundNumber, isActive) {
 // SERVER-AUTHORITATIVE QUIZ ENGINE
 // ==========================================
 
-export async function apiStartQuizAttempt(roundNumber = 1) {
+export async function apiStartQuizAttempt(roundNumber = 1, quizId = null) {
+  // Multi-quiz: a specific quiz was chosen. The server decides (live window, one attempt, retakes);
+  // never fall back to a locally generated quiz.
+  if (quizId) {
+    if (!hasValidStudentJwt()) {
+      return { success: false, error: 'Your session has expired. Please log in again to start the quiz.' };
+    }
+    try {
+      const res = await fetch(`${API_BASE}/quiz/start`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getStudentAuthToken()}`,
+        },
+        body: JSON.stringify({ roundNumber, quizId }),
+      });
+      const data = await safeJson(res);
+      if (res.ok && data && data.success && data.attempt) return { success: true, attempt: data.attempt };
+      return {
+        success: false,
+        error: (data && data.error) || `Could not start the quiz (server responded ${res.status}).`,
+        isLocked: Boolean(data?.isLocked),
+        isPending: Boolean(data?.isPending),
+        isRejected: Boolean(data?.isRejected),
+        completed: Boolean(data?.completed),
+        missed: Boolean(data?.missed),
+        canRequestRetake: Boolean(data?.canRequestRetake),
+      };
+    } catch {
+      return { success: false, error: 'Could not reach the quiz server. Check your connection and try again.' };
+    }
+  }
   if (hasValidStudentJwt()) {
     try {
       const res = await fetch(`${API_BASE}/quiz/start`, {
@@ -1489,6 +1520,46 @@ export async function apiTerminateQuizAttempt(attemptId, reason, infractionType)
     return { success: false, error: err.message };
   }
 }
+
+// ==========================================
+// MULTI-QUIZ: STUDENT
+// ==========================================
+async function studentRequest(path, { method = 'GET', body } = {}) {
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${getStudentAuthToken()}`,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success !== false) return { success: true, ...data };
+    return { success: false, status: res.status, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: 'Could not reach the server. Check your connection.' };
+  }
+}
+
+// Every quiz with this student's status (upcoming / live / attempted / missed / retake)
+export const apiGetStudentQuizzes = () => studentRequest('/student/quizzes');
+export const apiRequestQuizRetake = (quizId, reason) =>
+  studentRequest('/student/retake-requests', { method: 'POST', body: { quizId, reason } });
+
+// ==========================================
+// MULTI-QUIZ: ADMIN
+// ==========================================
+export const apiAdminListQuizzes = () => adminRequest('/admin/quizzes');
+export const apiAdminCreateQuiz = (data) => adminRequest('/admin/quizzes', { method: 'POST', body: data });
+export const apiAdminUpdateQuiz = (id, changes) =>
+  adminRequest(`/admin/quizzes/${encodeURIComponent(id)}`, { method: 'PUT', body: changes });
+export const apiAdminStartQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/start`, { method: 'POST', body: {} });
+export const apiAdminStopQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/stop`, { method: 'POST', body: {} });
+export const apiAdminDeleteQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const apiAdminListRetakeRequests = () => adminRequest('/admin/retake-requests');
+export const apiAdminDecideRetakeRequest = (id, approve, note = '') =>
+  adminRequest(`/admin/retake-requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { note } });
 
 export async function apiGetStudentQuizStatus() {
   try {
@@ -1821,9 +1892,9 @@ export async function apiGetQualificationStatus() {
 // RESULTS & LEADERBOARD
 // ==========================================
 
-export async function apiGetLeaderboard() {
+export async function apiGetLeaderboard(quizId = null) {
   try {
-    const res = await fetch(`${API_BASE}/results/leaderboard`);
+    const res = await fetch(`${API_BASE}/results/leaderboard${quizId ? `?quizId=${encodeURIComponent(quizId)}` : ''}`);
     if (!res.ok) throw new Error('Failed to load leaderboard.');
     return await safeJson(res);
   } catch {

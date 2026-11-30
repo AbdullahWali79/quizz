@@ -118,13 +118,14 @@ import {
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import RegistrationManager from './admin/RegistrationManager';
 import TeamsManager from './admin/TeamsManager';
-import QuizScheduleAccessControl from './admin/QuizScheduleAccessControl';
 import ResultsManagement from './admin/ResultsManagement';
 import AnnouncementsManager from './admin/AnnouncementsManager';
 import AuditLogsViewer from './admin/AuditLogsViewer';
 import EncryptedVaultManager from './admin/EncryptedVaultManager';
 import RetakePermissionsManager from './admin/RetakePermissionsManager';
 import SubAdminManager from './admin/SubAdminManager';
+import QuizzesManager from './admin/QuizzesManager';
+import RetakeRequestsPanel from './admin/RetakeRequestsPanel';
 import winterMountainBg from '../assets/winter-mountain-bg.jpg';
 
 export default function AdminPanel({ 
@@ -1178,7 +1179,7 @@ export default function AdminPanel({
   // Nav items configuration
   const navTabs = [
     { id: 'dashboard', label: 'Dashboard Overview', icon: LayoutDashboard, badge: null },
-    { id: 'schedule', label: 'Quiz Schedule & Access Control', icon: CalendarClock, badge: 'Live PKT' },
+    { id: 'schedule', label: 'Quizzes & Schedule', icon: CalendarClock, badge: 'Multi' },
     { id: 'teams', label: 'Teams Roster (2-3)', icon: Users, badge: 'Official' },
     { id: 'registrations', label: 'Individual Candidates', icon: IdCard, badge: `${(participants || []).length}` },
     { id: 'results', label: 'Results & Standings', icon: Award, badge: 'All Students' },
@@ -3185,7 +3186,7 @@ export default function AdminPanel({
               TAB: QUIZ SCHEDULE & ACCESS CONTROL (PKT TIMEZONE)
               ========================================================================= */}
           {activeTab === 'schedule' && (
-            <QuizScheduleAccessControl isDark={isDark} />
+            <QuizzesManager isDark={isDark} />
           )}
 
           {/* =========================================================================
@@ -3643,7 +3644,10 @@ export default function AdminPanel({
           )}
 
           {activeTab === 'retake' && (
-            <RetakePermissionsManager isDark={isDark} />
+            <div className="space-y-6">
+              <RetakeRequestsPanel isDark={isDark} />
+              <RetakePermissionsManager isDark={isDark} />
+            </div>
           )}
 
           {activeTab === 'announcements' && (

@@ -36,11 +36,13 @@ export default function ResultsManagement({ isDark = true }) {
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState({ text: '', isError: false });
   const [selectedStudentDetail, setSelectedStudentDetail] = useState(null);
+  // Standings are per quiz; null = server picks the latest quiz with results
+  const [selectedQuizId, setSelectedQuizId] = useState(null);
 
   const fetchResults = async () => {
     setLoading(true);
     try {
-      const lb = await apiGetLeaderboard();
+      const lb = await apiGetLeaderboard(selectedQuizId);
       if (lb && Array.isArray(lb.leaderboard) && lb.leaderboard.length > 0) {
         setLeaderboardData(lb);
       } else {
@@ -109,7 +111,7 @@ export default function ResultsManagement({ isDark = true }) {
 
   useEffect(() => {
     fetchResults();
-  }, []);
+  }, [selectedQuizId]);
 
   const handleTogglePublish = async () => {
     const nextState = !isPublished;
@@ -212,8 +214,19 @@ export default function ResultsManagement({ isDark = true }) {
                   Student Results & Official Standings
                 </h1>
                 <p className={`text-xs sm:text-sm mt-0.5 font-medium ${subtextColor}`}>
-                  Single Round Combined CS Championship • All Registered Students & Live Scores
+                  Standings for one quiz at a time • All Registered Students & Live Scores
                 </p>
+                {Array.isArray(leaderboardData.quizzes) && leaderboardData.quizzes.length > 0 && (
+                  <select
+                    value={selectedQuizId || leaderboardData.quizId || ''}
+                    onChange={(e) => setSelectedQuizId(e.target.value || null)}
+                    className={`mt-2 px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
+                  >
+                    {leaderboardData.quizzes.map((q) => (
+                      <option key={q.id} value={q.id}>{q.title} ({q.state.toLowerCase()})</option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
           </div>

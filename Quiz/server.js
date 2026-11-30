@@ -317,7 +317,164 @@ function getCurrentQuizId(db) {
 
 // Records created before quiz IDs existed have no quizId; they belong to "no ID" (null).
 function isSameQuiz(record, quizId) {
-  return ((record && record.quizId) || null) === (quizId || null);
+  return attemptQuizId(record) === (quizId || LEGACY_QUIZ_ID);
+}
+
+// ====================================================================
+// MULTI-QUIZ ENGINE
+// The admin can create any number of quizzes. Each quiz has its own questions and its own
+// start / end time. Students see every quiz, take each one once while it is live, and need an
+// admin-approved retake to take a quiz again (or to take one they missed).
+// ====================================================================
+const LEGACY_QUIZ_ID = 'QUIZ-LEGACY';
+const DEFAULT_SECONDS_PER_QUESTION = 15;
+const FINISHED_ATTEMPT_STATUSES = ['completed', 'timed_out', 'terminated'];
+
+// Attempts/results made before quizzes had IDs belong to the legacy quiz
+function attemptQuizId(record) {
+  return (record && record.quizId) || LEGACY_QUIZ_ID;
+}
+
+// Retake permissions without a quizId (granted from the old round-based screen) apply to any quiz
+function permissionQuizId(permission) {
+  return (permission && permission.quizId) || null;
+}
+
+function getQuizState(quiz, now = Date.now()) {
+  if (!quiz) return 'ENDED';
+  const startMs = quiz.startAt ? new Date(quiz.startAt).getTime() : null;
+  const endMs = quiz.endAt ? new Date(quiz.endAt).getTime() : null;
+  if (quiz.status === 'stopped') return 'ENDED';
+  if (endMs && now >= endMs) return 'ENDED';
+  if (quiz.status === 'live') return 'LIVE'; // started manually by the admin
+  if (startMs && now >= startMs) return 'LIVE';
+  return 'UPCOMING';
+}
+
+// Quiz without its questions/answers (safe to send to any client)
+function publicQuiz(quiz, now = Date.now()) {
+  const { questions, questionIds, ...rest } = quiz;
+  return {
+    ...rest,
+    questionCount: (questionIds || []).length || (questions || []).length || quiz.questionCount || 0,
+    timePerQuestionSeconds: quiz.timePerQuestionSeconds || DEFAULT_SECONDS_PER_QUESTION,
+    state: getQuizState(quiz, now),
+  };
+}
+
+// One-time migration: turn the old single published quiz into the first quiz of the new list
+function ensureQuizzes(db) {
+  if (!db || Array.isArray(db.quizzes)) return db;
+  db.quizzes = [];
+  const schedule = db.schedule || {};
+  const questions = Array.isArray(db.publishedQuestions) ? db.publishedQuestions : [];
+  const hasAttempts = (db.attempts || []).length > 0;
+  if (questions.length >= 7 && (hasAttempts || schedule.status === 'live')) {
+    const createdAt = schedule.publishedAt || schedule.activatedAt || new Date().toISOString();
+    db.quizzes.push({
+      id: schedule.currentQuizId || LEGACY_QUIZ_ID,
+      title: 'Grand Quiz',
+      questionIds: questions.map((q) => q.id),
+      questions,
+      questionCount: questions.length,
+      subjectDistribution: schedule.subjectDistribution || null,
+      startAt: schedule.activatedAt || createdAt,
+      endAt: null,
+      status: schedule.status === 'live' ? 'live' : schedule.status === 'stopped' ? 'stopped' : 'scheduled',
+      timePerQuestionSeconds: DEFAULT_SECONDS_PER_QUESTION,
+      createdAt,
+      createdBy: 'migration',
+    });
+  }
+  return db;
+}
+
+// Per-student view of one quiz: what they did and what they may do next
+function studentQuizView(db, quiz, studentId, now = Date.now()) {
+  const state = getQuizState(quiz, now);
+  const mine = (db.attempts || [])
+    .filter((a) => a.studentId === studentId && attemptQuizId(a) === quiz.id)
+    .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
+  const finished = mine.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status));
+  const inProgress = mine.find((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now);
+
+  const perms = (db.retakePermissions || []).filter((p) => p.studentId === studentId && p.status === 'GRANTED');
+  const needsRetake = finished.length > 0 || state === 'ENDED';
+  const hasRetakePermission = needsRetake && (
+    perms.some((p) => permissionQuizId(p) === quiz.id) || perms.some((p) => !permissionQuizId(p))
+  );
+
+  const latestRequest = (db.retakeRequests || [])
+    .filter((r) => r.studentId === studentId && r.quizId === quiz.id)
+    .sort((a, b) => new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0))[0] || null;
+
+  const myStatus = inProgress
+    ? 'IN_PROGRESS'
+    : finished.length > 0
+      ? 'ATTEMPTED'
+      : state === 'ENDED'
+        ? 'MISSED'
+        : state === 'LIVE'
+          ? 'AVAILABLE'
+          : 'UPCOMING';
+
+  const canStart = state !== 'UPCOMING' && Boolean(inProgress || hasRetakePermission || (state === 'LIVE' && finished.length === 0));
+  const canRequestRetake = (myStatus === 'ATTEMPTED' || myStatus === 'MISSED') && !hasRetakePermission &&
+    !(latestRequest && latestRequest.status === 'PENDING');
+  const scores = finished.map((a) => Number(a.score) || 0);
+
+  return {
+    ...publicQuiz(quiz, now),
+    myStatus,
+    attemptsCount: finished.length,
+    lastScore: finished.length ? Number(finished[0].score) || 0 : null,
+    bestScore: scores.length ? Math.max(...scores) : null,
+    lastFinishedAt: finished.length ? finished[0].finishedAt || null : null,
+    lastAttemptStatus: finished.length ? finished[0].status : null,
+    hasRetakePermission,
+    canStart,
+    canRequestRetake,
+    retakeRequest: latestRequest
+      ? {
+          id: latestRequest.id,
+          status: latestRequest.status,
+          reason: latestRequest.reason,
+          adminNote: latestRequest.adminNote || '',
+          requestedAt: latestRequest.requestedAt,
+          decidedAt: latestRequest.decidedAt || null,
+        }
+      : null,
+  };
+}
+
+const QUIZ_STATE_ORDER = { LIVE: 0, UPCOMING: 1, ENDED: 2 };
+function sortQuizzesForDisplay(list) {
+  return list.sort((a, b) => {
+    const s = (QUIZ_STATE_ORDER[a.state] ?? 3) - (QUIZ_STATE_ORDER[b.state] ?? 3);
+    if (s !== 0) return s;
+    if (a.state === 'UPCOMING') return new Date(a.startAt || 8.64e15) - new Date(b.startAt || 8.64e15);
+    return new Date(b.startAt || b.createdAt || 0) - new Date(a.startAt || a.createdAt || 0);
+  });
+}
+
+// Quiz shown on the leaderboard by default: the most recent quiz anyone has finished
+function defaultLeaderboardQuizId(db) {
+  const finishedQuizIds = new Set(
+    (db.attempts || []).filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status)).map(attemptQuizId)
+  );
+  const quizzes = [...(db.quizzes || [])].sort(
+    (a, b) => new Date(b.startAt || b.createdAt || 0) - new Date(a.startAt || a.createdAt || 0)
+  );
+  const withResults = quizzes.find((q) => finishedQuizIds.has(q.id));
+  if (withResults) return withResults.id;
+  if (quizzes[0]) return quizzes[0].id;
+  return getCurrentQuizId(db);
+}
+
+function parseQuizDate(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined; // undefined = invalid
 }
 
 function getCompetitionAccessStatus(db) {
@@ -1036,6 +1193,7 @@ function normalizeDB(parsed) {
     if (!parsed.publishedQuestions || parsed.publishedQuestions.length === 0) {
       parsed.publishedQuestions = parsed.questions.slice(0, 14);
     }
+  ensureQuizzes(parsed);
   return parsed;
 }
 
@@ -2834,41 +2992,289 @@ app.post('/api/rounds/activate/:roundNumber', requirePermission('manage_quiz'), 
 // ====================================================================
 
 // Start Quiz Attempt (Server Authoritative)
-app.post('/api/quiz/start', requireParticipant, async (req, res) => {
-  const studentId = req.user.studentId;
+// ====================================================================
+// MULTI-QUIZ ROUTES
+// ====================================================================
+
+// --- Admin: list all quizzes with participation stats
+app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes', 'manage_results'), (req, res) => {
   const db = readDB();
+  const now = Date.now();
+  const attempts = db.attempts || [];
+  const requests = db.retakeRequests || [];
+  const quizzes = (db.quizzes || []).map((q) => {
+    const qa = attempts.filter((a) => attemptQuizId(a) === q.id);
+    const finishedStudents = new Set(qa.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status)).map((a) => a.studentId));
+    const liveStudents = new Set(
+      qa.filter((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now).map((a) => a.studentId)
+    );
+    return {
+      ...publicQuiz(q, now),
+      stats: {
+        studentsFinished: finishedStudents.size,
+        studentsInProgress: liveStudents.size,
+        pendingRetakeRequests: requests.filter((r) => r.quizId === q.id && r.status === 'PENDING').length,
+      },
+    };
+  });
+  res.json({ success: true, quizzes: sortQuizzesForDisplay(quizzes), serverTime: now });
+});
 
-  // Sync latest competition schedule from Supabase so serverless containers match admin activation
-  const supaSchedule = await getScheduleFromSupabase();
-  if (supaSchedule) {
-    db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+// --- Admin: create a quiz (questions are picked evenly across the 7 subjects)
+app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
+  const { title, questionCount, startAt, endAt, timePerQuestionSeconds } = req.body || {};
+  const cleanTitle = String(title || '').trim().slice(0, 150);
+  const count = Number(questionCount);
+  if (!cleanTitle) return res.status(400).json({ error: 'Quiz title is required.' });
+  if (!count || count < 7) {
+    return res.status(400).json({ error: 'Every subject needs at least one question: minimum 7 questions.', validationError: true });
   }
+  const start = parseQuizDate(startAt);
+  const end = parseQuizDate(endAt);
+  if (start === undefined || end === undefined) return res.status(400).json({ error: 'Invalid start or end date/time.' });
+  if (start && end && new Date(end) <= new Date(start)) {
+    return res.status(400).json({ error: 'End time must be after the start time.' });
+  }
+  const perQ = Math.min(300, Math.max(5, Number(timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION));
 
-  // 1. Automatic Competition Access Control Verification (PKT Schedule)
-  const access = getCompetitionAccessStatus(db);
-  if (!access.isLive) {
-    return res.status(403).json({
-      error: access.lockReason || access.message || 'Competition is currently not accessible.',
-      state: access.state,
-      lockReason: access.lockReason,
-      startMs: access.startMs,
-      endMs: access.endMs,
-      isLocked: true,
+  const db = readDB();
+  const available = (db.questions || []).filter((q) => q.isActive !== false);
+  const dist = calculateSubjectDistribution(count, db.subjects || DEFAULT_SUBJECTS, available);
+  if (!dist.isValid) {
+    return res.status(400).json({
+      error: dist.error,
+      subjectBreakdown: dist.subjectBreakdown,
+      targetDistribution: dist.targetDistribution,
     });
   }
 
-  // 2. Check Registration Status & Tournament Approval
+  const nowIso = new Date().toISOString();
+  const quiz = {
+    id: `QUIZ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    title: cleanTitle,
+    questionIds: dist.selectedQuestions.map((q) => q.id),
+    questions: dist.selectedQuestions,
+    questionCount: dist.selectedQuestions.length,
+    subjectDistribution: dist.targetDistribution,
+    startAt: start,
+    endAt: end,
+    status: 'scheduled',
+    timePerQuestionSeconds: perQ,
+    createdAt: nowIso,
+    createdBy: req.user?.username || 'ADMIN',
+  };
+  db.quizzes = [quiz, ...(db.quizzes || [])];
+  await persistDB(db);
+
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_CREATED', 'quiz_engine', quiz.id, {
+    title: quiz.title,
+    questionCount: quiz.questionCount,
+    startAt: quiz.startAt,
+    endAt: quiz.endAt,
+  });
+  res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown: dist.subjectBreakdown });
+});
+
+// --- Admin: edit title / times
+app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const { title, startAt, endAt, timePerQuestionSeconds } = req.body || {};
+
+  if (title !== undefined) {
+    const cleanTitle = String(title).trim().slice(0, 150);
+    if (!cleanTitle) return res.status(400).json({ error: 'Quiz title cannot be empty.' });
+    quiz.title = cleanTitle;
+  }
+  const start = startAt !== undefined ? parseQuizDate(startAt) : quiz.startAt;
+  const end = endAt !== undefined ? parseQuizDate(endAt) : quiz.endAt;
+  if (start === undefined || end === undefined) return res.status(400).json({ error: 'Invalid start or end date/time.' });
+  if (start && end && new Date(end) <= new Date(start)) {
+    return res.status(400).json({ error: 'End time must be after the start time.' });
+  }
+  quiz.startAt = start;
+  quiz.endAt = end;
+  // New times re-open a stopped quiz; a future start time turns a manual "live" back into scheduled
+  if (startAt !== undefined || endAt !== undefined) {
+    if (quiz.status === 'stopped' && (!end || new Date(end).getTime() > Date.now())) quiz.status = 'scheduled';
+    if (quiz.status === 'live' && start && new Date(start).getTime() > Date.now()) quiz.status = 'scheduled';
+  }
+  if (timePerQuestionSeconds !== undefined) {
+    quiz.timePerQuestionSeconds = Math.min(300, Math.max(5, Number(timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION));
+  }
+  quiz.updatedAt = new Date().toISOString();
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_UPDATED', 'quiz_engine', quiz.id, { title: quiz.title, startAt: quiz.startAt, endAt: quiz.endAt });
+  res.json({ success: true, quiz: publicQuiz(quiz) });
+});
+
+// --- Admin: start a quiz now
+app.post('/api/admin/quizzes/:id/start', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const nowIso = new Date().toISOString();
+  quiz.status = 'live';
+  if (!quiz.startAt || new Date(quiz.startAt).getTime() > Date.now()) quiz.startAt = nowIso;
+  if (quiz.endAt && new Date(quiz.endAt).getTime() <= Date.now()) quiz.endAt = null;
+  quiz.updatedAt = nowIso;
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_STARTED', 'quiz_engine', quiz.id, { title: quiz.title });
+  res.json({ success: true, quiz: publicQuiz(quiz) });
+});
+
+// --- Admin: stop (end) a quiz now
+app.post('/api/admin/quizzes/:id/stop', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const nowIso = new Date().toISOString();
+  quiz.status = 'stopped';
+  if (!quiz.endAt || new Date(quiz.endAt).getTime() > Date.now()) quiz.endAt = nowIso;
+  quiz.updatedAt = nowIso;
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_STOPPED', 'quiz_engine', quiz.id, { title: quiz.title });
+  res.json({ success: true, quiz: publicQuiz(quiz) });
+});
+
+// --- Admin: delete a quiz (students' attempts and results are kept)
+app.delete('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  db.quizzes = (db.quizzes || []).filter((q) => q.id !== quiz.id);
+  db.retakeRequests = (db.retakeRequests || []).map((r) =>
+    r.quizId === quiz.id && r.status === 'PENDING' ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: new Date().toISOString() } : r
+  );
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_DELETED', 'quiz_engine', quiz.id, { title: quiz.title });
+  res.json({ success: true });
+});
+
+// --- Student: every quiz with my status (upcoming / live / attempted / missed / retake)
+app.get('/api/student/quizzes', requireParticipant, (req, res) => {
+  const db = readDB();
+  const now = Date.now();
+  const studentId = req.user.studentId;
+  const quizzes = sortQuizzesForDisplay((db.quizzes || []).map((q) => studentQuizView(db, q, studentId, now)));
+  res.json({ success: true, quizzes, serverTime: now });
+});
+
+// --- Student: ask the admin for a retake of a quiz they attempted or missed
+app.post('/api/student/retake-requests', requireParticipant, async (req, res) => {
+  const { quizId, reason } = req.body || {};
+  const studentId = req.user.studentId;
+  if (!studentId) return res.status(400).json({ error: 'Student account required.' });
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === quizId);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+
+  const view = studentQuizView(db, quiz, studentId);
+  if (view.hasRetakePermission) return res.status(409).json({ error: 'Your retake for this quiz is already approved. You can start it now.' });
+  if (view.retakeRequest && view.retakeRequest.status === 'PENDING') {
+    return res.status(409).json({ error: 'You already have a pending retake request for this quiz.' });
+  }
+  if (view.myStatus !== 'ATTEMPTED' && view.myStatus !== 'MISSED') {
+    return res.status(400).json({ error: 'You can request a retake only after you have attempted or missed this quiz.' });
+  }
+
+  const student = (db.participants || []).find((p) => p.studentId === studentId) || {};
+  const request = {
+    id: `RRQ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    studentId,
+    studentName: student.fullName || req.user.fullName || 'Student',
+    studentEmail: student.email || req.user.email || '',
+    quizId: quiz.id,
+    quizTitle: quiz.title,
+    reasonType: view.myStatus === 'MISSED' ? 'MISSED' : 'RETAKE',
+    reason: String(reason || '').trim().slice(0, 500),
+    status: 'PENDING',
+    requestedAt: new Date().toISOString(),
+  };
+  db.retakeRequests = [request, ...(db.retakeRequests || [])];
+  await persistDB(db);
+  addAuditLog(studentId, 'RETAKE_REQUESTED', 'quiz_engine', request.id, { quizId: quiz.id, quizTitle: quiz.title, type: request.reasonType });
+  res.json({ success: true, request });
+});
+
+// --- Admin: retake requests
+app.get('/api/admin/retake-requests', requirePermission('manage_retakes'), (req, res) => {
+  const db = readDB();
+  const list = [...(db.retakeRequests || [])].sort((a, b) => {
+    if ((a.status === 'PENDING') !== (b.status === 'PENDING')) return a.status === 'PENDING' ? -1 : 1;
+    return new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0);
+  });
+  res.json({ success: true, requests: list });
+});
+
+async function decideRetakeRequest(req, res, approve) {
+  const db = readDB();
+  const request = (db.retakeRequests || []).find((r) => r.id === req.params.id);
+  if (!request) return res.status(404).json({ error: 'Retake request not found.' });
+  if (request.status !== 'PENDING') return res.status(409).json({ error: `This request was already ${request.status.toLowerCase()}.` });
+
+  const nowIso = new Date().toISOString();
+  const admin = req.user?.username || 'ADMIN';
+  request.status = approve ? 'APPROVED' : 'REJECTED';
+  request.decidedAt = nowIso;
+  request.decidedBy = admin;
+  request.adminNote = String((req.body && req.body.note) || '').trim().slice(0, 500);
+
+  if (approve) {
+    db.retakePermissions = db.retakePermissions || [];
+    db.retakePermissions.unshift({
+      id: `PERM-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+      studentId: request.studentId,
+      studentName: request.studentName,
+      quizId: request.quizId,
+      quizTitle: request.quizTitle,
+      roundNumber: 1,
+      status: 'GRANTED',
+      grantedBy: admin,
+      grantedAt: nowIso,
+      usedAt: null,
+      revokedAt: null,
+      requestId: request.id,
+      reason: request.reason ? `Retake request: ${request.reason}` : 'Retake request approved',
+    });
+  }
+  await persistDB(db);
+
+  addNotification(
+    request.studentId,
+    approve ? 'Retake Approved' : 'Retake Request Declined',
+    approve
+      ? `Your retake for "${request.quizTitle}" was approved. Open the Quiz Arena to start it.${request.adminNote ? ' Note: ' + request.adminNote : ''}`
+      : `Your retake request for "${request.quizTitle}" was declined.${request.adminNote ? ' Note: ' + request.adminNote : ''}`,
+    approve ? 'success' : 'warning'
+  );
+  addAuditLog(admin, approve ? 'RETAKE_REQUEST_APPROVED' : 'RETAKE_REQUEST_REJECTED', 'quiz_engine', request.id, {
+    studentId: request.studentId,
+    quizId: request.quizId,
+  });
+  res.json({ success: true, request });
+}
+
+app.post('/api/admin/retake-requests/:id/approve', requirePermission('manage_retakes'), (req, res) => decideRetakeRequest(req, res, true));
+app.post('/api/admin/retake-requests/:id/reject', requirePermission('manage_retakes'), (req, res) => decideRetakeRequest(req, res, false));
+
+// --- Student: start (or resume) a quiz
+app.post('/api/quiz/start', requireParticipant, async (req, res) => {
+  const studentId = req.user.studentId;
+  const requestedQuizId = req.body && req.body.quizId ? String(req.body.quizId) : null;
+  const db = readDB();
+
+  // 1. Registration must be approved
   const participants = db.participants || [];
   const cleanSid = (studentId || '').trim().toUpperCase();
   const cleanEmail = (req.user.email || '').trim().toLowerCase();
   const cleanId = (req.user.id || '').trim().toUpperCase();
-  let student = participants.find((p) => 
+  let student = participants.find((p) =>
     (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
-
-  // Fallback lookup & freshest status from Supabase participants table
   const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
   if (supaStudent) {
     if (!student) {
@@ -2879,140 +3285,114 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
       student = { ...student, registrationStatus: supaStudent.registrationStatus, status: supaStudent.status };
     }
   }
-
   if (!student) {
     return res.status(403).json({
       error: 'Student registration record not found. Please register or contact the administrator.',
       isNotApproved: true,
-      registrationStatus: 'Not_Found'
+      registrationStatus: 'Not_Found',
     });
   }
-
   const isApproved = student.registrationStatus === 'Approved' || student.status === 'Verified' || student.status === 'Approved';
-  const regStatus = isApproved ? 'Approved' : (student.registrationStatus || student.status || 'Pending');
   if (!isApproved) {
-    if (regStatus === 'Pending') {
-      return res.status(403).json({
-        error: 'Your student registration is pending administrator approval for tournament rounds. Please wait for an administrator to approve your account.',
-        isPending: true,
-        registrationStatus: 'Pending',
-      });
-    }
-    if (regStatus === 'Rejected') {
-      return res.status(403).json({
-        error: 'Your student registration has been rejected for tournament rounds. ' + (student.adminNotes ? `Reason: ${student.adminNotes}` : 'Please contact the administrator.'),
-        isRejected: true,
-        registrationStatus: 'Rejected',
-      });
-    }
+    const regStatus = student.registrationStatus || student.status || 'Pending';
     return res.status(403).json({
-      error: 'Your student registration is not approved for tournament rounds.',
-      isNotApproved: true,
+      error: regStatus === 'Rejected'
+        ? 'Your student registration has been rejected. ' + (student.adminNotes ? `Reason: ${student.adminNotes}` : 'Please contact the administrator.')
+        : 'Your student registration is pending administrator approval. Please wait for an administrator to approve your account.',
+      isPending: regStatus === 'Pending',
+      isRejected: regStatus === 'Rejected',
       registrationStatus: regStatus,
     });
   }
 
-  // 3. Strict One-Attempt System with Admin-Controlled Retake Permission
-  const attempts = db.attempts || [];
-  const currentQuizId = getCurrentQuizId(db);
-  // Close in-progress attempts left over from an older quiz
-  let closedOldAttempts = false;
-  attempts.forEach((a) => {
-    if (a.studentId === studentId && a.status === 'in_progress' && !isSameQuiz(a, currentQuizId)) {
-      a.status = 'superseded';
-      a.finishedAt = new Date().toISOString();
-      closedOldAttempts = true;
-    }
-  });
-  if (closedOldAttempts) writeDB(db);
-  const studentAttempts = attempts.filter(
-    (a) => a.studentId === studentId && Number(a.roundNumber || 1) === 1 && isSameQuiz(a, currentQuizId)
-  );
-  const completedAttempt = studentAttempts.find(
-    (a) => a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated'
-  );
-
-  if (completedAttempt) {
-    const retakePermIndex = (db.retakePermissions || []).findIndex(
-      (p) => p.studentId === studentId && Number(p.roundNumber || 1) === 1 && p.status === 'GRANTED'
-    );
-
-    if (retakePermIndex === -1) {
-      return res.status(403).json({
-        error: 'You have already completed this round. Retake permission is required from the administrator.',
-        isLocked: true,
-        completed: true,
-        score: completedAttempt.score,
-        completedAt: completedAttempt.finishedAt,
-      });
-    }
-
-    // Retake permission granted: Consume single-use token & clear any stale in-progress attempts
-    db.retakePermissions[retakePermIndex].status = 'USED';
-    db.retakePermissions[retakePermIndex].usedAt = new Date().toISOString();
-    attempts.forEach((a) => {
-      if (a.studentId === studentId && Number(a.roundNumber || 1) === 1 && a.status === 'in_progress' && isSameQuiz(a, currentQuizId)) {
-        a.status = 'superseded';
-      }
-    });
-    writeDB(db);
-
-    addAuditLog(studentId, 'RETAKE_PERMISSION_CONSUMED', 'quiz_engine', db.retakePermissions[retakePermIndex].id, {
-      attemptNumber: studentAttempts.length + 1,
+  // 2. Which quiz
+  const now = Date.now();
+  const quizzes = db.quizzes || [];
+  let quiz = requestedQuizId ? quizzes.find((q) => q.id === requestedQuizId) : null;
+  if (!quiz && !requestedQuizId) {
+    // Older clients don't send a quizId: use a live quiz this student can still take
+    const live = sortQuizzesForDisplay(quizzes.map((q) => studentQuizView(db, q, studentId, now))).filter((v) => v.state === 'LIVE');
+    const pick = live.find((v) => v.canStart) || live[0];
+    quiz = pick ? quizzes.find((q) => q.id === pick.id) : null;
+  }
+  if (!quiz) {
+    return res.status(404).json({ error: 'No live quiz found. Please wait for the administrator to start a quiz.', isLocked: true });
+  }
+  const state = getQuizState(quiz, now);
+  if (state === 'UPCOMING') {
+    return res.status(403).json({
+      error: quiz.startAt
+        ? `"${quiz.title}" has not started yet. It opens at ${new Date(quiz.startAt).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })} (PKT).`
+        : `"${quiz.title}" has not started yet. Please wait for the administrator to start it.`,
+      state,
+      quizId: quiz.id,
+      isLocked: true,
     });
   }
 
-  // 4. Return ongoing active attempt if timer hasn't elapsed
-  const ongoing = studentAttempts.find((a) => a.status === 'in_progress');
+  const attempts = db.attempts || (db.attempts = []);
+  const mine = attempts.filter((a) => a.studentId === studentId && attemptQuizId(a) === quiz.id);
+  const perQ = quiz.timePerQuestionSeconds || DEFAULT_SECONDS_PER_QUESTION;
+
+  // 3. Resume an unfinished attempt
+  const ongoing = mine.find((a) => a.status === 'in_progress');
   if (ongoing) {
-    const now = Date.now();
-    const expires = new Date(ongoing.expiresAt).getTime();
-    if (now < expires && (!access.endMs || now < access.endMs)) {
+    if (now < new Date(ongoing.expiresAt).getTime()) {
       return res.json({
         success: true,
         attempt: {
           id: ongoing.id,
-          quizId: ongoing.quizId || null,
+          quizId: quiz.id,
+          quizTitle: quiz.title,
           roundNumber: 1,
           expiresAt: ongoing.expiresAt,
           questions: ongoing.allocatedQuestions,
           submittedCount: (ongoing.answers || []).length,
-          timeLimitSeconds: 15,
+          timeLimitSeconds: perQ,
+          isRetake: Boolean(ongoing.isRetake),
         },
       });
-    } else if ((ongoing.answers || []).length === 0) {
-      // Student never answered any question (e.g. cold-start/network drop): allow fresh start
-      ongoing.status = 'abandoned';
-      ongoing.finishedAt = new Date().toISOString();
-      writeDB(db);
-    } else {
-      ongoing.status = 'timed_out';
-      ongoing.finishedAt = new Date().toISOString();
-      writeDB(db);
-      return res.status(408).json({
-        error: 'Your quiz attempt timer has expired.',
-        score: ongoing.score,
+    }
+    ongoing.status = (ongoing.answers || []).length > 0 ? 'timed_out' : 'abandoned';
+    ongoing.finishedAt = new Date().toISOString();
+    writeDB(db);
+  }
+
+  // 4. One attempt per quiz while it is live; a retake (or a missed quiz) needs admin approval
+  const finished = mine.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status));
+  let usedPermission = null;
+  if (finished.length > 0 || state === 'ENDED') {
+    const perms = db.retakePermissions || [];
+    let idx = perms.findIndex((p) => p.studentId === studentId && p.status === 'GRANTED' && permissionQuizId(p) === quiz.id);
+    if (idx === -1) idx = perms.findIndex((p) => p.studentId === studentId && p.status === 'GRANTED' && !permissionQuizId(p));
+    if (idx === -1) {
+      const missed = finished.length === 0;
+      return res.status(403).json({
+        error: missed
+          ? `"${quiz.title}" has ended and you did not attempt it. Send a retake request to the administrator.`
+          : `You have already attempted "${quiz.title}". Send a retake request to the administrator to take it again.`,
+        quizId: quiz.id,
         isLocked: true,
-        completed: true,
+        completed: !missed,
+        missed,
+        canRequestRetake: true,
       });
     }
+    perms[idx].status = 'USED';
+    perms[idx].usedAt = new Date().toISOString();
+    perms[idx].usedForQuizId = quiz.id;
+    usedPermission = perms[idx];
+    addAuditLog(studentId, 'RETAKE_PERMISSION_CONSUMED', 'quiz_engine', usedPermission.id, { quizId: quiz.id });
   }
 
-  // 5. Allocate published questions (across all 7 subjects)
-  let selected = [];
-  if (Array.isArray(db.publishedQuestions) && db.publishedQuestions.length >= 7) {
-    selected = db.publishedQuestions;
-  } else {
-    const availableQuestions = (db.questions || []).filter((q) => q.isActive !== false);
-    const distResult = calculateSubjectDistribution(14, db.subjects || DEFAULT_SUBJECTS, availableQuestions);
-    selected = distResult.isValid ? distResult.selectedQuestions : availableQuestions.slice(0, 14);
+  // 5. Questions of this quiz (answers are never sent to the client)
+  const bank = db.questions || [];
+  const selected = (quiz.questionIds || [])
+    .map((id) => bank.find((q) => q.id === id) || (quiz.questions || []).find((q) => q.id === id))
+    .filter(Boolean);
+  if (selected.length === 0) {
+    return res.status(500).json({ error: 'This quiz has no questions. Please contact the administrator.' });
   }
-
-  if (!selected || selected.length === 0) {
-    return res.status(500).json({ error: 'No active questions configured in Question Bank for the competition.' });
-  }
-
-  // SANITIZE: DO NOT EXPOSE CORRECT ANSWERS TO CLIENT!
   const sanitizedAllocated = selected.map((q, idx) => ({
     id: q.id,
     order: idx + 1,
@@ -3025,25 +3405,23 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
       : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D'].filter(Boolean),
   }));
 
-  const now = new Date();
-  const perQuestionSeconds = 15; // 15 seconds per question strict rule
-  const totalSeconds = perQuestionSeconds * selected.length;
-
-  let expiresAtMs = now.getTime() + totalSeconds * 1000 + 10000;
-  if (access.endMs && access.endMs < expiresAtMs) {
-    expiresAtMs = access.endMs; // Hard cutoff at competition end time
-  }
-  const expiresAt = new Date(expiresAtMs);
+  const totalSeconds = perQ * selected.length;
+  let expiresAtMs = now + totalSeconds * 1000 + 10000;
+  const endMs = quiz.endAt ? new Date(quiz.endAt).getTime() : null;
+  if (!usedPermission && endMs && endMs < expiresAtMs) expiresAtMs = endMs; // live window cut-off (not for approved retakes)
 
   const newAttempt = {
-    id: `ATT-1-${studentId}-${Date.now()}`,
-    quizId: currentQuizId,
-    attemptNumber: studentAttempts.length + 1,
+    id: `ATT-${quiz.id}-${studentId}-${now}`,
+    quizId: quiz.id,
+    quizTitle: quiz.title,
+    isRetake: Boolean(usedPermission),
+    retakePermissionId: usedPermission ? usedPermission.id : null,
+    attemptNumber: mine.length + 1,
     studentId,
     studentName: student.fullName,
     roundNumber: 1,
-    startedAt: now.toISOString(),
-    expiresAt: expiresAt.toISOString(),
+    startedAt: new Date(now).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
     finishedAt: null,
     status: 'in_progress',
     score: 0,
@@ -3051,25 +3429,28 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     allocatedQuestions: sanitizedAllocated,
     answers: [],
   };
-
   db.attempts = [newAttempt, ...attempts];
   await persistDB(db);
 
   addAuditLog(studentId, 'QUIZ_ATTEMPT_STARTED', 'quiz_engine', newAttempt.id, {
+    quizId: quiz.id,
     count: selected.length,
-    attemptNumber: newAttempt.attemptNumber
+    attemptNumber: newAttempt.attemptNumber,
+    isRetake: newAttempt.isRetake,
   });
 
   res.json({
     success: true,
     attempt: {
       id: newAttempt.id,
-      quizId: newAttempt.quizId,
+      quizId: quiz.id,
+      quizTitle: quiz.title,
       roundNumber: 1,
       expiresAt: newAttempt.expiresAt,
       questions: sanitizedAllocated,
-      timeLimitSeconds: 15,
+      timeLimitSeconds: perQ,
       totalSeconds,
+      isRetake: newAttempt.isRetake,
     },
   });
 });
@@ -3186,15 +3567,6 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
 
     const db = readDB();
 
-    // Check Competition Access Cutoff
-    const access = getCompetitionAccessStatus(db);
-    if (access.isOver || access.state === 'TIME_OVER' || access.state === 'STOPPED') {
-      return res.status(403).json({
-        error: 'COMPETITION TIME OVER. The scheduled competition has ended. No answers can be accepted after deadline.',
-        isLocked: true,
-      });
-    }
-
     const attempts = db.attempts || [];
     const attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
 
@@ -3204,6 +3576,15 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
 
     if (attempt.status !== 'in_progress') {
       return res.status(400).json({ error: `Cannot submit answer. Attempt status is: ${attempt.status}` });
+    }
+
+    // The admin ended this quiz (approved retakes are not bound to the live window)
+    const attemptQuiz = (db.quizzes || []).find((q) => q.id === attemptQuizId(attempt));
+    if (attemptQuiz && !attempt.isRetake && getQuizState(attemptQuiz) === 'ENDED') {
+      attempt.status = 'timed_out';
+      attempt.finishedAt = new Date().toISOString();
+      await persistDB(db);
+      return res.status(403).json({ error: 'This quiz has ended. No more answers can be accepted.', isLocked: true });
     }
 
     // Authoritative Server Deadline Check
@@ -3229,7 +3610,8 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
 
     // Authoritative Correctness Check
     const allQuestions = db.questions || [];
-    const targetQ = allQuestions.find((q) => q.id === questionId);
+    const targetQ = allQuestions.find((q) => q.id === questionId) ||
+      ((attemptQuiz && attemptQuiz.questions) || []).find((q) => q.id === questionId);
     if (!targetQ) {
       return res.status(404).json({ error: 'Question data not found in bank.' });
     }
@@ -3630,9 +4012,8 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), (req, re
   const db = readDB();
   const permissions = db.retakePermissions || [];
   const participants = db.participants || [];
-  const currentQuizId = getCurrentQuizId(db);
-  const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
-  const results = (db.results || []).filter((r) => isSameQuiz(r, currentQuizId));
+  const attempts = db.attempts || [];
+  const results = db.results || [];
 
   // Map each registered candidate with their Round 1-4 completion and retake status
   const students = participants.map((p) => {
@@ -5705,7 +6086,7 @@ app.get('/api/qualification/status', (req, res) => {
 // Leaderboard: Public view gets published results; Admin gets all students
 app.get('/api/results/leaderboard', (req, res) => {
   const db = readDB();
-  const currentQuizId = getCurrentQuizId(db);
+  const currentQuizId = (req.query && req.query.quizId) || defaultLeaderboardQuizId(db);
   const results = (db.results || []).filter((r) => isSameQuiz(r, currentQuizId));
   const participants = db.participants || [];
   const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
@@ -5822,11 +6203,15 @@ app.get('/api/results/leaderboard', (req, res) => {
       : 0,
   };
 
+  const leaderboardQuiz = (db.quizzes || []).find((q) => q.id === currentQuizId);
   res.json({
     leaderboard,
     stats,
     totalCompetitors: leaderboard.length,
     lastUpdated: new Date().toISOString(),
+    quizId: currentQuizId,
+    quizTitle: leaderboardQuiz ? leaderboardQuiz.title : null,
+    quizzes: sortQuizzesForDisplay((db.quizzes || []).map((q) => publicQuiz(q))).map((q) => ({ id: q.id, title: q.title, state: q.state })),
   });
 });
 
