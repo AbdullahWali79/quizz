@@ -192,6 +192,15 @@ export default function StudentPortal({
   const [selectedAttemptForView, setSelectedAttemptForView] = useState(null);
   const [showTranscriptModal, setShowTranscriptModal] = useState(false);
   const [retakePermissionInfo, setRetakePermissionInfo] = useState({ hasPermission: false, permission: null });
+  const activeQuizAttemptRef = useRef(null);
+  activeQuizAttemptRef.current = activeQuizAttempt;
+  const submitQueueRef = useRef(Promise.resolve());
+  const answeredQuestionIdsRef = useRef(new Set());
+  const finishingAttemptRef = useRef(false);
+  const localScoreRef = useRef(0);
+  const correctCountRef = useRef(0);
+  const incorrectCountRef = useRef(0);
+  const skippedCountRef = useRef(0);
 
   // Competition Schedule & Access Control (PKT Timezone)
   const [competitionSchedule, setCompetitionSchedule] = useState(() => getStoredSchedule());
@@ -1082,6 +1091,14 @@ export default function StudentPortal({
     setShowViolationModal(false);
     setTerminationInfo(null);
     quizEndingRef.current = false;
+    submitQueueRef.current = Promise.resolve();
+    answeredQuestionIdsRef.current = new Set();
+    finishingAttemptRef.current = false;
+    localScoreRef.current = 0;
+    correctCountRef.current = 0;
+    incorrectCountRef.current = 0;
+    skippedCountRef.current = 0;
+    setIsSubmittingAnswer(false);
     setLocalScore(0);
     setCorrectAnswersCount(0);
     setIncorrectAnswersCount(0);
@@ -1201,57 +1218,105 @@ export default function StudentPortal({
     }
   };
 
+  const enqueueQuizSubmission = (taskFn) => {
+    const next = submitQueueRef.current
+      .catch(() => {})
+      .then(taskFn);
+    submitQueueRef.current = next;
+    return next;
+  };
+
   const handleSelectOption = (idx) => {
-    if (isSubmittingAnswer) return;
+    if (isSubmittingAnswer || finishingAttemptRef.current) return;
     setSelectedOption(idx);
   };
 
   const handleSubmitAnswer = async () => {
-    if (selectedOption === null || !activeQuizAttempt || isSubmittingAnswer) return;
+    if (selectedOption === null || !activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
-    if (!currentQ) return;
+    if (!currentQ || answeredQuestionIdsRef.current.has(currentQ.id)) return;
 
-    setIsSubmittingAnswer(true);
-    try {
-      const res = await apiSubmitQuizAnswer(
-        activeQuizAttempt.id,
-        currentQ.id,
-        selectedOption,
-        (activeQuizAttempt.timeLimitSeconds || 15) - quizTimeRemaining
-      );
+    answeredQuestionIdsRef.current.add(currentQ.id);
+    const attemptId = activeQuizAttempt.id;
+    const questionId = currentQ.id;
+    const chosenOption = selectedOption;
+    const timeSpent = (activeQuizAttempt.timeLimitSeconds || 15) - quizTimeRemaining;
+    const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
 
-      if (res && res.isCorrect) {
-        setLocalScore((prev) => prev + (res.pointsAwarded || 10));
-        setCorrectAnswersCount((prev) => prev + 1);
-        try { playCorrectChime(); } catch {}
-      } else {
-        setIncorrectAnswersCount((prev) => prev + 1);
+    const submitTask = async () => {
+      let res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent);
+      if (res && !res.success && !res.status) {
+        res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent);
       }
 
-      advanceToNextQuestionOrFinish();
-    } catch (err) {
-      setIncorrectAnswersCount((prev) => prev + 1);
-      advanceToNextQuestionOrFinish();
-    } finally {
+      if (res && res.success) {
+        if (res.isCorrect) {
+          const pts = res.pointsAwarded || 10;
+          localScoreRef.current += pts;
+          correctCountRef.current += 1;
+          setLocalScore((prev) => prev + pts);
+          setCorrectAnswersCount((prev) => prev + 1);
+          try { playCorrectChime(); } catch {}
+        } else {
+          incorrectCountRef.current += 1;
+          setIncorrectAnswersCount((prev) => prev + 1);
+        }
+      } else if (res && res.isLocked && activeQuizAttemptRef.current?.id === attemptId && !finishingAttemptRef.current) {
+        setQuizError(res.error || 'This quiz has ended. Finalizing your recorded answers...');
+        handleFinishAttempt(false);
+      }
+      return res;
+    };
+
+    if (!isLastQuestion) {
+      // Advance UI immediately on button press while persisting the answer in the background queue
+      setSelectedOption(null);
+      setCurrentQIndex((prev) => prev + 1);
+      setQuizTimeRemaining(activeQuizAttempt.timeLimitSeconds || 15);
+      enqueueQuizSubmission(submitTask);
+      return;
+    }
+
+    // Last question: wait for all queued submissions so every answer is recorded before finishing
+    setIsSubmittingAnswer(true);
+    try {
+      await enqueueQuizSubmission(submitTask);
+    } catch {} finally {
       setIsSubmittingAnswer(false);
     }
+    await handleFinishAttempt(false);
   };
 
   const handleSkipQuestion = async () => {
-    if (!activeQuizAttempt || isSubmittingAnswer) return;
+    if (!activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
-    if (!currentQ) return;
+    if (!currentQ || answeredQuestionIdsRef.current.has(currentQ.id)) return;
+
+    answeredQuestionIdsRef.current.add(currentQ.id);
+    const attemptId = activeQuizAttempt.id;
+    const questionId = currentQ.id;
+    const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
+
+    skippedCountRef.current += 1;
+    setSkippedAnswersCount((prev) => prev + 1);
+
+    const skipTask = () => apiSkipQuizQuestion(attemptId, questionId).catch(() => ({ success: true }));
+
+    if (!isLastQuestion) {
+      setSelectedOption(null);
+      setCurrentQIndex((prev) => prev + 1);
+      setQuizTimeRemaining(activeQuizAttempt.timeLimitSeconds || 15);
+      enqueueQuizSubmission(skipTask);
+      return;
+    }
 
     setIsSubmittingAnswer(true);
-    setSkippedAnswersCount((prev) => prev + 1);
     try {
-      await apiSkipQuizQuestion(activeQuizAttempt.id, currentQ.id);
-      advanceToNextQuestionOrFinish();
-    } catch {
-      advanceToNextQuestionOrFinish();
-    } finally {
+      await enqueueQuizSubmission(skipTask);
+    } catch {} finally {
       setIsSubmittingAnswer(false);
     }
+    await handleFinishAttempt(false);
   };
 
   const handleAutoAdvanceQuestion = () => {
@@ -1259,52 +1324,67 @@ export default function StudentPortal({
     handleSkipQuestion();
   };
 
-  const advanceToNextQuestionOrFinish = () => {
-    if (!activeQuizAttempt) return;
-    setSelectedOption(null);
-
-    if (currentQIndex + 1 < activeQuizAttempt.questions.length) {
-      setCurrentQIndex((prev) => prev + 1);
-      setQuizTimeRemaining(activeQuizAttempt.timeLimitSeconds || 15);
-    } else {
-      handleFinishAttempt(false);
-    }
-  };
-
   // termination = { reason, infractionType } when the quiz is closed for breaking the exam rules
   const handleFinishAttempt = async (disqualified = false, termination = null) => {
-    if (!activeQuizAttempt) return;
+    const attemptSnapshot = activeQuizAttemptRef.current || activeQuizAttempt;
+    if (!attemptSnapshot || finishingAttemptRef.current) return;
+    finishingAttemptRef.current = true;
     quizEndingRef.current = true; // our own full-screen exit below must not count as a violation
     exitFullScreen();
-    const totalQForReport = activeQuizAttempt.questions?.length || 0;
-    const answeredForReport = correctAnswersCount + incorrectAnswersCount + skippedAnswersCount;
-    const terminationFields = termination
-      ? {
-          terminated: true,
-          terminationReason: termination.reason,
-          terminationType: termination.infractionType,
-          answeredCount: answeredForReport,
-          unansweredCount: Math.max(0, totalQForReport - answeredForReport),
-        }
-      : {};
-    const showTerminationPopup = (score) => {
+
+    // Flush any in-flight background answer/skip submissions before finalizing on the server
+    try {
+      await Promise.race([
+        submitQueueRef.current.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 6000)),
+      ]);
+    } catch {}
+
+    const totalQForReport = attemptSnapshot.questions?.length || 0;
+    const answeredForReport = answeredQuestionIdsRef.current.size || (correctCountRef.current + incorrectCountRef.current + skippedCountRef.current);
+    const buildSummaryMeta = (res) => {
+      const answeredCount = typeof res?.answeredCount === 'number' ? res.answeredCount : answeredForReport;
+      const unansweredCount = typeof res?.unansweredCount === 'number'
+        ? res.unansweredCount
+        : Math.max(0, totalQForReport - answeredCount);
+      return {
+        answeredCount,
+        unansweredCount,
+        correctCount: typeof res?.correctCount === 'number' ? res.correctCount : correctCountRef.current,
+        incorrectCount: typeof res?.incorrectCount === 'number' ? res.incorrectCount : incorrectCountRef.current,
+        skippedCount: typeof res?.skippedCount === 'number' ? res.skippedCount : skippedCountRef.current,
+        terminationFields: termination
+          ? {
+              terminated: true,
+              terminationReason: termination.reason,
+              terminationType: termination.infractionType,
+              answeredCount,
+              unansweredCount,
+            }
+          : {},
+      };
+    };
+    const showTerminationPopup = (score, answeredCount, unansweredCount) => {
       if (!termination) return;
       setTerminationInfo({
         reason: termination.reason,
         score,
-        answeredCount: answeredForReport,
-        unansweredCount: Math.max(0, totalQForReport - answeredForReport),
+        answeredCount,
+        unansweredCount,
         totalQuestions: totalQForReport,
       });
       setShowViolationModal(true);
     };
     try {
       const res = termination
-        ? await apiTerminateQuizAttempt(activeQuizAttempt.id, termination.reason, termination.infractionType)
-        : await apiFinishQuizAttempt(activeQuizAttempt.id);
-      const earnedScore = (res && typeof res.finalScore === 'number' && res.finalScore > 0) ? res.finalScore : localScore;
+        ? await apiTerminateQuizAttempt(attemptSnapshot.id, termination.reason, termination.infractionType)
+        : await apiFinishQuizAttempt(attemptSnapshot.id);
+      const meta = buildSummaryMeta(res);
+      const earnedScore = (res && typeof res.finalScore === 'number' && !attemptSnapshot.isLocalFallback)
+        ? res.finalScore
+        : ((res && typeof res.finalScore === 'number' && res.finalScore > 0) ? res.finalScore : localScoreRef.current);
       const finalScore = disqualified ? 0 : earnedScore;
-      const totalQ = activeQuizAttempt.questions?.length || 1;
+      const totalQ = attemptSnapshot.questions?.length || 1;
       const maxScore = totalQ * 10;
       const percentage = Math.round((finalScore / (maxScore || 1)) * 100);
       const nowIso = new Date().toISOString();
@@ -1326,16 +1406,16 @@ export default function StudentPortal({
         score: finalScore,
         maxScore,
         percentage,
-        correctCount: correctAnswersCount,
-        incorrectCount: incorrectAnswersCount,
-        skippedCount: skippedAnswersCount,
+        correctCount: meta.correctCount,
+        incorrectCount: meta.incorrectCount,
+        skippedCount: meta.skippedCount,
         totalQuestions: totalQ,
         disqualified,
-        ...terminationFields,
+        ...meta.terminationFields,
         completedAt: nowIso,
-        roundNumber: activeQuizAttempt.roundNumber || 1,
-        quizId: activeQuizAttempt.quizId || currentQuizId || null,
-        quizTitle: activeQuizAttempt.quizTitle || null,
+        roundNumber: attemptSnapshot.roundNumber || 1,
+        quizId: attemptSnapshot.quizId || currentQuizId || null,
+        quizTitle: attemptSnapshot.quizTitle || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -1356,13 +1436,15 @@ export default function StudentPortal({
         ...(prev || {}),
         totalScore: (prev?.totalScore || 0) + finalScore,
       }));
+      activeQuizAttemptRef.current = null;
       setActiveQuizAttempt(null);
-      showTerminationPopup(finalScore);
-      checkRetakeStatus(activeQuizAttempt?.roundNumber || 1);
+      showTerminationPopup(finalScore, meta.answeredCount, meta.unansweredCount);
+      checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
       loadStudentDashboardData();
     } catch (err) {
-      const finalScore = disqualified ? 0 : localScore;
-      const totalQ = activeQuizAttempt.questions?.length || 1;
+      const meta = buildSummaryMeta(null);
+      const finalScore = disqualified ? 0 : localScoreRef.current;
+      const totalQ = attemptSnapshot.questions?.length || 1;
       const maxScore = totalQ * 10;
       const percentage = Math.round((finalScore / (maxScore || 1)) * 100);
       const nowIso = new Date().toISOString();
@@ -1383,16 +1465,16 @@ export default function StudentPortal({
         score: finalScore,
         maxScore,
         percentage,
-        correctCount: correctAnswersCount,
-        incorrectCount: incorrectAnswersCount,
-        skippedCount: skippedAnswersCount,
+        correctCount: meta.correctCount,
+        incorrectCount: meta.incorrectCount,
+        skippedCount: meta.skippedCount,
         totalQuestions: totalQ,
         disqualified,
-        ...terminationFields,
+        ...meta.terminationFields,
         completedAt: nowIso,
-        roundNumber: activeQuizAttempt.roundNumber || 1,
-        quizId: activeQuizAttempt.quizId || currentQuizId || null,
-        quizTitle: activeQuizAttempt.quizTitle || null,
+        roundNumber: attemptSnapshot.roundNumber || 1,
+        quizId: attemptSnapshot.quizId || currentQuizId || null,
+        quizTitle: attemptSnapshot.quizTitle || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -1408,9 +1490,10 @@ export default function StudentPortal({
       if (currentUser?.studentId) {
         localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(summary));
       }
+      activeQuizAttemptRef.current = null;
       setActiveQuizAttempt(null);
-      showTerminationPopup(finalScore);
-      checkRetakeStatus(activeQuizAttempt?.roundNumber || 1);
+      showTerminationPopup(finalScore, meta.answeredCount, meta.unansweredCount);
+      checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
     }
   };
 
@@ -3119,10 +3202,10 @@ export default function StudentPortal({
                         const letter = ['A', 'B', 'C', 'D'][oIdx] || `${oIdx + 1}`;
                         return (
                           <button
-                            key={oIdx}
+                            key={`${currentQIndex}-${oIdx}`}
                             type="button"
                             onClick={() => handleSelectOption(oIdx)}
-                            className={`w-full p-4 rounded-2xl border-2 text-left flex items-center gap-3.5 transition-all cursor-pointer shadow-sm ${
+                            className={`w-full p-4 rounded-2xl border-2 text-left flex items-center gap-3.5 transition-colors duration-150 cursor-pointer shadow-sm ${
                               isSelected 
                                 ? 'bg-blue-50 border-blue-600 text-slate-900 ring-2 ring-blue-500/30' 
                                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-sky-50 hover:border-sky-300'
@@ -3146,7 +3229,7 @@ export default function StudentPortal({
                         type="button"
                         onClick={handleSkipQuestion}
                         disabled={isSubmittingAnswer}
-                        className="px-4 py-2.5 rounded-xl border-2 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-black transition-all cursor-pointer"
+                        className="px-4 py-2.5 rounded-xl border-2 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-black transition-colors duration-150 cursor-pointer"
                       >
                         Skip Question (0 pts)
                       </button>
@@ -3154,9 +3237,9 @@ export default function StudentPortal({
                         type="button"
                         onClick={handleSubmitAnswer}
                         disabled={selectedOption === null || isSubmittingAnswer}
-                        className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-heading font-black text-xs shadow-lg shadow-blue-600/30 transition-all cursor-pointer"
+                        className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-heading font-black text-xs shadow-lg shadow-blue-600/30 transition-all duration-150 cursor-pointer"
                       >
-                        {isSubmittingAnswer ? 'Submitting...' : 'Submit Answer →'}
+                        {isSubmittingAnswer ? 'Finalizing...' : 'Submit Answer →'}
                       </button>
                     </div>
                   </div>

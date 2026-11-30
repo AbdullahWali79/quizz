@@ -292,7 +292,7 @@ export async function loadDbFromSupabase() {
 /**
  * Sync in-memory DB snapshot, participants, and active events to Supabase in background
  */
-export async function syncDbToSupabase(db, updatedAtIso) {
+export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false } = {}) {
   const client = getSupabaseServerClient();
   if (!client || !db) return;
 
@@ -308,44 +308,37 @@ export async function syncDbToSupabase(db, updatedAtIso) {
         }, { onConflict: 'key' });
     } catch {}
 
+    if (snapshotOnly) return;
+
     // Participants are not bulk-upserted here: a stale server copy would revert admin edits
     // and bring back deleted students. Single writes go through syncParticipantToSupabase().
 
-    // 3. Sync dynamic competition settings (schedule, buzzer state, details) for real-time listeners
+    // 3. Sync dynamic competition settings (schedule, buzzer state, details) in parallel
+    const settingsWrites = [];
+    const nowIso = new Date().toISOString();
     if (db.schedule) {
-      try {
-        await client
-          .from('competition_settings')
-          .upsert({
-            key: 'schedule',
-            value: db.schedule,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'key' });
-      } catch {}
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'schedule', value: db.schedule, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
     }
-
     if (db.buzzerState) {
-      try {
-        await client
-          .from('competition_settings')
-          .upsert({
-            key: 'buzzer_state',
-            value: db.buzzerState,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'key' });
-      } catch {}
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'buzzer_state', value: db.buzzerState, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
     }
-
     if (db.details) {
-      try {
-        await client
-          .from('competition_settings')
-          .upsert({
-            key: 'details',
-            value: db.details,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'key' });
-      } catch {}
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'details', value: db.details, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
+    }
+    if (settingsWrites.length > 0) {
+      await Promise.all(settingsWrites);
     }
   } catch (err) {
     // Silent fail in background so requests aren't blocked

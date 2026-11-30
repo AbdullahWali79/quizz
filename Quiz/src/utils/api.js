@@ -1512,7 +1512,22 @@ export async function apiStartQuizAttempt(roundNumber = 1, quizId = null) {
   return { success: true, attempt: localAttempt };
 }
 
+function evaluateLocalQuizAnswer(questionId, selectedOptionIndex) {
+  const allStored = getStoredQuestions() || [];
+  const q = allStored.find((item) => item.id === questionId);
+  let isCorrect = false;
+  if (q) {
+    const correctIdx = q.correct ?? (q.correctOption === 'B' ? 1 : q.correctOption === 'C' ? 2 : q.correctOption === 'D' ? 3 : 0);
+    isCorrect = Number(selectedOptionIndex) === Number(correctIdx);
+  }
+  return { success: true, isCorrect, localScore: isCorrect ? 1 : 0 };
+}
+
 export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionIndex) {
+  if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
+    return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
+  }
+
   try {
     const res = await fetch(`${API_BASE}/quiz/submit-answer`, {
       method: 'POST',
@@ -1526,21 +1541,24 @@ export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionI
     if (res.ok && data.success) {
       return { success: true, ...data };
     }
+    if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 408 || res.status === 409) {
+      return {
+        success: false,
+        status: res.status,
+        isLocked: Boolean(data?.isLocked || res.status === 403 || res.status === 408),
+        error: data?.error || `Server responded ${res.status}`,
+      };
+    }
   } catch (err) {}
 
-  // Local fallback evaluation against stored questions
-  const allStored = getStoredQuestions() || [];
-  const q = allStored.find((item) => item.id === questionId);
-  let isCorrect = false;
-  if (q) {
-    const correctIdx = q.correct ?? (q.correctOption === 'B' ? 1 : q.correctOption === 'C' ? 2 : q.correctOption === 'D' ? 3 : 0);
-    isCorrect = Number(selectedOptionIndex) === Number(correctIdx);
-  }
-
-  return { success: true, isCorrect, localScore: isCorrect ? 1 : 0 };
+  return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
 }
 
 export async function apiSkipQuizQuestion(attemptId, questionId) {
+  if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
+    return { success: true, skipped: true };
+  }
+
   try {
     const res = await fetch(`${API_BASE}/quiz/skip-question`, {
       method: 'POST',
@@ -1557,6 +1575,10 @@ export async function apiSkipQuizQuestion(attemptId, questionId) {
 }
 
 export async function apiFinishQuizAttempt(attemptId) {
+  if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
+    return { success: true, finalScore: 0, message: 'Quiz completed successfully.' };
+  }
+
   try {
     const res = await fetch(`${API_BASE}/quiz/finish`, {
       method: 'POST',

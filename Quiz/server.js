@@ -131,7 +131,10 @@ function mergeParticipantsFromCloud(localList, cloudList) {
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) return;
   try {
-    const remoteAt = await getSnapshotUpdatedAt();
+    const [remoteAt, cloudParticipants] = await Promise.all([
+      getSnapshotUpdatedAt(),
+      loadParticipantsFromSupabase(),
+    ]);
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase();
       if (snapshot && typeof snapshot === 'object') {
@@ -139,7 +142,6 @@ async function doRefreshFromSupabase() {
         lastSnapshotSeenAt = remoteAt;
       }
     }
-    const cloudParticipants = await loadParticipantsFromSupabase();
     if (cloudParticipants) {
       const db = readDB();
       db.participants = mergeParticipantsFromCloud(db.participants, cloudParticipants);
@@ -166,7 +168,16 @@ setImmediate(() => refreshFromSupabase({ force: true }));
 app.use(async (req, res, next) => {
   if ((req.url || '').startsWith('/api')) {
     try {
-      await refreshFromSupabase();
+      const pathOnly = (req.url || '').split('?')[0];
+      const isHotQuizAction =
+        pathOnly === '/api/quiz/submit-answer' ||
+        pathOnly === '/api/quiz/skip-question';
+      if (isHotQuizAction && cachedDB) {
+        // Keep active quiz answer submissions responsive by refreshing in the background when warm
+        refreshFromSupabase();
+      } else {
+        await refreshFromSupabase();
+      }
     } catch {}
   }
   next();
@@ -1232,10 +1243,15 @@ function writeDB(data, { skipCloudSync = false } = {}) {
   }
 }
 
-async function persistDB(data) {
+async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false } = {}) {
   writeDB(data, { skipCloudSync: true });
+  const updatedAtIso = new Date(lastLocalWriteAt).toISOString();
+  if (backgroundOnLocal && !process.env.VERCEL) {
+    syncDbToSupabase(data, updatedAtIso, { snapshotOnly }).catch(() => {});
+    return;
+  }
   try {
-    await syncDbToSupabase(data, new Date(lastLocalWriteAt).toISOString());
+    await syncDbToSupabase(data, updatedAtIso, { snapshotOnly });
   } catch {}
 }
 
@@ -3638,7 +3654,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     answers: [],
   };
   db.attempts = [newAttempt, ...attempts];
-  await persistDB(db);
+  await persistDB(db, { snapshotOnly: true });
 
   addAuditLog(studentId, 'QUIZ_ATTEMPT_STARTED', 'quiz_engine', newAttempt.id, {
     quizId: quiz.id,
@@ -3676,7 +3692,11 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
     if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
 
     const totalQuestions = (attempt.allocatedQuestionIds || attempt.allocatedQuestions || []).length;
-    const answeredCount = (attempt.answers || []).length;
+    const answersList = attempt.answers || [];
+    const answeredCount = answersList.length;
+    const correctCount = answersList.filter((a) => a.isCorrect).length;
+    const skippedCount = answersList.filter((a) => a.isSkipped).length;
+    const incorrectCount = answersList.filter((a) => !a.isCorrect && !a.isSkipped).length;
 
     // Already closed (e.g. duplicate request): just report the final state
     if (attempt.status !== 'in_progress') {
@@ -3686,6 +3706,10 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
         status: attempt.status,
         answeredCount,
         unansweredCount: Math.max(0, totalQuestions - answeredCount),
+        correctCount,
+        incorrectCount,
+        skippedCount,
+        totalQuestions,
       });
     }
 
@@ -3740,7 +3764,7 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
       status: 'QUIZ_TERMINATED',
     }, ...(db.liveProctorAlerts || [])].slice(0, 100);
 
-    await persistDB(db);
+    await persistDB(db, { snapshotOnly: true });
 
     addAuditLog(studentId, 'QUIZ_TERMINATED_FOR_VIOLATION', 'quiz_engine', attempt.id, {
       reason: cleanReason,
@@ -3756,6 +3780,10 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
       status: 'terminated',
       answeredCount,
       unansweredCount: attempt.unansweredCount,
+      correctCount,
+      incorrectCount,
+      skippedCount,
+      totalQuestions,
     });
   }).catch((err) => {
     console.error('Error terminating attempt:', err);
@@ -3773,10 +3801,17 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       return res.status(400).json({ error: 'Attempt ID, Question ID, and selected option index are required.' });
     }
 
-    const db = readDB();
+    let db = readDB();
 
-    const attempts = db.attempts || [];
-    const attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
+    let attempts = db.attempts || [];
+    let attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
+
+    if (!attempt && getSupabaseServerClient()) {
+      await refreshFromSupabase({ force: true });
+      db = readDB();
+      attempts = db.attempts || [];
+      attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
+    }
 
     if (!attempt) {
       return res.status(404).json({ error: 'Quiz attempt session not found or ownership mismatch.' });
@@ -3791,7 +3826,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     if (attemptQuiz && !attempt.isRetake && getQuizState(attemptQuiz) === 'ENDED') {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
-      await persistDB(db);
+      await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
       return res.status(403).json({ error: 'This quiz has ended. No more answers can be accepted.', isLocked: true });
     }
 
@@ -3801,7 +3836,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     if (now > deadline) {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
-      await persistDB(db);
+      await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
       return res.status(408).json({ error: 'Submission rejected: Authoritative server time limit has expired.' });
     }
 
@@ -3881,7 +3916,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       db.results = results;
     }
 
-    await persistDB(db);
+    await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
 
     res.json({
       success: true,
@@ -3902,8 +3937,13 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     const { attemptId, questionId } = req.body;
     const studentId = req.user.studentId;
 
-    const db = readDB();
-    const attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    let db = readDB();
+    let attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    if (!attempt && getSupabaseServerClient()) {
+      await refreshFromSupabase({ force: true });
+      db = readDB();
+      attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    }
     if (!attempt || attempt.status !== 'in_progress') {
       return res.status(400).json({ error: 'Active attempt not found.' });
     }
@@ -3923,7 +3963,7 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     };
 
     attempt.answers = [...(attempt.answers || []), skipRecord];
-    await persistDB(db);
+    await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
 
     res.json({ success: true, skipped: true, totalRecorded: attempt.answers.length });
   }).catch((err) => {
@@ -3964,9 +4004,23 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
     else results.push(resultRecord);
     db.results = results;
 
-    await persistDB(db);
+    await persistDB(db, { snapshotOnly: true });
 
-    res.json({ success: true, finalScore: attempt.score, status: 'completed' });
+    const answers = attempt.answers || [];
+    const totalQuestions = (attempt.allocatedQuestionIds || attempt.allocatedQuestions || []).length;
+    const correctCount = answers.filter((a) => a.isCorrect).length;
+    const skippedCount = answers.filter((a) => a.isSkipped).length;
+    const incorrectCount = answers.filter((a) => !a.isCorrect && !a.isSkipped).length;
+
+    res.json({
+      success: true,
+      finalScore: attempt.score,
+      status: 'completed',
+      correctCount,
+      incorrectCount,
+      skippedCount,
+      totalQuestions,
+    });
   }).catch((err) => {
     console.error('Error finalizing attempt with lock:', err);
     res.status(500).json({ error: 'Server error finishing attempt.' });
