@@ -16,6 +16,7 @@ import {
   syncDbToSupabase,
   syncParticipantToSupabase,
   loadDbFromSupabase,
+  getSupabaseServerClient,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -39,20 +40,27 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-goog-api-key']
 }));
-app.options('*', cors());
 app.use(express.json({ limit: '50mb' }));
 
 // Normalize URL prefix for Vercel Serverless Function rewrites & catch-alls
 app.use((req, res, next) => {
   let url = req.url || '/';
-  const original = req.headers['x-matched-path'] || req.headers['x-forwarded-uri'] || '';
+  const original = req.headers['x-forwarded-uri'] || req.headers['x-matched-path'] || '';
   if (original && original.startsWith('/api')) {
     url = original;
-  } else if (url.includes('[...all]')) {
-    const param = req.query?.['...all'] || req.query?.[0];
-    if (param) {
-      url = '/api/' + (Array.isArray(param) ? param.join('/') : param);
-    }
+  } else if (url.includes('[...all]') || url.startsWith('/api/[...all]')) {
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      const allParam = req.query?.all || req.query?.['...all'] || req.query?.[0] || parsed.searchParams.get('all');
+      if (allParam) {
+        const restParams = new URLSearchParams(parsed.search);
+        restParams.delete('all');
+        restParams.delete('...all');
+        const restQuery = restParams.toString();
+        const pathPart = Array.isArray(allParam) ? allParam.join('/') : allParam;
+        url = '/api/' + pathPart.replace(/^\/+/, '') + (restQuery ? `?${restQuery}` : '');
+      }
+    } catch {}
   }
 
   const [pathOnly, query] = url.split('?');
@@ -6075,5 +6083,17 @@ if (process.env.NODE_ENV !== 'production' || !process.env.VERCEL) {
     console.log(`🛡️  RBAC & Server Scoring: ACTIVE`);
   });
 }
+
+// Global error handler
+app.use((err, req, res, next) => {
+  console.error('Unhandled server error:', err);
+  if (res.headersSent) {
+    return next(err);
+  }
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal Server Error',
+    path: req.originalUrl || req.url
+  });
+});
 
 export default app;

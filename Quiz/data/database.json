@@ -211,14 +211,14 @@
       "degreeProgram": "BS Computer Science",
       "semester": "4th Semester",
       "passwordHash": "$2b$10$K41znMP9RO4HEVFjEVbvae/k5y.UkJ6hpgCGtgVlZLx4uqsIa1LWi",
-      "registrationStatus": "Rejected",
-      "status": "Rejected",
+      "registrationStatus": "Approved",
+      "status": "Verified",
       "role": "Participant",
       "rulesAccepted": true,
       "teamId": null,
       "registeredAt": "2026-11-28T15:04:01.028Z",
       "adminNotes": "Disciplinary review",
-      "updatedAt": "2026-11-28T15:04:01.178Z"
+      "updatedAt": "2026-11-30T07:49:26.707Z"
     },
     {
       "id": "BOB-2026-985",
@@ -4857,6 +4857,15 @@
     }
   ],
   "notifications": [
+    {
+      "id": "NOTIF-1796024966736-250",
+      "studentId": "STU-9612",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. ",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-11-30T07:49:26.736Z"
+    },
     {
       "id": "NOTIF-1795878241185-873",
       "studentId": "STU-9612",
@@ -13717,6 +13726,17 @@
     }
   ],
   "auditLogs": [
+    {
+      "id": "LOG-1796024966764-975",
+      "actor": "admin",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-249",
+      "details": {
+        "status": "Approved"
+      },
+      "timestamp": "2026-11-30T07:49:26.764Z"
+    },
     {
       "id": "LOG-1795878241192-939",
       "actor": "admin@comsats.edu.pk",
