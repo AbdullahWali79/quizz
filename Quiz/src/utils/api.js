@@ -82,6 +82,78 @@ const notifyParticipantsChanged = () => {
   } catch {}
 };
 
+const REG_NOTIF_EVENT_KEY = 'bob_admin_registration_notification_event';
+const REG_NOTIF_HISTORY_KEY = 'bob_admin_registration_notifications_history';
+
+const emitAdminRegistrationNotification = (participant, serverNotif = null, source = 'registration') => {
+  if (!participant) return;
+  try {
+    const regStatus = participant.registrationStatus || participant.status || 'Pending';
+    if (regStatus === 'Approved' || regStatus === 'Verified') return;
+
+    const nowIso = new Date().toISOString();
+    const notif = {
+      ...(serverNotif || {}),
+      id: serverNotif?.id || `REG-NOTIF-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      type: 'student_registered',
+      source: serverNotif?.source || source,
+      participantId: participant.id,
+      studentId: participant.studentId,
+      fullName: participant.fullName,
+      email: participant.email || '',
+      phone: participant.mobile || participant.phone || '',
+      department: participant.department || participant.degreeProgram || 'Computer Science',
+      campus: participant.campus || 'Islamabad Campus',
+      semester: participant.semester || '4th Semester',
+      registrationStatus: regStatus,
+      registeredAt: participant.registeredAt || nowIso,
+      createdAt: serverNotif?.createdAt || nowIso,
+      seenByAdmin: false,
+      dismissedByAdmin: false,
+    };
+
+    localStorage.setItem(REG_NOTIF_EVENT_KEY, JSON.stringify(notif));
+    const rawHist = localStorage.getItem(REG_NOTIF_HISTORY_KEY);
+    const history = rawHist ? JSON.parse(rawHist) : [];
+    const sidLower = String(notif.studentId || '').trim().toLowerCase();
+    const pidLower = String(notif.participantId || '').trim().toLowerCase();
+    const deduped = (Array.isArray(history) ? history : []).filter((h) => {
+      const hSid = String(h?.studentId || '').trim().toLowerCase();
+      const hPid = String(h?.participantId || '').trim().toLowerCase();
+      return (!sidLower || hSid !== sidLower) && (!pidLower || hPid !== pidLower);
+    });
+    deduped.unshift(notif);
+    localStorage.setItem(REG_NOTIF_HISTORY_KEY, JSON.stringify(deduped.slice(0, 50)));
+    window.dispatchEvent(new CustomEvent('bob_student_registered_detected', { detail: notif }));
+    notifyParticipantsChanged();
+  } catch {}
+};
+
+const updateLocalRegNotificationStatus = (idOrSid, status = null, markSeen = true) => {
+  try {
+    const cleanKey = String(idOrSid || '').trim().toLowerCase();
+    const rawHist = localStorage.getItem(REG_NOTIF_HISTORY_KEY);
+    if (!rawHist) return;
+    const history = JSON.parse(rawHist);
+    if (!Array.isArray(history)) return;
+    const updated = history.map((n) => {
+      const matches =
+        !cleanKey ||
+        String(n.id || '').trim().toLowerCase() === cleanKey ||
+        String(n.participantId || '').trim().toLowerCase() === cleanKey ||
+        String(n.studentId || '').trim().toLowerCase() === cleanKey;
+      if (!matches) return n;
+      return {
+        ...n,
+        ...(status ? { registrationStatus: status } : {}),
+        seenByAdmin: markSeen ? true : n.seenByAdmin,
+        dismissedByAdmin: markSeen ? true : n.dismissedByAdmin,
+      };
+    });
+    localStorage.setItem(REG_NOTIF_HISTORY_KEY, JSON.stringify(updated));
+  } catch {}
+};
+
 // A record counts as deleted only if it was registered before the admin deleted that ID,
 // so a new student who later gets the same ID is still shown.
 const isParticipantDeleted = (p, deletedMap = getDeletedParticipantKeys()) => {
@@ -372,6 +444,7 @@ export async function apiStudentRegister(formData) {
         setStudentAuthToken(data.token);
       }
       syncParticipantToSupabaseClient(data.participant);
+      emitAdminRegistrationNotification(data.participant, data.registrationNotification, 'student_registration');
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
 
@@ -409,6 +482,7 @@ export async function apiStudentRegister(formData) {
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
     syncParticipantToSupabaseClient(newParticipant);
+    emitAdminRegistrationNotification(newParticipant, null, 'student_registration');
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
 
@@ -897,6 +971,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
       });
     }
     localStorage.setItem('bob_participants_updated', Date.now().toString());
+    updateLocalRegNotificationStatus(rawId, cleanStatus, true);
     window.dispatchEvent(new CustomEvent('bob_participants_updated'));
     window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { id: rawId, status: cleanStatus } }));
   } catch {}
@@ -2502,8 +2577,10 @@ export async function apiRegisterIndividual(formData) {
       if (data.token) {
         setStudentAuthToken(data.token);
       }
+      saveParticipant(data.participant);
       setLoggedInStudent(data.participant);
       syncParticipantToSupabaseClient(data.participant);
+      emitAdminRegistrationNotification(data.participant, data.registrationNotification, 'individual');
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
 
@@ -2555,6 +2632,7 @@ export async function apiRegisterIndividual(formData) {
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
     syncParticipantToSupabaseClient(newParticipant);
+    emitAdminRegistrationNotification(newParticipant, null, 'student_registration');
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
     return { success: true, participant: newParticipant, token: mockToken, message: 'Registration successful!' };
@@ -2644,7 +2722,11 @@ export async function apiJoinTeam(joinData) {
 
     if (res && res.ok && data && data.team) {
       if (data.token) setStudentAuthToken(data.token);
-      if (data.participant) setLoggedInStudent(data.participant);
+      if (data.participant) {
+        saveParticipant(data.participant);
+        setLoggedInStudent(data.participant);
+        emitAdminRegistrationNotification(data.participant, data.registrationNotification, 'team_join');
+      }
       return { success: true, team: data.team, participant: data.participant, token: data.token, message: data.message };
     }
 
@@ -2657,11 +2739,18 @@ export async function apiJoinTeam(joinData) {
     if (localRes && localRes.success) {
       const mockToken = 'local_jwt_' + Date.now();
       setStudentAuthToken(mockToken);
+      if (localRes.participant) {
+        emitAdminRegistrationNotification(localRes.participant, null, 'team_join');
+      }
       return { ...localRes, token: mockToken };
     }
     return localRes;
   } catch (err) {
-    return localJoinTeam(joinData);
+    const localRes = localJoinTeam(joinData);
+    if (localRes && localRes.success && localRes.participant) {
+      emitAdminRegistrationNotification(localRes.participant, null, 'team_join');
+    }
+    return localRes;
   }
 }
 
@@ -2684,6 +2773,10 @@ export async function apiAddTeamMemberDirect(memberData) {
     }
 
     if (res && res.ok && data && data.team) {
+      if (data.member) {
+        saveParticipant(data.member);
+        emitAdminRegistrationNotification(data.member, data.registrationNotification, 'team_direct_add');
+      }
       return { success: true, team: data.team, member: data.member, message: data.message };
     }
     if (res && data && data.error) {
@@ -2691,9 +2784,17 @@ export async function apiAddTeamMemberDirect(memberData) {
     }
 
     // Local storage fallback
-    return localAddTeamMemberDirect(memberData);
+    const localRes = localAddTeamMemberDirect(memberData);
+    if (localRes && localRes.success && localRes.member) {
+      emitAdminRegistrationNotification(localRes.member, null, 'team_direct_add');
+    }
+    return localRes;
   } catch (err) {
-    return localAddTeamMemberDirect(memberData);
+    const localRes = localAddTeamMemberDirect(memberData);
+    if (localRes && localRes.success && localRes.member) {
+      emitAdminRegistrationNotification(localRes.member, null, 'team_direct_add');
+    }
+    return localRes;
   }
 }
 
@@ -3558,6 +3659,114 @@ export async function apiPreviewDistribution(totalQuestionsCount) {
   };
 }
 
+
+/* =========================================================================
+   ADMIN REGISTRATION APPROVAL NOTIFICATIONS API
+   ========================================================================= */
+
+export async function apiGetRegistrationNotifications() {
+  try {
+    const res = await fetch(`${API_BASE}/admin/registration-notifications`, {
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) {
+      return data;
+    }
+  } catch {}
+
+  // Fallback to localStorage / Supabase participants when backend is offline
+  try {
+    const rawHist = localStorage.getItem(REG_NOTIF_HISTORY_KEY);
+    const history = rawHist ? JSON.parse(rawHist) : [];
+    const participants = await apiGetRegistrations({ status: 'All' });
+    const participantMap = new Map();
+    const pendingParticipants = [];
+    for (const p of (Array.isArray(participants) ? participants : [])) {
+      if (!p) continue;
+      if (p.id) participantMap.set(String(p.id).trim().toLowerCase(), p);
+      if (p.studentId) participantMap.set(String(p.studentId).trim().toLowerCase(), p);
+      const isApproved = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+      const cur = isApproved ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
+      if (cur === 'Pending') pendingParticipants.push(p);
+    }
+
+    const seen = new Set();
+    const notifications = [];
+    for (const n of (Array.isArray(history) ? history : [])) {
+      if (!n) continue;
+      const sidKey = String(n.studentId || '').trim().toLowerCase();
+      const pidKey = String(n.participantId || '').trim().toLowerCase();
+      const matched = (sidKey && participantMap.get(sidKey)) || (pidKey && participantMap.get(pidKey));
+      const key = (matched?.studentId || n.studentId || n.participantId || n.id || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const liveStatus = matched
+        ? (matched.registrationStatus === 'Approved' || matched.status === 'Verified' ? 'Approved' : (matched.registrationStatus || matched.status || 'Pending'))
+        : (n.registrationStatus || 'Pending');
+      notifications.push({
+        ...n,
+        registrationStatus: liveStatus,
+        seenByAdmin: liveStatus !== 'Pending' ? true : Boolean(n.seenByAdmin),
+      });
+    }
+
+    for (const p of pendingParticipants) {
+      const key = (p.studentId || p.id || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      notifications.push({
+        id: `REG-PEND-${p.id || p.studentId}`,
+        type: 'student_registered',
+        source: 'registration',
+        participantId: p.id,
+        studentId: p.studentId,
+        fullName: p.fullName,
+        email: p.email || '',
+        phone: p.mobile || p.phone || '',
+        department: p.department || p.degreeProgram || 'Computer Science',
+        campus: p.campus || 'Islamabad Campus',
+        semester: p.semester || '4th Semester',
+        registrationStatus: 'Pending',
+        registeredAt: p.registeredAt || new Date().toISOString(),
+        createdAt: p.registeredAt || new Date().toISOString(),
+        seenByAdmin: true,
+        dismissedByAdmin: false,
+      });
+    }
+
+    notifications.sort((a, b) => new Date(b.createdAt || b.registeredAt || 0) - new Date(a.createdAt || a.registeredAt || 0));
+    const pendingNotifs = notifications.filter((n) => n.registrationStatus === 'Pending');
+    return {
+      success: true,
+      notifications: notifications.slice(0, 50),
+      pendingCount: pendingParticipants.length,
+      unseenCount: pendingNotifs.filter((n) => !n.seenByAdmin && !n.dismissedByAdmin).length,
+    };
+  } catch {
+    return { success: true, notifications: [], pendingCount: 0, unseenCount: 0 };
+  }
+}
+
+export async function apiDismissRegistrationNotification(notificationId, dismissAll = false, studentId = '') {
+  updateLocalRegNotificationStatus(dismissAll ? '' : (notificationId || studentId), null, true);
+  try {
+    const res = await fetch(`${API_BASE}/admin/dismiss-registration-notification`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ notificationId, studentId, dismissAll }),
+    });
+    return await safeJson(res);
+  } catch (err) {
+    return { success: true };
+  }
+}
 
 /* =========================================================================
    REAL-TIME STUDENT LOGIN MONITORING & HEARTBEAT API

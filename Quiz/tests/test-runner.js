@@ -779,3 +779,95 @@ test('Partner Flow: Student B sends request to Student A and Student A accepts',
   });
   assert.strictEqual((await postUnpairB.json()).partner, null);
 });
+
+// ====================================================================
+// 6. ADMIN REGISTRATION NOTIFICATION & NO-LOGIN-APPROVAL-ALERT TEST
+// ====================================================================
+
+test('Registration Notification Flow: Register notifies admin for approval, Login does not', async () => {
+  const uniqueSuffix = Date.now().toString().slice(-5);
+  const regStudentId = `REGN-${uniqueSuffix}`;
+  const mobile = `0300${uniqueSuffix}12`.slice(0, 11);
+
+  // 1. Register new individual student
+  const regRes = await fetch(`${BASE_URL}/auth/register-individual`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Notification Test Student',
+      studentId: regStudentId,
+      email: `${regStudentId.toLowerCase()}@student.comsats.edu.pk`,
+      mobile,
+      password: 'Password@123',
+      degreeProgram: 'BS Computer Science',
+      semester: '4th Semester',
+    }),
+  });
+  assert.strictEqual(regRes.status, 200);
+  const regData = await regRes.json();
+  assert.strictEqual(regData.success, true);
+  assert.strictEqual(regData.participant.registrationStatus, 'Pending');
+
+  // 2. Admin fetches registration notifications -> must contain unseen Pending notification
+  const notifRes1 = await fetch(`${BASE_URL}/admin/registration-notifications`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.strictEqual(notifRes1.status, 200);
+  const notifData1 = await notifRes1.json();
+  assert.strictEqual(notifData1.success, true);
+  const createdNotif = notifData1.notifications.find((n) => n.studentId === regStudentId);
+  assert.ok(createdNotif, 'Expected admin registration notification for newly registered student');
+  assert.strictEqual(createdNotif.registrationStatus, 'Pending');
+  assert.strictEqual(createdNotif.seenByAdmin, false);
+
+  // 3. Admin dismisses the registration toast/notification
+  const dismissRes = await fetch(`${BASE_URL}/admin/dismiss-registration-notification`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ notificationId: createdNotif.id, studentId: regStudentId }),
+  });
+  assert.strictEqual(dismissRes.status, 200);
+
+  // 4. Student logs in -> must NOT create or re-trigger an unseen approval notification
+  const loginRes = await fetch(`${BASE_URL}/auth/student-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      identifier: regStudentId,
+      password: 'Password@123',
+    }),
+  });
+  assert.strictEqual(loginRes.status, 200);
+
+  const notifRes2 = await fetch(`${BASE_URL}/admin/registration-notifications`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.strictEqual(notifRes2.status, 200);
+  const notifData2 = await notifRes2.json();
+  const afterLoginNotif = notifData2.notifications.find((n) => n.studentId === regStudentId);
+  assert.ok(afterLoginNotif);
+  assert.strictEqual(afterLoginNotif.seenByAdmin, true, 'Student login must not trigger a new unseen approval notification');
+
+  // 5. Admin approves the student
+  const approveRes = await fetch(`${BASE_URL}/registrations/${regData.participant.id}/status`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({ status: 'Approved', notes: 'Approved in verification test' }),
+  });
+  assert.strictEqual(approveRes.status, 200);
+
+  const notifRes3 = await fetch(`${BASE_URL}/admin/registration-notifications`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const notifData3 = await notifRes3.json();
+  const approvedNotif = notifData3.notifications.find((n) => n.studentId === regStudentId);
+  assert.ok(approvedNotif);
+  assert.strictEqual(approvedNotif.registrationStatus, 'Approved');
+  assert.strictEqual(approvedNotif.seenByAdmin, true);
+});

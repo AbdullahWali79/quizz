@@ -60,6 +60,8 @@ import {
   Copy,
   CalendarClock,
   UserCog,
+  Bell,
+  UserPlus,
 } from 'lucide-react';
 import { 
   saveStoredDetails, 
@@ -115,7 +117,8 @@ import {
   apiUploadEncryptedDocument,
   apiGetScheduleStatus,
   apiGetLiveStudentLogins,
-  apiDismissStudentLoginEvent,
+  apiGetRegistrationNotifications,
+  apiDismissRegistrationNotification,
   apiUpdateRegistrationStatus
 } from '../utils/api';
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
@@ -263,18 +266,33 @@ export default function AdminPanel({
     return activeViolatorsByStudent.filter(v => v.unacknowledgedCount > 0);
   }, [activeViolatorsByStudent]);
 
-  // Real-Time Student Login Monitoring States
+  // Real-Time Student Login Monitoring States (passive online status only — never triggers approval notifications)
   const [liveStudentLogins, setLiveStudentLogins] = useState([]);
   const [onlineStudents, setOnlineStudents] = useState([]);
-  const [recentLoginToast, setRecentLoginToast] = useState(null);
-  const [seenLoginEventIds, setSeenLoginEventIds] = useState(new Set());
-  const isInitialLoginPollRef = useRef(true);
   const isInitialAlertPollRef = useRef(true);
 
-  // Web Audio API Soft Chime for Student Login
-  const playStudentLoginChime = () => {
+  // Real-Time New Student Registration Notification States (triggers ONLY on registration, NEVER on login)
+  const [registrationNotifications, setRegistrationNotifications] = useState([]);
+  const [pendingRegistrationsCount, setPendingRegistrationsCount] = useState(0);
+  const [recentRegistrationToast, setRecentRegistrationToast] = useState(null);
+  const [showRegNotifDropdown, setShowRegNotifDropdown] = useState(false);
+  const seenRegNotifIdsRef = useRef(new Set());
+  const canApproveRegistrations = isSuperAdmin || can('approve_registrations');
+  const canViewRegistrations = isSuperAdmin || can('approve_registrations') || can('manage_students');
+
+  const refreshParticipantsList = async () => {
     try {
-      if (!isOpen) return; // Never play sound when admin portal is not actively open
+      const serverList = await apiGetParticipants();
+      if (serverList && Array.isArray(serverList)) {
+        setParticipants(serverList);
+      }
+    } catch {}
+  };
+
+  // Web Audio API Soft Chime for New Student Registration Notification
+  const playRegistrationChime = () => {
+    try {
+      if (!isOpen) return;
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
@@ -292,18 +310,136 @@ export default function AdminPanel({
     } catch {}
   };
 
-  // Real-Time Student Login Poller & Cross-Tab Broadcast Listener
+  // Real-Time Student Registration Notification Poller & Cross-Tab Listener
   useEffect(() => {
-    if (!isOpen || !isAuthenticated) return;
+    if (!isOpen || !isAuthenticated || !canViewRegistrations) return;
 
-    const refreshParticipantsList = async () => {
+    const showToastIfNewPending = (notif) => {
+      if (!notif || !canApproveRegistrations) return;
+      const status = notif.registrationStatus || 'Pending';
+      if (status !== 'Pending') return;
+      const key = String(notif.id || notif.studentId || notif.participantId || '').trim();
+      if (!key || seenRegNotifIdsRef.current.has(key)) return;
+      seenRegNotifIdsRef.current.add(key);
+      setRecentRegistrationToast(notif);
+      playRegistrationChime();
+    };
+
+    const syncRegistrationNotifications = async () => {
       try {
-        const serverList = await apiGetParticipants();
-        if (serverList && Array.isArray(serverList)) {
-          setParticipants(serverList);
+        const res = await apiGetRegistrationNotifications();
+        if (res && res.success) {
+          const list = Array.isArray(res.notifications) ? res.notifications : [];
+          setRegistrationNotifications(list);
+          setPendingRegistrationsCount(
+            typeof res.pendingCount === 'number'
+              ? res.pendingCount
+              : list.filter((n) => n.registrationStatus === 'Pending').length
+          );
+          const unseenPending = list.find(
+            (n) => n.registrationStatus === 'Pending' && !n.seenByAdmin && !n.dismissedByAdmin
+          );
+          if (unseenPending) {
+            showToastIfNewPending(unseenPending);
+          }
         }
       } catch {}
     };
+
+    const handleRegStorage = (e) => {
+      if (e.key === 'bob_admin_registration_notification_event' && e.newValue) {
+        try {
+          const notif = JSON.parse(e.newValue);
+          if (notif && notif.registrationStatus === 'Pending') {
+            setRegistrationNotifications((prev) => {
+              const sid = String(notif.studentId || '').toLowerCase();
+              const rest = (prev || []).filter((x) => String(x.studentId || '').toLowerCase() !== sid);
+              return [notif, ...rest].slice(0, 50);
+            });
+            showToastIfNewPending(notif);
+            refreshParticipantsList();
+            syncRegistrationNotifications();
+          }
+        } catch {}
+      }
+      if (e.key === 'bob_participants_updated' || e.key === 'bob_registered_participants_v2') {
+        refreshParticipantsList();
+        syncRegistrationNotifications();
+      }
+    };
+
+    const handleCustomRegistered = (e) => {
+      const notif = e.detail;
+      if (notif && notif.registrationStatus === 'Pending') {
+        setRegistrationNotifications((prev) => {
+          const sid = String(notif.studentId || '').toLowerCase();
+          const rest = (prev || []).filter((x) => String(x.studentId || '').toLowerCase() !== sid);
+          return [notif, ...rest].slice(0, 50);
+        });
+        showToastIfNewPending(notif);
+        refreshParticipantsList();
+        syncRegistrationNotifications();
+      }
+    };
+
+    window.addEventListener('storage', handleRegStorage);
+    window.addEventListener('bob_student_registered_detected', handleCustomRegistered);
+
+    syncRegistrationNotifications();
+    const interval = setInterval(syncRegistrationNotifications, 2500);
+
+    return () => {
+      window.removeEventListener('storage', handleRegStorage);
+      window.removeEventListener('bob_student_registered_detected', handleCustomRegistered);
+      clearInterval(interval);
+    };
+  }, [isOpen, isAuthenticated, canViewRegistrations, canApproveRegistrations]);
+
+  const handleDismissRegistrationToast = async (notif) => {
+    setRecentRegistrationToast(null);
+    if (!notif) return;
+    setRegistrationNotifications((prev) =>
+      (prev || []).map((n) =>
+        n.id === notif.id || n.studentId === notif.studentId
+          ? { ...n, seenByAdmin: true, dismissedByAdmin: true }
+          : n
+      )
+    );
+    try {
+      await apiDismissRegistrationNotification(notif.id, false, notif.studentId);
+    } catch {}
+  };
+
+  const handleApproveFromNotification = async (notif) => {
+    if (!notif || !canApproveRegistrations) return;
+    const targetId = notif.participantId || notif.studentId || notif.email || notif.fullName;
+    const sName = notif.fullName || targetId;
+    try {
+      await apiUpdateRegistrationStatus(targetId, 'Approved', 'Approved by admin via registration notification');
+      await apiDismissRegistrationNotification(notif.id, false, notif.studentId).catch(() => {});
+      setRecentRegistrationToast((prev) =>
+        prev && (prev.id === notif.id || prev.studentId === notif.studentId) ? null : prev
+      );
+      setRegistrationNotifications((prev) =>
+        (prev || []).map((n) =>
+          n.id === notif.id || n.studentId === notif.studentId
+            ? { ...n, registrationStatus: 'Approved', seenByAdmin: true, dismissedByAdmin: true }
+            : n
+        )
+      );
+      setPendingRegistrationsCount((c) => Math.max(0, c - 1));
+      setSaveAlert({ type: 'success', text: `Approved student registration for ${sName}!` });
+      setTimeout(() => setSaveAlert(false), 3500);
+      await refreshParticipantsList();
+    } catch (err) {
+      setSaveAlert({ type: 'error', text: err.message || 'Failed to approve candidate.' });
+      setTimeout(() => setSaveAlert(false), 3500);
+    }
+  };
+
+  // Real-Time Student Login Poller & Cross-Tab Broadcast Listener (updates online session cards only; NO approval notifications on login)
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated) return;
 
     const filterStudentMatches = (list, target) => {
       if (!target) return list || [];
@@ -343,8 +479,6 @@ export default function AdminPanel({
       if (e.key === 'bob_live_student_login_event' && e.newValue) {
         try {
           const evt = JSON.parse(e.newValue);
-          setRecentLoginToast(evt);
-          playStudentLoginChime();
           setLiveStudentLogins((prev) => [evt, ...filterStudentMatches(prev, evt)].slice(0, 30));
           setOnlineStudents((prev) => [
             { ...evt, isOnline: true },
@@ -357,8 +491,6 @@ export default function AdminPanel({
 
     const handleCustomLogin = (e) => {
       if (e.detail) {
-        setRecentLoginToast(e.detail);
-        playStudentLoginChime();
         setLiveStudentLogins((prev) => [e.detail, ...filterStudentMatches(prev, e.detail)].slice(0, 30));
         setOnlineStudents((prev) => [
           { ...e.detail, isOnline: true },
@@ -381,16 +513,6 @@ export default function AdminPanel({
           }
           if (Array.isArray(res.events) && res.events.length > 0) {
             setLiveStudentLogins(deduplicateLoginsList(res.events));
-            const unseen = res.events.find(
-              (ev) => !ev.seenByAdmin && !seenLoginEventIds.has(ev.id || ev.eventId)
-            );
-            if (unseen) {
-              const eventKey = unseen.id || unseen.eventId;
-              setSeenLoginEventIds((prev) => new Set([...prev, eventKey]));
-              setRecentLoginToast(unseen);
-              playStudentLoginChime();
-              apiDismissStudentLoginEvent(eventKey).catch(() => {});
-            }
           }
         }
         refreshParticipantsList();
@@ -406,7 +528,7 @@ export default function AdminPanel({
       window.removeEventListener('bob_participants_updated', refreshParticipantsList);
       clearInterval(interval);
     };
-  }, [isAuthenticated]);
+  }, [isOpen, isAuthenticated]);
 
   // Security password change states
   const [currentPassInput, setCurrentPassInput] = useState('');
@@ -1219,12 +1341,32 @@ export default function AdminPanel({
     }
   };
 
+  const pendingRegNotifications = useMemo(
+    () => (registrationNotifications || []).filter((n) => (n.registrationStatus || 'Pending') === 'Pending'),
+    [registrationNotifications]
+  );
+
+  const effectivePendingCount = useMemo(() => {
+    const fromParticipants = uniqueParticipants.filter((p) => {
+      const isApp = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+      const st = isApp ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
+      return st === 'Pending';
+    }).length;
+    return Math.max(fromParticipants, pendingRegistrationsCount, pendingRegNotifications.length);
+  }, [uniqueParticipants, pendingRegistrationsCount, pendingRegNotifications.length]);
+
   // Nav items configuration
   const navTabs = [
     { id: 'dashboard', label: 'Dashboard Overview', icon: LayoutDashboard, badge: null },
     { id: 'schedule', label: 'Quizzes & Schedule', icon: CalendarClock, badge: 'Multi' },
     { id: 'teams', label: 'Teams Roster (2-3)', icon: Users, badge: 'Official' },
-    { id: 'registrations', label: 'Individual Candidates', icon: IdCard, badge: `${(participants || []).length}` },
+    {
+      id: 'registrations',
+      label: 'Individual Candidates',
+      icon: IdCard,
+      badge: effectivePendingCount > 0 ? `${effectivePendingCount} Pending` : `${uniqueParticipants.length}`,
+      badgeAlert: effectivePendingCount > 0,
+    },
     { id: 'results', label: 'Results & Standings', icon: Award, badge: 'All Students' },
     { id: 'retake', label: 'Manage Retake Permissions', icon: KeyRound, badge: 'Controlled' },
     { id: 'questions', label: 'Question Bank (Excel)', icon: FileSpreadsheet, badge: `${(questions || []).length}` },
@@ -1474,6 +1616,149 @@ export default function AdminPanel({
         {/* Right Action Buttons - Clean, Spacious & Uncluttered */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
 
+          {/* Registration Approval Notifications Bell (Only triggered on student registration) */}
+          {canViewRegistrations && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowRegNotifDropdown((prev) => !prev)}
+                className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                  effectivePendingCount > 0
+                    ? isDark
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-400 hover:bg-amber-500/25'
+                      : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                    : isDark
+                      ? 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
+                }`}
+                title={
+                  effectivePendingCount > 0
+                    ? `${effectivePendingCount} Pending Registration Approval(s)`
+                    : 'Registration Notifications'
+                }
+                aria-label="Registration Notifications"
+              >
+                <Bell className={`w-4 h-4 ${effectivePendingCount > 0 ? 'animate-pulse' : ''}`} />
+                {effectivePendingCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 font-mono font-black text-[10px] flex items-center justify-center shadow-md ring-2 ring-slate-950">
+                    {effectivePendingCount}
+                  </span>
+                )}
+              </button>
+
+              {showRegNotifDropdown && (
+                <div
+                  className={`absolute right-0 mt-2 w-[320px] sm:w-[390px] rounded-2xl border shadow-2xl z-50 overflow-hidden ${
+                    isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
+                  }`}
+                >
+                  <div className={`px-4 py-3 border-b flex items-center justify-between ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-100 bg-slate-50'}`}>
+                    <div className="flex items-center gap-2">
+                      <UserPlus className="w-4 h-4 text-amber-500" />
+                      <span className="text-xs font-heading font-black">
+                        Student Registration Approvals ({effectivePendingCount})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowRegNotifDropdown(false)}
+                      className="text-slate-400 hover:text-slate-600 dark:hover:text-white p-1 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800">
+                    {pendingRegNotifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        All student registrations have been reviewed. No pending approvals right now.
+                      </div>
+                    ) : (
+                      pendingRegNotifications.map((notif) => (
+                        <div key={notif.id || notif.studentId} className="p-3.5 space-y-2 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 font-mono font-bold text-[10px]">
+                                  {notif.studentId}
+                                </span>
+                                <strong className="text-xs font-heading font-black truncate">
+                                  {notif.fullName}
+                                </strong>
+                              </div>
+                              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {notif.department} • {notif.campus} • {notif.semester}
+                              </p>
+                              <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                Registered {notif.registeredAt ? new Date(notif.registeredAt).toLocaleString() : 'Just now'}
+                              </p>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
+                              Pending
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 pt-1">
+                            {canApproveRegistrations && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveFromNotification(notif)}
+                                className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-[11px] transition cursor-pointer"
+                              >
+                                ✓ Approve
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHighlightStudentSearch(notif.studentId || notif.fullName || '');
+                                setActiveTab('registrations');
+                                setShowRegNotifDropdown(false);
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-heading font-bold transition cursor-pointer ${
+                                isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              Review
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className={`px-4 py-2.5 border-t flex items-center justify-between text-xs ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-100 bg-slate-50'}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('registrations');
+                        setShowRegNotifDropdown(false);
+                      }}
+                      className="text-blue-500 hover:text-blue-400 font-bold cursor-pointer"
+                    >
+                      Open Approvals Manager →
+                    </button>
+                    {pendingRegNotifications.some((n) => !n.seenByAdmin) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          apiDismissRegistrationNotification('', true, '').catch(() => {});
+                          setRegistrationNotifications((prev) =>
+                            (prev || []).map((n) => ({ ...n, seenByAdmin: true, dismissedByAdmin: true }))
+                          );
+                          setRecentRegistrationToast(null);
+                        }}
+                        className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                      >
+                        Mark all seen
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Quick Save All Changes button */}
           <button
             onClick={handleSaveAll}
@@ -1593,7 +1878,13 @@ export default function AdminPanel({
 
                   {!isSidebarCollapsed && tab.badge && (
                     <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold ${
-                      isActive ? 'bg-white/20 text-white' : isDark ? 'bg-slate-800 text-blue-400 border border-blue-500/20' : 'bg-slate-100 text-blue-600 border border-blue-200'
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : tab.badgeAlert
+                          ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40 animate-pulse'
+                          : isDark
+                            ? 'bg-slate-800 text-blue-400 border border-blue-500/20'
+                            : 'bg-slate-100 text-blue-600 border border-blue-200'
                     }`}>
                       {tab.badge}
                     </span>
@@ -1637,16 +1928,28 @@ export default function AdminPanel({
         {/* MAIN CONTENT WORKSPACE VIEWPORT */}
         <main className={`flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 flex flex-col space-y-6 ${isDark ? 'bg-[#070b14]' : 'bg-slate-50/70'}`}>
           
-          {/* Top Saved Changes Banner Notification */}
+          {/* Top Saved Changes / Approval Banner Notification */}
           {saveAlert && (
-            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 text-xs sm:text-sm flex items-center justify-between shadow-xl shadow-emerald-500/10 animate-fadeIn shrink-0">
+            <div className={`p-4 rounded-2xl border text-xs sm:text-sm flex items-center justify-between shadow-xl animate-fadeIn shrink-0 ${
+              saveAlert?.type === 'error'
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-500 shadow-rose-500/10'
+                : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 shadow-emerald-500/10'
+            }`}>
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500/20 flex items-center justify-center text-emerald-500 shrink-0">
-                  <CheckCircle2 className="w-5 h-5" />
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  saveAlert?.type === 'error' ? 'bg-rose-500/20 text-rose-500' : 'bg-emerald-500/20 text-emerald-500'
+                }`}>
+                  {saveAlert?.type === 'error' ? <AlertCircle className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
                 </div>
                 <div>
-                  <strong className="font-bold block">Changes Saved Successfully!</strong>
-                  <span className="text-xs">All website sections, rules, event countdown, and rosters have been updated immediately.</span>
+                  <strong className="font-bold block">
+                    {typeof saveAlert === 'object' && saveAlert.text ? saveAlert.text : 'Changes Saved Successfully!'}
+                  </strong>
+                  <span className="text-xs">
+                    {typeof saveAlert === 'object' && saveAlert.text
+                      ? 'Student registration roster and approval state have been updated.'
+                      : 'All website sections, rules, event countdown, and rosters have been updated immediately.'}
+                  </span>
                 </div>
               </div>
 
@@ -2309,25 +2612,51 @@ export default function AdminPanel({
                   </div>
 
                   <div className="space-y-2">
-                    {participants.slice(0, 4).map((p) => (
-                      <div key={p.id} className={`p-2.5 rounded-xl border flex items-center justify-between text-xs ${
-                        isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                      }`}>
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-7 h-7 rounded-lg bg-blue-600/10 text-blue-600 font-bold flex items-center justify-center text-[10px] border border-blue-500/30">
-                            {p.fullName ? p.fullName.charAt(0).toUpperCase() : 'U'}
+                    {uniqueParticipants.slice(0, 4).map((p) => {
+                      const isApp = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+                      const pStatus = isApp ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
+                      return (
+                        <div key={p.id || p.studentId} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                          isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-7 h-7 rounded-lg bg-blue-600/10 text-blue-600 font-bold flex items-center justify-center text-[10px] border border-blue-500/30 shrink-0">
+                              {p.fullName ? p.fullName.charAt(0).toUpperCase() : 'U'}
+                            </div>
+                            <div className="min-w-0">
+                              <strong className={`block font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{p.fullName}</strong>
+                              <span className="text-slate-500 font-mono text-[11px] truncate block">{p.studentId} • {p.department}</span>
+                            </div>
                           </div>
-                          <div>
-                            <strong className={`block font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>{p.fullName}</strong>
-                            <span className="text-slate-500 font-mono text-[11px]">{p.studentId} • {p.department}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className={`text-[10px] font-mono px-2 py-0.5 rounded border font-bold ${
+                              pStatus === 'Approved'
+                                ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                                : pStatus === 'Pending'
+                                  ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
+                                  : 'bg-rose-500/10 text-rose-500 border-rose-500/20'
+                            }`}>
+                              {pStatus}
+                            </span>
+                            {pStatus === 'Pending' && canApproveRegistrations && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveFromNotification({
+                                  id: p.id,
+                                  participantId: p.id,
+                                  studentId: p.studentId,
+                                  fullName: p.fullName,
+                                })}
+                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-[10px] transition cursor-pointer"
+                              >
+                                ✓ Approve
+                              </button>
+                            )}
                           </div>
                         </div>
-                        <span className="text-[10px] font-mono bg-blue-500/10 text-blue-600 px-2 py-0.5 rounded border border-blue-500/20 font-bold">
-                          {p.semester}
-                        </span>
-                      </div>
-                    ))}
-                    {participants.length === 0 && (
+                      );
+                    })}
+                    {uniqueParticipants.length === 0 && (
                       <p className="text-slate-500 text-xs py-4 text-center">No students registered yet.</p>
                     )}
                   </div>
@@ -4062,74 +4391,56 @@ export default function AdminPanel({
       )}
 
       {/* =========================================================================
-          NON-INTRUSIVE FLOATING TOAST NOTIFICATION: ALL OFFENDING STUDENT IDs
+          REAL-TIME NEW STUDENT REGISTRATION FLOATING NOTIFICATION TOAST
+          (Triggers ONLY when a student registers — NEVER when a student logs in)
           ========================================================================= */}
-      {/* REAL-TIME STUDENT LOGIN FLOATING TOAST NOTIFICATION */}
-      {recentLoginToast && (
+      {recentRegistrationToast && canApproveRegistrations && (
         <aside
           role="status"
           aria-live="polite"
-          className="fixed top-20 right-4 sm:right-6 z-[85] w-[94vw] sm:w-[460px] bg-slate-950/95 backdrop-blur-xl border-2 border-emerald-500 rounded-2xl p-4 shadow-2xl shadow-emerald-950/70 animate-in slide-in-from-top-4 duration-300"
+          className="fixed top-20 right-4 sm:right-6 z-[85] w-[94vw] sm:w-[460px] bg-slate-950/95 backdrop-blur-xl border-2 border-amber-500 rounded-2xl p-4 shadow-2xl shadow-amber-950/60 animate-in slide-in-from-top-4 duration-300"
         >
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0 text-emerald-400">
-              <UserCheck className="w-5 h-5 animate-pulse" />
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0 text-amber-400">
+              <UserPlus className="w-5 h-5 animate-pulse" />
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping inline-block" />
-                  🟢 Candidate Just Logged In!
+                <span className="text-[11px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping inline-block" />
+                  🔔 New Student Registered — Approval Needed
                 </span>
                 <button
                   type="button"
-                  onClick={() => setRecentLoginToast(null)}
+                  onClick={() => handleDismissRegistrationToast(recentRegistrationToast)}
                   className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer text-xs"
+                  title="Dismiss notification"
                 >
                   ✕
                 </button>
               </div>
 
               <div className="mt-1 flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white font-mono font-black text-xs shrink-0 shadow-sm select-all">
-                  {recentLoginToast.studentId}
+                <span className="px-2.5 py-0.5 rounded-lg bg-amber-500 text-slate-950 font-mono font-black text-xs shrink-0 shadow-sm select-all">
+                  {recentRegistrationToast.studentId}
                 </span>
                 <span className="text-sm text-white font-heading font-black truncate">
-                  {recentLoginToast.fullName}
+                  {recentRegistrationToast.fullName}
                 </span>
               </div>
 
               <div className="text-[11px] text-slate-300 mt-1 truncate">
-                {recentLoginToast.department || 'Computer Science'} • {recentLoginToast.campus || 'Main Campus'}
+                {recentRegistrationToast.department || 'Computer Science'} • {recentRegistrationToast.campus || 'Main Campus'} • {recentRegistrationToast.semester || '4th Semester'}
               </div>
 
               <div className="mt-2.5 flex items-center justify-between pt-2 border-t border-white/10 text-[11px]">
                 <span className="text-slate-400 font-mono">
-                  Online Now • {new Date(recentLoginToast.timestamp || Date.now()).toLocaleTimeString()}
+                  Pending Approval • {new Date(recentRegistrationToast.registeredAt || recentRegistrationToast.createdAt || Date.now()).toLocaleTimeString()}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={async () => {
-                      const sid = recentLoginToast.studentId || recentLoginToast.email || recentLoginToast.fullName;
-                      const sName = recentLoginToast.fullName || sid;
-                      try {
-                        await apiUpdateRegistrationStatus(sid, 'Approved', 'Quick approved via login alert');
-                        setRecentLoginToast(null);
-                        setSaveAlert({ type: 'success', text: `Approved candidate ${sName}!` });
-                        setTimeout(() => setSaveAlert(null), 3500);
-                        setHighlightStudentSearch(recentLoginToast.studentId || sName);
-                        setActiveTab('registrations');
-                        try {
-                          localStorage.setItem('bob_participants_updated', Date.now().toString());
-                          window.dispatchEvent(new CustomEvent('bob_participants_updated'));
-                        } catch {}
-                        refreshParticipantsList();
-                      } catch (err) {
-                        setSaveAlert({ type: 'error', text: err.message || 'Failed to approve candidate.' });
-                        setTimeout(() => setSaveAlert(null), 3500);
-                      }
-                    }}
+                    onClick={() => handleApproveFromNotification(recentRegistrationToast)}
                     className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs transition cursor-pointer shadow-sm"
                   >
                     ✓ Approve Now
@@ -4137,9 +4448,9 @@ export default function AdminPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      setHighlightStudentSearch(recentLoginToast.studentId || recentLoginToast.fullName || '');
+                      setHighlightStudentSearch(recentRegistrationToast.studentId || recentRegistrationToast.fullName || '');
                       setActiveTab('registrations');
-                      setRecentLoginToast(null);
+                      handleDismissRegistrationToast(recentRegistrationToast);
                     }}
                     className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-heading font-bold text-xs transition cursor-pointer"
                   >

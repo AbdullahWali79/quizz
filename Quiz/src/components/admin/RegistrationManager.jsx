@@ -188,7 +188,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
 
       const handleStorageUpdate = (e) => {
         if (
-          e.key === 'bob_live_student_login_event' ||
+          e.key === 'bob_admin_registration_notification_event' ||
           e.key === 'bob_registered_participants_v2' ||
           e.key === 'bob_participants_updated'
         ) {
@@ -201,7 +201,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       };
 
       window.addEventListener('storage', handleStorageUpdate);
-      window.addEventListener('bob_student_login_detected', handleCustomEvent);
+      window.addEventListener('bob_student_registered_detected', handleCustomEvent);
       window.addEventListener('bob_participants_updated', handleCustomEvent);
 
       const unsubscribeRealtime = subscribeToParticipantsRealtime(() => {
@@ -214,7 +214,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
 
       return () => {
         window.removeEventListener('storage', handleStorageUpdate);
-        window.removeEventListener('bob_student_login_detected', handleCustomEvent);
+        window.removeEventListener('bob_student_registered_detected', handleCustomEvent);
         window.removeEventListener('bob_participants_updated', handleCustomEvent);
         if (typeof unsubscribeRealtime === 'function') unsubscribeRealtime();
         clearInterval(poller);

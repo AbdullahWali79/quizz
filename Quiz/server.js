@@ -1118,6 +1118,7 @@ function loadDBFromDisk() {
         buzzerEvents: [],
         announcements: INITIAL_ANNOUNCEMENTS,
         notifications: [],
+        adminRegistrationNotifications: [],
         results: [],
         auditLogs: [
           {
@@ -1178,6 +1179,7 @@ function normalizeDB(parsed) {
     if (!parsed.buzzerEvents) parsed.buzzerEvents = [];
     if (!parsed.announcements) parsed.announcements = INITIAL_ANNOUNCEMENTS;
     if (!parsed.notifications) parsed.notifications = [];
+    if (!Array.isArray(parsed.adminRegistrationNotifications)) parsed.adminRegistrationNotifications = [];
     if (!parsed.results) parsed.results = [];
     if (!parsed.auditLogs) parsed.auditLogs = [];
     if (!parsed.questionVersions) parsed.questionVersions = [];
@@ -1268,6 +1270,42 @@ function addNotification(studentId, title, message, type = 'info') {
   };
   db.notifications = [notif, ...(db.notifications || [])];
   writeDB(db);
+  return notif;
+}
+
+// Helper: Queue an Admin-Side Notification when a student registers (never on login)
+function queueAdminRegistrationNotification(db, student, source = 'registration') {
+  if (!db || !student) return null;
+  if (!Array.isArray(db.adminRegistrationNotifications)) {
+    db.adminRegistrationNotifications = [];
+  }
+  const nowIso = new Date().toISOString();
+  const notif = {
+    id: `REG-NOTIF-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    type: 'student_registered',
+    source,
+    participantId: student.id,
+    studentId: student.studentId,
+    fullName: student.fullName,
+    email: student.email || '',
+    phone: student.mobile || student.phone || '',
+    department: student.department || student.degreeProgram || 'Computer Science',
+    campus: student.campus || 'Islamabad Campus',
+    semester: student.semester || '4th Semester',
+    registrationStatus: student.registrationStatus || student.status || 'Pending',
+    registeredAt: student.registeredAt || nowIso,
+    createdAt: nowIso,
+    seenByAdmin: false,
+    dismissedByAdmin: false,
+  };
+  const sidLower = String(student.studentId || '').trim().toLowerCase();
+  const pidLower = String(student.id || '').trim().toLowerCase();
+  const remaining = db.adminRegistrationNotifications.filter((n) => {
+    const nSid = String(n.studentId || '').trim().toLowerCase();
+    const nPid = String(n.participantId || '').trim().toLowerCase();
+    return (!sidLower || nSid !== sidLower) && (!pidLower || nPid !== pidLower);
+  });
+  db.adminRegistrationNotifications = [notif, ...remaining].slice(0, 100);
   return notif;
 }
 
@@ -1753,8 +1791,15 @@ app.post('/api/auth/register-individual', async (req, res) => {
   };
 
   db.participants = [newStudent, ...participants];
+  const regNotif = queueAdminRegistrationNotification(db, newStudent, 'individual');
   await persistDB(db);
   await syncParticipantToSupabase(newStudent);
+
+  addAuditLog(cleanStudentId, 'STUDENT_REGISTERED_PENDING_APPROVAL', 'participant', newRef, {
+    fullName: newStudent.fullName,
+    studentId: cleanStudentId,
+    email: cleanEmail,
+  });
 
   const token = jwt.sign(
     {
@@ -1773,8 +1818,9 @@ app.post('/api/auth/register-individual', async (req, res) => {
 
   res.json({
     success: true,
-    message: 'Individual registration completed successfully!',
+    message: 'Individual registration completed! Awaiting administrator approval.',
     participant: safeStudent,
+    registrationNotification: regNotif,
     token,
   });
 });
@@ -1858,16 +1904,17 @@ app.post('/api/auth/register-student', async (req, res) => {
   };
 
   db.participants = [newStudent, ...participants];
+  const regNotif = queueAdminRegistrationNotification(db, newStudent, 'student_registration');
 
-  // Automatic Email Notification Dispatch (Test Schedule, Venue & Admit Details)
+  // Automatic Email Notification Dispatch (Registration Received — Pending Admin Approval)
   const eventDate = db.details?.defaultEventDate || 'May 15, 2026';
   const emailNotification = {
     id: `MAIL-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     recipient: cleanEmail,
     studentId: cleanStudentId,
     studentName: newStudent.fullName,
-    subject: "Battle of Brains 2026 — Official Examination Schedule & Admit Card",
-    body: `Dear ${newStudent.fullName},\n\nCongratulations! Your registration for Battle of Brains 2026 has been successfully verified and confirmed.\n\nOFFICIAL EXAMINATION SCHEDULE:\n• Date: ${eventDate}\n• Venue: Main Auditorium, Faculty of Computing, COMSATS University Islamabad\n• Reporting Time: 08:50 AM (Sharp)\n• Pass Reference ID: ${newRef}\n• Student ID: ${cleanStudentId}\n• Program: ${newStudent.degreeProgram} (${newStudent.semester})\n\nRULES & INSTRUCTIONS:\n1. Bring your original University Student ID Card for biometric/badge entry.\n2. Mobile phones, smartwatches, and external devices are strictly prohibited.\n3. The quiz application is proctored with active anti-cheating & tab-switch alarms.\n\nBest of luck!\nBattle of Brains Secretariat Desk,\nDepartment of Computer Science, COMSATS University Islamabad`,
+    subject: "Battle of Brains 2026 — Registration Received (Pending Admin Approval)",
+    body: `Dear ${newStudent.fullName},\n\nThank you for registering for Battle of Brains 2026. Your registration has been submitted and is currently pending administrator approval.\n\nREGISTRATION SUMMARY:\n• Tentative Event Date: ${eventDate}\n• Venue: Main Auditorium, Faculty of Computing, COMSATS University Islamabad\n• Pass Reference ID: ${newRef}\n• Student ID: ${cleanStudentId}\n• Program: ${newStudent.degreeProgram} (${newStudent.semester})\n\nOnce an administrator approves your registration, you will be able to access live tournament quizzes.\n\nBattle of Brains Secretariat Desk,\nDepartment of Computer Science, COMSATS University Islamabad`,
     status: 'Delivered',
     sentAt: new Date().toISOString(),
   };
@@ -1878,12 +1925,12 @@ app.post('/api/auth/register-student', async (req, res) => {
 
   addNotification(
     cleanStudentId,
-    "Official Test Schedule & Admit Pass Confirmed",
-    `Dear ${newStudent.fullName}, your registration is approved! Test Date: ${eventDate} at 08:50 AM in the Main Auditorium, COMSATS University Islamabad. Your Pass ID is ${newRef}. Official notification has also been dispatched to your email: ${cleanEmail}.`,
-    "success"
+    "Registration Received — Pending Admin Approval",
+    `Dear ${newStudent.fullName}, your registration (${newRef}) has been submitted to the admin desk for approval. You will be notified once an administrator approves your account.`,
+    "info"
   );
 
-  addAuditLog(cleanStudentId, 'STUDENT_REGISTERED_AUTO_NOTIFIED', 'participant', newRef, { 
+  addAuditLog(cleanStudentId, 'STUDENT_REGISTERED_PENDING_APPROVAL', 'participant', newRef, { 
     fullName: newStudent.fullName, 
     studentId: cleanStudentId,
     email: cleanEmail,
@@ -1909,8 +1956,9 @@ app.post('/api/auth/register-student', async (req, res) => {
   res.status(201).json({
     success: true,
     participant: safeStudent,
+    registrationNotification: regNotif,
     token,
-    message: `Congratulations ${newStudent.fullName}! Registration completed with Pass Reference: ${newRef}`,
+    message: `Registration submitted for ${newStudent.fullName} (Pass Reference: ${newRef}). Awaiting admin approval.`,
   });
 });
 
@@ -2054,6 +2102,127 @@ app.post('/api/auth/student-login', async (req, res) => {
     user: safeStudent,
     loginEvent,
   });
+});
+
+// Admin Registration Notifications (GET /api/admin/registration-notifications)
+// Only triggered when a student registers — NEVER when a student logs in.
+app.get('/api/admin/registration-notifications', requirePermission('approve_registrations', 'manage_students'), (req, res) => {
+  const db = readDB();
+  const participants = db.participants || [];
+  const rawNotifs = Array.isArray(db.adminRegistrationNotifications) ? db.adminRegistrationNotifications : [];
+
+  // Map deduplicated participants by ID/studentId for live status enrichment
+  const participantMap = new Map();
+  const seenParticipants = new Set();
+  const pendingParticipants = [];
+
+  for (const p of participants) {
+    if (!p) continue;
+    const key = (p.studentId || p.id || p.email || '').trim().toUpperCase();
+    if (!key || seenParticipants.has(key)) continue;
+    seenParticipants.add(key);
+
+    if (p.id) participantMap.set(String(p.id).trim().toLowerCase(), p);
+    if (p.studentId) participantMap.set(String(p.studentId).trim().toLowerCase(), p);
+
+    const isApproved = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+    const currentStatus = isApproved ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
+    if (currentStatus === 'Pending') {
+      pendingParticipants.push(p);
+    }
+  }
+
+  const seenNotifKeys = new Set();
+  const notifications = [];
+
+  for (const n of rawNotifs) {
+    if (!n) continue;
+    const sidKey = String(n.studentId || '').trim().toLowerCase();
+    const pidKey = String(n.participantId || '').trim().toLowerCase();
+    const matched = (sidKey && participantMap.get(sidKey)) || (pidKey && participantMap.get(pidKey));
+    const dedupKey = (matched?.studentId || n.studentId || n.participantId || n.id || '').trim().toLowerCase();
+    if (!dedupKey || seenNotifKeys.has(dedupKey)) continue;
+    seenNotifKeys.add(dedupKey);
+
+    const liveStatus = matched
+      ? (matched.registrationStatus === 'Approved' || matched.status === 'Verified' ? 'Approved' : (matched.registrationStatus || matched.status || 'Pending'))
+      : (n.registrationStatus || 'Pending');
+
+    notifications.push({
+      ...n,
+      registrationStatus: liveStatus,
+      seenByAdmin: liveStatus !== 'Pending' ? true : Boolean(n.seenByAdmin),
+    });
+  }
+
+  // Ensure any Pending participant without an explicit notification record is still visible as pending
+  for (const p of pendingParticipants) {
+    const key = (p.studentId || p.id || '').trim().toLowerCase();
+    if (!key || seenNotifKeys.has(key)) continue;
+    seenNotifKeys.add(key);
+    notifications.push({
+      id: `REG-PEND-${p.id || p.studentId}`,
+      type: 'student_registered',
+      source: 'registration',
+      participantId: p.id,
+      studentId: p.studentId,
+      fullName: p.fullName,
+      email: p.email || '',
+      phone: p.mobile || p.phone || '',
+      department: p.department || p.degreeProgram || 'Computer Science',
+      campus: p.campus || 'Islamabad Campus',
+      semester: p.semester || '4th Semester',
+      registrationStatus: 'Pending',
+      registeredAt: p.registeredAt || new Date().toISOString(),
+      createdAt: p.registeredAt || new Date().toISOString(),
+      seenByAdmin: true,
+      dismissedByAdmin: false,
+    });
+  }
+
+  notifications.sort((a, b) => new Date(b.createdAt || b.registeredAt || 0) - new Date(a.createdAt || a.registeredAt || 0));
+
+  const pendingNotifications = notifications.filter((n) => n.registrationStatus === 'Pending');
+  const unseenCount = pendingNotifications.filter((n) => !n.seenByAdmin && !n.dismissedByAdmin).length;
+
+  res.json({
+    success: true,
+    notifications: notifications.slice(0, 50),
+    pendingCount: pendingParticipants.length,
+    unseenCount,
+  });
+});
+
+// Admin Dismiss Registration Notification (POST /api/admin/dismiss-registration-notification)
+app.post('/api/admin/dismiss-registration-notification', requirePermission('approve_registrations', 'manage_students'), (req, res) => {
+  const { notificationId, studentId, dismissAll } = req.body || {};
+  const db = readDB();
+  if (!Array.isArray(db.adminRegistrationNotifications)) {
+    db.adminRegistrationNotifications = [];
+  }
+
+  const cleanNotifId = String(notificationId || '').trim();
+  const cleanSid = String(studentId || '').trim().toLowerCase();
+
+  if (dismissAll) {
+    db.adminRegistrationNotifications.forEach((n) => {
+      n.seenByAdmin = true;
+      n.dismissedByAdmin = true;
+    });
+  } else {
+    db.adminRegistrationNotifications.forEach((n) => {
+      if (
+        (cleanNotifId && (n.id === cleanNotifId || n.participantId === cleanNotifId)) ||
+        (cleanSid && String(n.studentId || '').trim().toLowerCase() === cleanSid)
+      ) {
+        n.seenByAdmin = true;
+        n.dismissedByAdmin = true;
+      }
+    });
+  }
+
+  writeDB(db);
+  res.json({ success: true, message: 'Registration notification dismissed.' });
 });
 
 // Admin Live Student Logins & Active Online Sessions (GET /api/admin/live-logins)
@@ -2406,6 +2575,23 @@ const handleUpdateRegistrationStatus = async (req, res) => {
   }
 
   db.participants = participants;
+
+  // Sync admin registration notifications status & mark seen once reviewed
+  if (Array.isArray(db.adminRegistrationNotifications)) {
+    db.adminRegistrationNotifications.forEach((n) => {
+      if (
+        (targetId && n.participantId === targetId) ||
+        (targetStudentId && n.studentId === targetStudentId) ||
+        (targetEmail && n.email && n.email.toLowerCase() === targetEmail.toLowerCase())
+      ) {
+        n.registrationStatus = status;
+        n.seenByAdmin = true;
+        n.dismissedByAdmin = true;
+        n.reviewedAt = new Date().toISOString();
+      }
+    });
+  }
+
   await persistDB(db);
   await syncParticipantToSupabase(participants[index]);
 
@@ -4788,6 +4974,7 @@ app.post('/api/teams/join', (req, res) => {
     team.confirmedAt = new Date().toISOString();
   }
 
+  const regNotif = queueAdminRegistrationNotification(db, newMember, 'team_join');
   writeDB(db);
 
   const token = jwt.sign(
@@ -4810,6 +4997,7 @@ app.post('/api/teams/join', (req, res) => {
     message: `You have successfully joined team "${team.name}"!`,
     team,
     participant: safeMember,
+    registrationNotification: regNotif,
     token,
   });
 });
@@ -4917,6 +5105,7 @@ app.post('/api/teams/add-member-direct', requireParticipant, (req, res) => {
     team.confirmedAt = new Date().toISOString();
   }
 
+  const regNotif = queueAdminRegistrationNotification(db, newMember, 'team_direct_add');
   writeDB(db);
 
   const safeMember = { ...newMember };
@@ -4927,6 +5116,7 @@ app.post('/api/teams/add-member-direct', requireParticipant, (req, res) => {
     message: `${newMember.fullName} added to your team successfully! Registration confirmed.`,
     team,
     member: safeMember,
+    registrationNotification: regNotif,
   });
 });
 
