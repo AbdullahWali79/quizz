@@ -196,6 +196,9 @@ export default function StudentPortal({
   activeQuizAttemptRef.current = activeQuizAttempt;
   const submitQueueRef = useRef(Promise.resolve());
   const answeredQuestionIdsRef = useRef(new Set());
+  // Tracks the stepKey (`${qIndex}:${qId}`) of the question currently being processed.
+  // Lets the timer auto-advance verify it's firing for the same step it captured.
+  const processingStepKeyRef = useRef(null);
   const finishingAttemptRef = useRef(false);
   const localScoreRef = useRef(0);
   const correctCountRef = useRef(0);
@@ -843,12 +846,17 @@ export default function StudentPortal({
     let remaining = limit;
     setQuizTimeRemaining(limit);
 
+    // Capture the step key at timer-start so the auto-advance only fires if the
+    // student is still on the same question (hasn't already submitted/skipped it).
+    const q = activeQuizAttempt.questions[currentQIndex];
+    const timerStepKey = q ? `${currentQIndex}:${q.id}` : null;
+
     const timer = setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
         clearInterval(timer);
         setQuizTimeRemaining(0);
-        if (autoAdvanceRef.current) autoAdvanceRef.current();
+        if (autoAdvanceRef.current) autoAdvanceRef.current(timerStepKey);
       } else {
         setQuizTimeRemaining(remaining);
       }
@@ -1094,6 +1102,7 @@ export default function StudentPortal({
     quizEndingRef.current = false;
     submitQueueRef.current = Promise.resolve();
     answeredQuestionIdsRef.current = new Set();
+    processingStepKeyRef.current = null;
     finishingAttemptRef.current = false;
     localScoreRef.current = 0;
     correctCountRef.current = 0;
@@ -1238,7 +1247,10 @@ export default function StudentPortal({
     const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
     if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
 
+    // Claim this step — prevents timer auto-advance from double-firing
     answeredQuestionIdsRef.current.add(stepKey);
+    processingStepKeyRef.current = stepKey;
+
     const attemptId = activeQuizAttempt.id;
     const questionId = currentQ.id;
     const chosenOption = selectedOption;
@@ -1289,13 +1301,23 @@ export default function StudentPortal({
     await handleFinishAttempt(false);
   };
 
-  const handleSkipQuestion = async () => {
-    if (!activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
+  // timerStepKey: passed by the timer to verify it's auto-advancing the same question it started on.
+  // If the student already submitted/skipped (answeredQuestionIdsRef has it), this is a no-op.
+  const handleSkipQuestion = async (timerStepKey = null) => {
+    if (!activeQuizAttempt || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
     const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
+
+    // If the timer fires but the step key doesn't match the current question, ignore it.
+    // This prevents a stale timer callback from skipping a question the student already answered.
+    if (timerStepKey !== null && timerStepKey !== stepKey) return;
+
     if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
 
+    // Claim this step
     answeredQuestionIdsRef.current.add(stepKey);
+    processingStepKeyRef.current = stepKey;
+
     const attemptId = activeQuizAttempt.id;
     const questionId = currentQ.id;
     const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
@@ -1322,9 +1344,9 @@ export default function StudentPortal({
     await handleFinishAttempt(false);
   };
 
-  const handleAutoAdvanceQuestion = () => {
+  const handleAutoAdvanceQuestion = (timerStepKey = null) => {
     if (!activeQuizAttempt) return;
-    handleSkipQuestion();
+    handleSkipQuestion(timerStepKey);
   };
 
   // termination = { reason, infractionType } when the quiz is closed for breaking the exam rules
