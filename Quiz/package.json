@@ -12,6 +12,7 @@
     "test": "node --test tests/test-runner.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "bcryptjs": "^3.0.3",
