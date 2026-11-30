@@ -195,6 +195,10 @@ export default function StudentPortal({
   // Competition Schedule & Access Control (PKT Timezone)
   const [competitionSchedule, setCompetitionSchedule] = useState(() => getStoredSchedule());
   const [scheduleStatus, setScheduleStatus] = useState(() => getCompetitionAccessStatusLocal());
+  // Each published quiz has its own ID. Results from an older quiz must not block a newly published one.
+  const currentQuizId = competitionSchedule?.currentQuizId || studentStatus?.currentQuizId || null;
+  const isCurrentQuizRecord = (record) =>
+    Boolean(record) && (!currentQuizId || (record.quizId || null) === currentQuizId);
   const [scheduleCountdown, setScheduleCountdown] = useState('');
 
   useEffect(() => {
@@ -1097,8 +1101,14 @@ export default function StudentPortal({
           if (s) prevHistory = JSON.parse(s);
         } catch {}
       }
-      const hasSavedRes = !!localStorage.getItem(`bob_student_results_${currentUser?.studentId}`);
-      const isAlreadyCompleted = prevHistory.some((h) => Number(h.roundNumber || 1) === Number(roundNumber)) || (Number(roundNumber) === 1 && hasSavedRes);
+      let savedRes = null;
+      try {
+        savedRes = JSON.parse(localStorage.getItem(`bob_student_results_${currentUser?.studentId}`) || 'null');
+      } catch {}
+      const hasSavedRes = isCurrentQuizRecord(savedRes);
+      const isAlreadyCompleted =
+        prevHistory.some((h) => Number(h.roundNumber || 1) === Number(roundNumber) && isCurrentQuizRecord(h)) ||
+        (Number(roundNumber) === 1 && hasSavedRes);
 
       if (isAlreadyCompleted) {
         let storedPerms = [];
@@ -1148,6 +1158,7 @@ export default function StudentPortal({
 
       const localAttempt = {
         id: `ATT-LOCAL-${Date.now()}`,
+        quizId: currentQuizId,
         roundNumber: Number(roundNumber) || 1,
         questions: sanitizedAllocated,
         submittedCount: 0,
@@ -1319,6 +1330,7 @@ export default function StudentPortal({
         ...terminationFields,
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
+        quizId: activeQuizAttempt.quizId || currentQuizId || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -1374,6 +1386,7 @@ export default function StudentPortal({
         ...terminationFields,
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
+        quizId: activeQuizAttempt.quizId || currentQuizId || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       };
 
@@ -3025,7 +3038,12 @@ export default function StudentPortal({
               } catch { return null; }
             })() : null;
 
-            const activeDisplayResult = selectedAttemptForView || quizResultSummary || pastResult;
+            // Result of the CURRENT quiz (an older quiz's result must not block a newly published quiz)
+            const currentQuizResult = [quizResultSummary, pastResult].find((r) => isCurrentQuizRecord(r)) || null;
+            const activeDisplayResult = currentQuizResult
+              ? (selectedAttemptForView || currentQuizResult)
+              : (isCurrentQuizRecord(selectedAttemptForView) ? selectedAttemptForView : null);
+            const hasOlderQuizResult = !currentQuizResult && (attemptsHistory.length > 0 || Boolean(pastResult));
 
             // Check if teacher/admin has provided data or started Round 1
             // In Competition data or server, check if round is active
@@ -3318,8 +3336,9 @@ export default function StudentPortal({
                 {/* WAITING LOUNGE: BATTLE OF BRAINS SINGLE ROUND QUIZ COMPETITION */}
                 {!activeQuizAttempt && !activeDisplayResult && (() => {
                   const hasCompletedAttempt = (attemptsHistory || []).some(
-                    (a) => Number(a.roundNumber || 1) === 1 && (a.status === 'completed' || a.status === 'timed_out')
-                  ) || !!pastResult || !!studentStatus?.hasCompletedRound1;
+                    (a) => Number(a.roundNumber || 1) === 1 && isCurrentQuizRecord(a) &&
+                      (a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated')
+                  ) || isCurrentQuizRecord(pastResult) || !!studentStatus?.hasCompletedRound1;
 
                   const currentAccessState = scheduleStatus?.state || 'NOT_STARTED';
                   const isLive = scheduleStatus?.isLive || currentAccessState === 'LIVE';
@@ -3570,6 +3589,12 @@ export default function StudentPortal({
                           <p className="text-xs text-amber-800 font-medium">
                             The administrator has not activated the competition yet. Once activated, the quiz will start immediately.
                           </p>
+                        </div>
+                      )}
+
+                      {hasOlderQuizResult && canStartQuiz && (
+                        <div className="max-w-xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-xs sm:text-sm text-emerald-800 font-semibold">
+                          A new quiz has been published. You can attempt it now — your previous quiz results are kept in your history.
                         </div>
                       )}
 

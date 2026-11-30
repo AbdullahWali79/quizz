@@ -36,6 +36,7 @@ import {
   apiUpdateRegistrationStatus, 
   apiUpdateParticipant, 
   apiDeleteParticipant,
+  adminCan,
   apiGetSemesterCohorts,
   apiPromoteStudentSemester,
   apiGetOutboxEmails
@@ -46,6 +47,9 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
   const [allRegistrations, setAllRegistrations] = useState([]);
   const [registrations, setRegistrations] = useState([]);
+  // Sub-admins only see the actions the super admin allowed
+  const canManageStudents = adminCan('manage_students');
+  const canApprove = adminCan('approve_registrations');
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState(highlightSearch || '');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -666,23 +670,23 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                               <Eye className="w-3.5 h-3.5" />
                             </button>
 
-                            <button
+                            {canManageStudents && (<button
                               onClick={() => setEditStudent(student)}
                               className="p-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 transition-colors cursor-pointer"
                               title="Edit Student Info"
                             >
                               <Pencil className="w-3.5 h-3.5" />
-                            </button>
+                            </button>)}
 
-                            <button
+                            {canManageStudents && (<button
                               onClick={() => handleDeleteStudent(student)}
                               className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors cursor-pointer"
                               title="Delete Student"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            </button>)}
 
-                            {status !== 'Approved' && (
+                            {canApprove && status !== 'Approved' && (
                               <button
                                 onClick={() => handleStatusChange(student.id, 'Approved')}
                                 className={`px-3 py-1 rounded-lg text-xs font-heading font-black transition-all cursor-pointer ${
@@ -696,7 +700,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                               </button>
                             )}
 
-                            {status !== 'Rejected' && (
+                            {canApprove && status !== 'Rejected' && (
                               <button
                                 onClick={() => setActionPrompt({ id: student.id, studentName: student.fullName, action: 'Rejected', note: '' })}
                                 className="px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 text-[11px] font-heading font-semibold border border-rose-500/30 transition-colors cursor-pointer"
@@ -705,7 +709,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                               </button>
                             )}
 
-                            {status !== 'Correction_Requested' && (
+                            {canApprove && status !== 'Correction_Requested' && (
                               <button
                                 onClick={() => setActionPrompt({ id: student.id, studentName: student.fullName, action: 'Correction_Requested', note: '' })}
                                 className="px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 text-[10px] font-heading font-semibold border border-purple-500/30 transition-colors cursor-pointer"
@@ -1281,7 +1285,7 @@ COMSATS University Islamabad`
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10">
-              {(viewStudent.registrationStatus || viewStudent.status || 'Pending') !== 'Approved' && (
+              {canApprove && (viewStudent.registrationStatus || viewStudent.status || 'Pending') !== 'Approved' && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1293,7 +1297,7 @@ COMSATS University Islamabad`
                   ✓ Approve Candidate
                 </button>
               )}
-              {(viewStudent.registrationStatus || viewStudent.status) !== 'Rejected' && (
+              {canApprove && (viewStudent.registrationStatus || viewStudent.status) !== 'Rejected' && (
                 <button
                   type="button"
                   onClick={() => {

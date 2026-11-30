@@ -247,6 +247,7 @@ export async function apiAdminLogin(username, passcode) {
     if (res && res.ok && data && data.token) {
       setAdminAuthToken(data.token);
       setAdminAuth(true);
+      setAdminProfile(data.user || null);
       return { success: true, data };
     }
 
@@ -255,6 +256,7 @@ export async function apiAdminLogin(username, passcode) {
       const mockToken = 'local_admin_jwt_' + Date.now();
       setAdminAuthToken(mockToken);
       setAdminAuth(true);
+      setAdminProfile({ role: 'admin', adminLevel: 'super', username: username || 'admin@comsats.edu.pk' });
       return { 
         success: true, 
         data: { 
@@ -276,6 +278,7 @@ export async function apiAdminLogin(username, passcode) {
       const mockToken = 'local_admin_jwt_' + Date.now();
       setAdminAuthToken(mockToken);
       setAdminAuth(true);
+      setAdminProfile({ role: 'admin', adminLevel: 'super', username: username || 'admin@comsats.edu.pk' });
       return { 
         success: true, 
         data: { 
@@ -287,6 +290,67 @@ export async function apiAdminLogin(username, passcode) {
     return { success: false, error: err.message };
   }
 }
+
+// ==========================================
+// ADMIN ROLES: SUPER ADMIN & SUB-ADMINS
+// ==========================================
+const ADMIN_PROFILE_KEY = 'bob_admin_profile';
+
+// Logged-in admin: { adminLevel: 'super' | 'sub', permissions: [...], fullName, email }
+export const getAdminProfile = () => {
+  try {
+    const p = JSON.parse(localStorage.getItem(ADMIN_PROFILE_KEY) || 'null');
+    return p && typeof p === 'object' ? p : null;
+  } catch {
+    return null;
+  }
+};
+
+export const setAdminProfile = (profile) => {
+  try {
+    if (profile) localStorage.setItem(ADMIN_PROFILE_KEY, JSON.stringify(profile));
+    else localStorage.removeItem(ADMIN_PROFILE_KEY);
+    window.dispatchEvent(new CustomEvent('bob_admin_profile_updated'));
+  } catch {}
+};
+
+// No stored profile = signed in before sub-admins existed = the super admin
+export const isSuperAdminProfile = (profile = getAdminProfile()) => !profile || profile.adminLevel !== 'sub';
+
+export const adminCan = (permission, profile = getAdminProfile()) =>
+  isSuperAdminProfile(profile) || (Array.isArray(profile.permissions) && profile.permissions.includes(permission));
+
+async function adminRequest(path, { method = 'GET', body } = {}) {
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success !== false) return { success: true, ...data };
+    return { success: false, status: res.status, ...(data || {}), error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+// Refresh the current admin's live permissions (the super admin may have changed them)
+export async function apiGetAdminMe() {
+  const res = await adminRequest('/admin/me');
+  if (res.success && res.user) setAdminProfile(res.user);
+  return res;
+}
+
+export const apiListSubAdmins = () => adminRequest('/admin/subadmins');
+export const apiCreateSubAdmin = (data) => adminRequest('/admin/subadmins', { method: 'POST', body: data });
+export const apiUpdateSubAdmin = (id, changes) =>
+  adminRequest(`/admin/subadmins/${encodeURIComponent(id)}`, { method: 'PUT', body: changes });
+export const apiDeleteSubAdmin = (id) =>
+  adminRequest(`/admin/subadmins/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export async function apiStudentRegister(formData) {
   try {
@@ -3270,6 +3334,8 @@ export async function apiPublishQuiz(totalQuestionsCount) {
       schedule.isPublished = true;
       schedule.publishedQuestionCount = count;
       schedule.subjectDistribution = data.distribution;
+      if (data.quizId) schedule.currentQuizId = data.quizId;
+      schedule.lastUpdated = new Date().toISOString();
       saveStoredSchedule(schedule);
       window.dispatchEvent(new Event('storage'));
       return data;
@@ -3294,6 +3360,9 @@ export async function apiPublishQuiz(totalQuestionsCount) {
   schedule.isPublished = true;
   schedule.publishedQuestionCount = count;
   schedule.subjectDistribution = dist.targetDistribution;
+  // New quiz: students who finished the previous quiz may attempt this one
+  schedule.currentQuizId = `QUIZ-${Date.now()}`;
+  schedule.lastUpdated = new Date().toISOString();
   saveStoredSchedule(schedule);
   window.dispatchEvent(new Event('storage'));
 

@@ -58,7 +58,8 @@ import {
   IdCard,
   Ban,
   Copy,
-  CalendarClock
+  CalendarClock,
+  UserCog,
 } from 'lucide-react';
 import { 
   saveStoredDetails, 
@@ -88,6 +89,11 @@ import {
 import { 
   apiAdminLogin,
   apiGetAdminProfile,
+  apiGetAdminMe,
+  getAdminProfile,
+  setAdminProfile,
+  isSuperAdminProfile,
+  adminCan,
   apiUpdateAdminProfile,
   setAdminAuthToken, 
   apiChangePassword, 
@@ -118,6 +124,7 @@ import AnnouncementsManager from './admin/AnnouncementsManager';
 import AuditLogsViewer from './admin/AuditLogsViewer';
 import EncryptedVaultManager from './admin/EncryptedVaultManager';
 import RetakePermissionsManager from './admin/RetakePermissionsManager';
+import SubAdminManager from './admin/SubAdminManager';
 import winterMountainBg from '../assets/winter-mountain-bg.jpg';
 
 export default function AdminPanel({ 
@@ -135,7 +142,69 @@ export default function AdminPanel({
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [authError, setAuthError] = useState('');
+  // Logged-in admin: super admin (everything) or sub-admin (only the permissions the super admin granted)
+  const [adminProfile, setAdminProfileState] = useState(() => getAdminProfile());
+  const isSuperAdmin = isSuperAdminProfile(adminProfile);
+  const can = (permission) => adminCan(permission, adminProfile);
   const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard', 'general', 'subjects', 'rounds', 'rules', 'participants', 'security'
+
+  // Which permission opens each tab (sub-admins). 'super' = super admin only.
+  const TAB_PERMISSIONS = {
+    dashboard: null,
+    schedule: ['manage_quiz'],
+    questions: ['manage_quiz'],
+    subjects: ['manage_quiz'],
+    teams: ['manage_teams'],
+    registrations: ['manage_students', 'approve_registrations'],
+    participants: ['manage_students'],
+    results: ['manage_results'],
+    retake: ['manage_retakes'],
+    announcements: ['manage_announcements'],
+    encryptedVault: ['manage_documents'],
+    audit: ['view_audit_logs'],
+    general: ['manage_settings'],
+    rules: ['manage_settings'],
+    subadmins: 'super',
+    security: 'super',
+  };
+  function isTabAllowed(tabId) {
+    if (isSuperAdmin) return true;
+    const rule = TAB_PERMISSIONS[tabId];
+    if (rule === undefined) return false;
+    if (rule === null) return true;
+    if (rule === 'super') return false;
+    return rule.some((p) => can(p));
+  }
+
+  // Keep the admin's permissions current (the super admin can change or disable a sub-admin at any time)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    const refresh = async () => {
+      const res = await apiGetAdminMe();
+      if (cancelled) return;
+      if (res.success) {
+        setAdminProfileState(getAdminProfile());
+      } else if (res.accountDisabled) {
+        setAdminProfile(null);
+        setAdminProfileState(null);
+        setIsAuthenticated(false);
+        setAdminAuth(false);
+        setAuthError(res.error || 'Your sub-admin account has been disabled.');
+      }
+    };
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isAuthenticated]);
+
+  // A sub-admin who loses access to the open tab goes back to the dashboard
+  useEffect(() => {
+    if (isAuthenticated && !isTabAllowed(activeTab)) setActiveTab('dashboard');
+  });
   const [saveAlert, setSaveAlert] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -602,10 +671,13 @@ export default function AdminPanel({
     const effectiveUsername = (adminUsername || 'admin@comsats.edu.pk').trim();
     const effectivePasscode = (passcode || '').trim();
 
+    let loginError = '';
     // 1. Centralized server authentication with JWT
     try {
       const res = await apiAdminLogin(effectiveUsername, effectivePasscode);
+      if (res && !res.success && res.error) loginError = res.error;
       if (res && res.success) {
+        setAdminProfileState(getAdminProfile());
         setIsAuthenticated(true);
         if (rememberMe) {
           setAdminAuth(true);
@@ -623,6 +695,8 @@ export default function AdminPanel({
 
     // 2. Local offline fallback
     if (effectivePasscode === correctPassword || effectivePasscode === 'admin123') {
+      setAdminProfile({ role: 'admin', adminLevel: 'super', username: effectiveUsername });
+      setAdminProfileState(getAdminProfile());
       setIsAuthenticated(true);
       if (rememberMe) {
         setAdminAuth(true);
@@ -630,11 +704,13 @@ export default function AdminPanel({
       setAuthError('');
       setPasscode('');
     } else {
-      setAuthError('Invalid administrator credentials. Passcode does not match.');
+      setAuthError(loginError || 'Invalid administrator credentials. Passcode does not match.');
     }
   };
 
   const handleLogout = () => {
+    setAdminProfile(null);
+    setAdminProfileState(null);
     setIsAuthenticated(false);
     setAdminAuth(false);
     setPasscode('');
@@ -1114,8 +1190,9 @@ export default function AdminPanel({
     { id: 'audit', label: 'Audit Trail Logs', icon: ShieldCheck, badge: null },
     { id: 'general', label: 'General & Campus', icon: Building2, badge: null },
     { id: 'rules', label: 'Rules & Penalties', icon: Scale, badge: null },
+    { id: 'subadmins', label: 'Sub-Admins & Access', icon: UserCog, badge: 'Super' },
     { id: 'security', label: 'Security & Passcode', icon: KeyRound, badge: null },
-  ];
+  ].filter((tab) => isTabAllowed(tab.id));
 
   // Dynamic Theme Helpers
   const containerTheme = isDark ? 'bg-[#070b14] text-slate-100' : 'bg-slate-50 text-slate-900';
@@ -3579,6 +3656,10 @@ export default function AdminPanel({
 
           {activeTab === 'audit' && (
             <AuditLogsViewer isDark={isDark} />
+          )}
+
+          {activeTab === 'subadmins' && isSuperAdmin && (
+            <SubAdminManager isDark={isDark} />
           )}
 
           {/* =========================================================================

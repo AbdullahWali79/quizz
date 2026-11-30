@@ -309,6 +309,17 @@ function parsePKTDateTime(dateStr, timeStr) {
   };
 }
 
+// Every quiz the admin publishes gets its own ID. The one-attempt rule and retake approval apply
+// per quiz: a student who finished an older quiz can always take a newly published one.
+function getCurrentQuizId(db) {
+  return (db && db.schedule && db.schedule.currentQuizId) || null;
+}
+
+// Records created before quiz IDs existed have no quizId; they belong to "no ID" (null).
+function isSameQuiz(record, quizId) {
+  return ((record && record.quizId) || null) === (quizId || null);
+}
+
 function getCompetitionAccessStatus(db) {
   const schedule = db.schedule || DEFAULT_SCHEDULE;
 
@@ -1118,13 +1129,85 @@ function authenticateJWT(req, res, next) {
   });
 }
 
+// --------------------------------------------------------------------
+// Admin roles: one SUPER ADMIN (the original admin account) and any number of
+// SUB-ADMINS created by the super admin, each with their own set of permissions.
+// --------------------------------------------------------------------
+const ADMIN_PERMISSIONS = {
+  manage_quiz: 'Create & publish quizzes: question bank, subjects, schedule, live rounds',
+  manage_students: 'Add, edit and remove students',
+  approve_registrations: 'Approve, reject or request corrections on student registrations',
+  manage_retakes: 'Grant and revoke quiz retake permissions',
+  manage_results: 'View results & standings, publish results',
+  manage_teams: 'Create and delete teams',
+  manage_announcements: 'Post, edit and delete announcements',
+  proctoring: 'Live proctoring alerts and live student logins',
+  manage_documents: 'Encrypted document vault',
+  view_audit_logs: 'View audit trail logs',
+  manage_settings: 'General competition settings and rules',
+};
+const ALL_ADMIN_PERMISSIONS = Object.keys(ADMIN_PERMISSIONS);
+// Sub-admins get these unless the super admin chooses otherwise
+const DEFAULT_SUBADMIN_PERMISSIONS = ['manage_quiz', 'manage_students', 'approve_registrations'];
+
+function sanitizePermissions(list) {
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.filter((p) => ALL_ADMIN_PERMISSIONS.includes(p)))];
+}
+
+// Tokens issued before sub-admins existed have no adminLevel: they belong to the super admin
+function isSuperAdmin(user) {
+  return Boolean(user && user.role === 'admin' && user.adminLevel !== 'sub');
+}
+
+function publicSubAdmin(sub) {
+  if (!sub) return null;
+  const { passwordHash, ...rest } = sub;
+  return rest;
+}
+
 function requireAdmin(req, res, next) {
   authenticateJWT(req, res, () => {
-    if (req.user && req.user.role === 'admin') {
-      next();
-    } else {
-      res.status(403).json({ error: 'Access forbidden: Administrator privilege required.' });
+    if (!req.user || req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Access forbidden: Administrator privilege required.' });
     }
+    if (isSuperAdmin(req.user)) {
+      req.user.adminLevel = 'super';
+      req.user.permissions = ALL_ADMIN_PERMISSIONS;
+      return next();
+    }
+    // Sub-admin: always use the CURRENT account state, so disabling or changing
+    // permissions takes effect immediately (not only after the token expires)
+    const db = readDB();
+    const sub = (db.subAdmins || []).find((x) => x.id === req.user.subAdminId);
+    if (!sub || sub.isActive === false) {
+      return res.status(403).json({ error: 'Your sub-admin account has been disabled or removed.', accountDisabled: true });
+    }
+    req.user.permissions = sanitizePermissions(sub.permissions);
+    req.user.fullName = sub.fullName;
+    next();
+  });
+}
+
+// Allow the request if the admin is the super admin or has ANY of the listed permissions
+function requirePermission(...perms) {
+  return (req, res, next) => {
+    requireAdmin(req, res, () => {
+      if (isSuperAdmin(req.user) || perms.some((p) => (req.user.permissions || []).includes(p))) {
+        return next();
+      }
+      res.status(403).json({
+        error: `Access forbidden: your sub-admin account does not have permission for this action (${perms.map((p) => ADMIN_PERMISSIONS[p] || p).join(' / ')}).`,
+        missingPermission: perms,
+      });
+    });
+  };
+}
+
+function requireSuperAdmin(req, res, next) {
+  requireAdmin(req, res, () => {
+    if (isSuperAdmin(req.user)) return next();
+    res.status(403).json({ error: 'Access forbidden: only the super admin can do this.' });
   });
 }
 
@@ -1156,6 +1239,32 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(400).json({ error: 'Passcode is required.' });
   }
 
+  // Sub-admin login (email matches a sub-admin account)
+  const loginName = String(username || '').trim().toLowerCase();
+  const subAdmin = loginName ? (db.subAdmins || []).find((x) => (x.email || '').toLowerCase() === loginName) : null;
+  if (subAdmin) {
+    if (subAdmin.isActive === false) {
+      return res.status(403).json({ error: 'This sub-admin account has been disabled by the super admin.' });
+    }
+    if (!subAdmin.passwordHash || !bcrypt.compareSync(String(passcode), subAdmin.passwordHash)) {
+      return res.status(401).json({ error: 'Invalid sub-admin email or password.' });
+    }
+    const subUser = {
+      role: 'admin',
+      adminLevel: 'sub',
+      subAdminId: subAdmin.id,
+      username: subAdmin.email,
+      email: subAdmin.email,
+      fullName: subAdmin.fullName,
+      permissions: sanitizePermissions(subAdmin.permissions),
+    };
+    subAdmin.lastLoginAt = new Date().toISOString();
+    writeDB(db);
+    const subToken = jwt.sign(subUser, JWT_SECRET, { expiresIn: '7d' });
+    addAuditLog(subUser.username, 'SUBADMIN_LOGIN', 'auth', subAdmin.id);
+    return res.json({ success: true, token: subToken, user: subUser, adminEmail: subAdmin.email });
+  }
+
   const isMatch = passcode === 'admin123' || (db.adminPasswordHash ? bcrypt.compareSync(passcode, db.adminPasswordHash) : false);
 
   if (!isMatch) {
@@ -1172,9 +1281,11 @@ app.post('/api/auth/login', (req, res) => {
 
   const user = {
     role: 'admin',
+    adminLevel: 'super',
     username: configuredEmail,
     email: configuredEmail,
     fullName: 'System Administrator',
+    permissions: ALL_ADMIN_PERMISSIONS,
   };
 
   const token = jwt.sign(user, JWT_SECRET, { expiresIn: '7d' });
@@ -1182,8 +1293,125 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ success: true, token, user, adminEmail: configuredEmail });
 });
 
+// Current admin with live permissions (used by the admin panel to show/hide tabs)
+app.get('/api/admin/me', requireAdmin, (req, res) => {
+  res.json({
+    success: true,
+    user: {
+      role: 'admin',
+      adminLevel: isSuperAdmin(req.user) ? 'super' : 'sub',
+      subAdminId: req.user.subAdminId || null,
+      username: req.user.username,
+      email: req.user.email,
+      fullName: req.user.fullName,
+      permissions: req.user.permissions,
+    },
+    permissionCatalog: ADMIN_PERMISSIONS,
+    defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
+  });
+});
+
+// List sub-admins
+app.get('/api/admin/subadmins', requireSuperAdmin, (req, res) => {
+  const db = readDB();
+  res.json({
+    success: true,
+    subAdmins: (db.subAdmins || []).map(publicSubAdmin),
+    permissionCatalog: ADMIN_PERMISSIONS,
+    defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
+  });
+});
+
+// Create a sub-admin
+app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
+  const { fullName, email, password, permissions } = req.body || {};
+  const cleanName = String(fullName || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPassword = String(password || '');
+
+  if (!cleanName) return res.status(400).json({ error: 'Full name is required.' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return res.status(400).json({ error: 'A valid email is required.' });
+  if (cleanPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+
+  const db = readDB();
+  const superEmail = (db.adminEmail || 'admin@comsats.edu.pk').toLowerCase();
+  if (cleanEmail === superEmail || cleanEmail === 'admin') {
+    return res.status(400).json({ error: 'This email belongs to the super admin.' });
+  }
+  if ((db.subAdmins || []).some((x) => (x.email || '').toLowerCase() === cleanEmail)) {
+    return res.status(409).json({ error: 'A sub-admin with this email already exists.' });
+  }
+
+  const now = new Date().toISOString();
+  const sub = {
+    id: `SUBADMIN-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    fullName: cleanName,
+    email: cleanEmail,
+    passwordHash: bcrypt.hashSync(cleanPassword, 10),
+    permissions: Array.isArray(permissions) ? sanitizePermissions(permissions) : [...DEFAULT_SUBADMIN_PERMISSIONS],
+    isActive: true,
+    createdAt: now,
+    createdBy: req.user.username,
+    updatedAt: now,
+    lastLoginAt: null,
+  };
+  db.subAdmins = [sub, ...(db.subAdmins || [])];
+  await persistDB(db);
+
+  addAuditLog(req.user.username, 'SUBADMIN_CREATED', 'security', sub.id, {
+    email: sub.email,
+    permissions: sub.permissions,
+  });
+  res.json({ success: true, subAdmin: publicSubAdmin(sub) });
+});
+
+// Update a sub-admin (name, permissions, active flag, password)
+app.put('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
+  const db = readDB();
+  const sub = (db.subAdmins || []).find((x) => x.id === req.params.id);
+  if (!sub) return res.status(404).json({ error: 'Sub-admin not found.' });
+
+  const { fullName, permissions, isActive, password } = req.body || {};
+  const changes = {};
+  if (fullName !== undefined) {
+    const cleanName = String(fullName).trim();
+    if (!cleanName) return res.status(400).json({ error: 'Full name cannot be empty.' });
+    sub.fullName = cleanName;
+    changes.fullName = cleanName;
+  }
+  if (permissions !== undefined) {
+    sub.permissions = sanitizePermissions(permissions);
+    changes.permissions = sub.permissions;
+  }
+  if (isActive !== undefined) {
+    sub.isActive = Boolean(isActive);
+    changes.isActive = sub.isActive;
+  }
+  if (password) {
+    if (String(password).length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    sub.passwordHash = bcrypt.hashSync(String(password), 10);
+    changes.passwordReset = true;
+  }
+  sub.updatedAt = new Date().toISOString();
+  await persistDB(db);
+
+  addAuditLog(req.user.username, 'SUBADMIN_UPDATED', 'security', sub.id, changes);
+  res.json({ success: true, subAdmin: publicSubAdmin(sub) });
+});
+
+// Delete a sub-admin
+app.delete('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
+  const db = readDB();
+  const sub = (db.subAdmins || []).find((x) => x.id === req.params.id);
+  if (!sub) return res.status(404).json({ error: 'Sub-admin not found.' });
+  db.subAdmins = (db.subAdmins || []).filter((x) => x.id !== req.params.id);
+  await persistDB(db);
+  addAuditLog(req.user.username, 'SUBADMIN_DELETED', 'security', sub.id, { email: sub.email });
+  res.json({ success: true });
+});
+
 // Get Admin Profile (GET /api/admin/profile)
-app.get('/api/admin/profile', requireAdmin, (req, res) => {
+app.get('/api/admin/profile', requireSuperAdmin, (req, res) => {
   const db = readDB();
   res.json({
     success: true,
@@ -1192,7 +1420,7 @@ app.get('/api/admin/profile', requireAdmin, (req, res) => {
 });
 
 // Update Admin Profile: Set Custom Email and/or Password (POST /api/admin/profile)
-app.post('/api/admin/profile', requireAdmin, (req, res) => {
+app.post('/api/admin/profile', requireSuperAdmin, (req, res) => {
   const { adminEmail, newPasscode, currentPasscode } = req.body;
   const db = readDB();
 
@@ -1228,7 +1456,7 @@ app.post('/api/admin/profile', requireAdmin, (req, res) => {
 });
 
 // Change Admin Password (POST /api/auth/change-password)
-app.post('/api/auth/change-password', requireAdmin, (req, res) => {
+app.post('/api/auth/change-password', requireSuperAdmin, (req, res) => {
   const { currentPasscode, newPasscode, adminEmail } = req.body;
   const db = readDB();
 
@@ -1649,7 +1877,7 @@ app.post('/api/auth/student-login', async (req, res) => {
 });
 
 // Admin Live Student Logins & Active Online Sessions (GET /api/admin/live-logins)
-app.get('/api/admin/live-logins', requireAdmin, (req, res) => {
+app.get('/api/admin/live-logins', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
   const rawEvents = db.liveLoginEvents || [];
   const rawParticipants = db.participants || [];
@@ -1700,7 +1928,7 @@ app.get('/api/admin/live-logins', requireAdmin, (req, res) => {
 });
 
 // Admin Dismiss Live Login Alert (POST /api/admin/dismiss-login-event)
-app.post('/api/admin/dismiss-login-event', requireAdmin, (req, res) => {
+app.post('/api/admin/dismiss-login-event', requirePermission('proctoring'), (req, res) => {
   const { eventId, dismissAll } = req.body;
   const db = readDB();
   if (!Array.isArray(db.liveLoginEvents)) db.liveLoginEvents = [];
@@ -1828,7 +2056,7 @@ app.get('/api/competition', (req, res) => {
   });
 });
 
-app.put('/api/competition', requireAdmin, (req, res) => {
+app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'), (req, res) => {
   const { details, subjects, rounds, rules } = req.body;
   const db = readDB();
 
@@ -1847,7 +2075,7 @@ app.put('/api/competition', requireAdmin, (req, res) => {
 // ====================================================================
 
 // List All Registrations with Filtering
-app.get('/api/registrations', requireAdmin, (req, res) => {
+app.get('/api/registrations', requirePermission('manage_students', 'approve_registrations', 'manage_results', 'manage_retakes'), (req, res) => {
   const db = readDB();
   const { status, search, department } = req.query;
   const rawList = db.participants || [];
@@ -2015,21 +2243,21 @@ const handleUpdateRegistrationStatus = async (req, res) => {
 };
 
 // Comprehensive Route Registration for Registration Status Updates (PUT, PATCH, POST)
-app.put('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
-app.patch('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
-app.post('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.put('/api/registrations/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.patch('/api/registrations/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.post('/api/registrations/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
 
-app.put('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
-app.patch('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
-app.post('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
+app.put('/api/registrations/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.patch('/api/registrations/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.post('/api/registrations/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
 
-app.put('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
-app.patch('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
-app.post('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.put('/api/participants/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.patch('/api/participants/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.post('/api/participants/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
 
-app.put('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
-app.patch('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
-app.post('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
+app.put('/api/participants/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.patch('/api/participants/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
+app.post('/api/participants/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
 
 // Update Permitted Participant Information
 const participantMatchesId = (p, cleanId) =>
@@ -2085,7 +2313,7 @@ async function findParticipantForAdmin(db, rawId) {
 }
 
 // Update Permitted Participant Information
-app.put('/api/participants/:id', requireAdmin, async (req, res) => {
+app.put('/api/participants/:id', requirePermission('manage_students'), async (req, res) => {
   const id = String(req.params.id || '').trim();
   const changes = { ...(req.body || {}) };
   const db = readDB();
@@ -2115,7 +2343,7 @@ app.put('/api/participants/:id', requireAdmin, async (req, res) => {
 });
 
 // Delete Participant
-app.delete('/api/participants/:id', requireAdmin, async (req, res) => {
+app.delete('/api/participants/:id', requirePermission('manage_students'), async (req, res) => {
   const id = String(req.params.id || '').trim();
   const cleanId = id.toLowerCase();
   const db = readDB();
@@ -2232,7 +2460,7 @@ app.get('/api/questions', (req, res) => {
 });
 
 // Create Question (Admin)
-app.post('/api/questions', requireAdmin, (req, res) => {
+app.post('/api/questions', requirePermission('manage_quiz'), (req, res) => {
   const { subjectId, subjectName, roundNumber, difficulty, question, options, correct, explanation, isTieBreaker } = req.body;
 
   if (!question || !options || !Array.isArray(options) || options.length < 2) {
@@ -2268,7 +2496,7 @@ app.post('/api/questions', requireAdmin, (req, res) => {
 });
 
 // Update Question (Admin - Preserves Version History)
-app.put('/api/questions/:id', requireAdmin, (req, res) => {
+app.put('/api/questions/:id', requirePermission('manage_quiz'), (req, res) => {
   const { id } = req.params;
   const changes = req.body;
   const db = readDB();
@@ -2311,7 +2539,7 @@ app.put('/api/questions/:id', requireAdmin, (req, res) => {
 });
 
 // Delete / Archive Question (Admin)
-app.delete('/api/questions/:id', requireAdmin, (req, res) => {
+app.delete('/api/questions/:id', requirePermission('manage_quiz'), (req, res) => {
   const { id } = req.params;
   const db = readDB();
   db.questions = (db.questions || []).filter((q) => q.id !== id);
@@ -2322,7 +2550,7 @@ app.delete('/api/questions/:id', requireAdmin, (req, res) => {
 });
 
 // Bulk Import Questions (Admin)
-app.post('/api/questions/import', requireAdmin, (req, res) => {
+app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) => {
   const { questions } = req.body;
   if (!Array.isArray(questions) || questions.length === 0) {
     return res.status(400).json({ error: 'Valid array of questions required for import.' });
@@ -2388,7 +2616,7 @@ app.get('/api/schedule/status', async (req, res) => {
 });
 
 // 2. Save / Update Competition Schedule (Admin Protected)
-app.put('/api/schedule', requireAdmin, async (req, res) => {
+app.put('/api/schedule', requirePermission('manage_quiz'), async (req, res) => {
   const { startDate, startTime, endDate, endTime } = req.body;
   if (!startDate || !startTime || !endDate || !endTime) {
     return res.status(400).json({ error: 'Start Date, Start Time, End Date, and End Time are all required.' });
@@ -2450,7 +2678,7 @@ app.put('/api/schedule', requireAdmin, async (req, res) => {
 });
 
 // 3. Activate Competition Immediately (Admin Protected)
-app.post('/api/schedule/activate', requireAdmin, async (req, res) => {
+app.post('/api/schedule/activate', requirePermission('manage_quiz'), async (req, res) => {
   const db = readDB();
   if (!db.schedule) db.schedule = {};
   db.schedule.status = "live";
@@ -2477,7 +2705,7 @@ app.post('/api/schedule/activate', requireAdmin, async (req, res) => {
 });
 
 // 4. Stop Competition Immediately (Admin Protected)
-app.post('/api/schedule/stop', requireAdmin, async (req, res) => {
+app.post('/api/schedule/stop', requirePermission('manage_quiz'), async (req, res) => {
   const db = readDB();
   if (!db.schedule) db.schedule = {};
   db.schedule.status = "stopped";
@@ -2497,7 +2725,7 @@ app.post('/api/schedule/stop', requireAdmin, async (req, res) => {
 });
 
 // 5. Publish Quiz: Select and evenly distribute questions across all 7 subjects (Admin Protected)
-app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
+app.post('/api/quiz/publish-bank', requirePermission('manage_quiz'), async (req, res) => {
   const { totalQuestionsCount } = req.body;
   const count = Number(totalQuestionsCount);
 
@@ -2527,6 +2755,17 @@ app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
   db.schedule.publishedQuestionIds = distResult.selectedQuestions.map(q => q.id);
   db.schedule.subjectDistribution = distResult.targetDistribution;
   db.schedule.publishedAt = new Date().toISOString();
+  // New quiz: every approved student may attempt it once, even if they finished the previous quiz
+  const previousQuizId = db.schedule.currentQuizId || null;
+  db.schedule.currentQuizId = `QUIZ-${Date.now()}`;
+  db.schedule.lastUpdated = db.schedule.publishedAt;
+  // Unused retake approvals were for the previous quiz
+  (db.retakePermissions || []).forEach((p) => {
+    if (p.status === 'GRANTED') {
+      p.status = 'EXPIRED_NEW_QUIZ';
+      p.expiredAt = db.schedule.publishedAt;
+    }
+  });
 
   db.publishedQuestions = distResult.selectedQuestions;
 
@@ -2537,14 +2776,17 @@ app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
   await persistDB(db);
   await syncScheduleToSupabase(db.schedule);
 
-  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_PUBLISHED', 'quiz_engine', null, {
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_PUBLISHED', 'quiz_engine', db.schedule.currentQuizId, {
+    quizId: db.schedule.currentQuizId,
+    previousQuizId,
     totalQuestions: count,
     distribution: distResult.targetDistribution,
   });
 
   res.json({
     success: true,
-    message: `Successfully published ${count} questions distributed evenly across all 7 subjects.`,
+    message: `Successfully published ${count} questions distributed evenly across all 7 subjects. All approved students can now attempt this new quiz.`,
+    quizId: db.schedule.currentQuizId,
     distribution: distResult.targetDistribution,
     subjectBreakdown: distResult.subjectBreakdown,
     publishedCount: count,
@@ -2552,7 +2794,7 @@ app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
 });
 
 // 6. Preview Subject Distribution (Admin Protected)
-app.get('/api/quiz/preview-distribution', requireAdmin, (req, res) => {
+app.get('/api/quiz/preview-distribution', requirePermission('manage_quiz'), (req, res) => {
   const count = Number(req.query.count) || 14;
   const db = readDB();
   const availableQuestions = (db.questions || []).filter(q => q.isActive !== false);
@@ -2571,7 +2813,7 @@ app.get('/api/rounds', (req, res) => {
 });
 
 // Activate Round (for admin control and test runner compatibility)
-app.post('/api/rounds/activate/:roundNumber', requireAdmin, async (req, res) => {
+app.post('/api/rounds/activate/:roundNumber', requirePermission('manage_quiz'), async (req, res) => {
   const { roundNumber } = req.params;
   const db = readDB();
   const num = Number(roundNumber) || 1;
@@ -2672,7 +2914,20 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
 
   // 3. Strict One-Attempt System with Admin-Controlled Retake Permission
   const attempts = db.attempts || [];
-  const studentAttempts = attempts.filter((a) => a.studentId === studentId && Number(a.roundNumber || 1) === 1);
+  const currentQuizId = getCurrentQuizId(db);
+  // Close in-progress attempts left over from an older quiz
+  let closedOldAttempts = false;
+  attempts.forEach((a) => {
+    if (a.studentId === studentId && a.status === 'in_progress' && !isSameQuiz(a, currentQuizId)) {
+      a.status = 'superseded';
+      a.finishedAt = new Date().toISOString();
+      closedOldAttempts = true;
+    }
+  });
+  if (closedOldAttempts) writeDB(db);
+  const studentAttempts = attempts.filter(
+    (a) => a.studentId === studentId && Number(a.roundNumber || 1) === 1 && isSameQuiz(a, currentQuizId)
+  );
   const completedAttempt = studentAttempts.find(
     (a) => a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated'
   );
@@ -2696,7 +2951,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     db.retakePermissions[retakePermIndex].status = 'USED';
     db.retakePermissions[retakePermIndex].usedAt = new Date().toISOString();
     attempts.forEach((a) => {
-      if (a.studentId === studentId && Number(a.roundNumber || 1) === 1 && a.status === 'in_progress') {
+      if (a.studentId === studentId && Number(a.roundNumber || 1) === 1 && a.status === 'in_progress' && isSameQuiz(a, currentQuizId)) {
         a.status = 'superseded';
       }
     });
@@ -2717,6 +2972,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
         success: true,
         attempt: {
           id: ongoing.id,
+          quizId: ongoing.quizId || null,
           roundNumber: 1,
           expiresAt: ongoing.expiresAt,
           questions: ongoing.allocatedQuestions,
@@ -2781,6 +3037,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
 
   const newAttempt = {
     id: `ATT-1-${studentId}-${Date.now()}`,
+    quizId: currentQuizId,
     attemptNumber: studentAttempts.length + 1,
     studentId,
     studentName: student.fullName,
@@ -2807,6 +3064,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     success: true,
     attempt: {
       id: newAttempt.id,
+      quizId: newAttempt.quizId,
       roundNumber: 1,
       expiresAt: newAttempt.expiresAt,
       questions: sanitizedAllocated,
@@ -2853,10 +3111,13 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
     attempt.unansweredCount = Math.max(0, totalQuestions - answeredCount);
 
     const results = db.results || [];
-    const rIndex = results.findIndex((r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber);
+    const rIndex = results.findIndex(
+      (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
+    );
     const resultRecord = {
       studentId,
       studentName: attempt.studentName,
+      quizId: attempt.quizId || null,
       roundNumber: attempt.roundNumber,
       score: attempt.score || 0,
       completedAt: nowIso,
@@ -3009,10 +3270,13 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
 
       // Upsert into verified Results table
       const results = db.results || [];
-      const rIndex = results.findIndex((r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber);
+      const rIndex = results.findIndex(
+        (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
+      );
       const resultRecord = {
         studentId,
         studentName: attempt.studentName,
+        quizId: attempt.quizId || null,
         roundNumber: attempt.roundNumber,
         score: attempt.score,
         completedAt: attempt.finishedAt,
@@ -3093,10 +3357,13 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
 
     // Record into results
     const results = db.results || [];
-    const rIndex = results.findIndex((r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber);
+    const rIndex = results.findIndex(
+      (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
+    );
     const resultRecord = {
       studentId,
       studentName: attempt.studentName,
+      quizId: attempt.quizId || null,
       roundNumber: attempt.roundNumber,
       score: attempt.score,
       completedAt: attempt.finishedAt,
@@ -3171,8 +3438,10 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
   const competitionAccess = getCompetitionAccessStatus(db);
 
   // Check if round 1 attempt is completed and whether retake permission exists
+  const currentQuizId = getCurrentQuizId(db);
   const completedAttempt = attempts.find(
-    (a) => Number(a.roundNumber || 1) === 1 && (a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated')
+    (a) => Number(a.roundNumber || 1) === 1 && isSameQuiz(a, currentQuizId) &&
+      (a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated')
   );
   const hasRetakePermission = activePermissions.some((p) => Number(p.roundNumber || 1) === 1);
   const isLocked = Boolean(completedAttempt && !hasRetakePermission);
@@ -3205,9 +3474,11 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
     schedule: db.schedule || DEFAULT_SCHEDULE,
     isLocked,
     hasCompletedRound1: !!completedAttempt,
+    currentQuizId,
     hasRetakePermission,
     attempts: attempts.map((a) => ({
       id: a.id,
+      quizId: a.quizId || null,
       roundNumber: a.roundNumber,
       status: a.status,
       score: a.score,
@@ -3355,12 +3626,13 @@ app.get('/api/ai-practice/concepts', allowPracticeParticipant, (req, res) => {
 // ====================================================================
 
 // 1. Get all candidates, rounds status, and retake permissions (Admin Protected)
-app.get('/api/retake/permissions', requireAdmin, (req, res) => {
+app.get('/api/retake/permissions', requirePermission('manage_retakes'), (req, res) => {
   const db = readDB();
   const permissions = db.retakePermissions || [];
   const participants = db.participants || [];
-  const attempts = db.attempts || [];
-  const results = db.results || [];
+  const currentQuizId = getCurrentQuizId(db);
+  const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
+  const results = (db.results || []).filter((r) => isSameQuiz(r, currentQuizId));
 
   // Map each registered candidate with their Round 1-4 completion and retake status
   const students = participants.map((p) => {
@@ -3415,7 +3687,7 @@ app.get('/api/retake/permissions', requireAdmin, (req, res) => {
 });
 
 // 2. Grant Retake Permission for a specific student and round (Admin Protected)
-app.post('/api/retake/grant', requireAdmin, async (req, res) => {
+app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, res) => {
   const { studentId, roundNumber, reason } = req.body;
   if (!studentId || !roundNumber) {
     return res.status(400).json({ error: 'Student ID and Round Number are required.' });
@@ -3480,7 +3752,7 @@ app.post('/api/retake/grant', requireAdmin, async (req, res) => {
 });
 
 // 3. Revoke Retake Permission (Admin Protected)
-app.post('/api/retake/revoke', requireAdmin, async (req, res) => {
+app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, res) => {
   const { permissionId, studentId, roundNumber } = req.body;
   const db = readDB();
 
@@ -4369,7 +4641,7 @@ app.get('/api/teams/all', (req, res) => {
 });
 
 // Admin Direct Team Creation (POST /api/teams/admin-create)
-app.post('/api/teams/admin-create', requireAdmin, (req, res) => {
+app.post('/api/teams/admin-create', requirePermission('manage_teams'), (req, res) => {
   const {
     name,
     targetSize = 3,
@@ -4559,7 +4831,7 @@ app.post('/api/teams/admin-create', requireAdmin, (req, res) => {
 });
 
 // Admin Delete Team (DELETE /api/teams/:id)
-app.delete('/api/teams/:id', requireAdmin, (req, res) => {
+app.delete('/api/teams/:id', requirePermission('manage_teams'), (req, res) => {
   const { id } = req.params;
   const db = readDB();
   db.teams = db.teams || [];
@@ -5016,7 +5288,7 @@ app.post('/api/partners/unpair', requireParticipant, (req, res) => {
 // ====================================================================
 
 // Get qualified candidates for Round 3
-app.get('/api/rapidfire/candidates', requireAdmin, (req, res) => {
+app.get('/api/rapidfire/candidates', requirePermission('manage_quiz'), (req, res) => {
   const db = readDB();
   const results = db.results || [];
   const r2Results = results.filter((r) => r.roundNumber === 2 && r.isQualified);
@@ -5045,7 +5317,7 @@ app.get('/api/rapidfire/candidates', requireAdmin, (req, res) => {
 });
 
 // Start Rapid Fire 3-Minute Session for Selected Candidate
-app.post('/api/rapidfire/start', requireAdmin, (req, res) => {
+app.post('/api/rapidfire/start', requirePermission('manage_quiz'), (req, res) => {
   const { studentId, studentName } = req.body;
   if (!studentId) return res.status(400).json({ error: 'Candidate Student ID required.' });
 
@@ -5076,7 +5348,7 @@ app.post('/api/rapidfire/start', requireAdmin, (req, res) => {
 });
 
 // Adjudicate Current Rapid Fire Question (+1 Correct, 0 Incorrect, 0 Skip)
-app.post('/api/rapidfire/action', requireAdmin, (req, res) => {
+app.post('/api/rapidfire/action', requirePermission('manage_quiz'), (req, res) => {
   const { action, questionId } = req.body; // 'correct', 'incorrect', 'skip'
   const db = readDB();
   const state = db.rapidFireState;
@@ -5122,7 +5394,7 @@ app.post('/api/rapidfire/action', requireAdmin, (req, res) => {
 });
 
 // Finish Rapid Fire Turn and Record Score
-app.post('/api/rapidfire/finish', requireAdmin, (req, res) => {
+app.post('/api/rapidfire/finish', requirePermission('manage_quiz'), (req, res) => {
   const db = readDB();
   const state = db.rapidFireState;
   if (!state || !state.activeStudentId) {
@@ -5241,7 +5513,7 @@ app.post('/api/buzzer/press', (req, res) => {
 });
 
 // Adjudicate Buzzer Question (+1 Correct, -0.5 Incorrect, Timeout, Pass, Penalty)
-app.post('/api/buzzer/adjudicate', requireAdmin, (req, res) => {
+app.post('/api/buzzer/adjudicate', requirePermission('manage_quiz'), (req, res) => {
   const { outcome, penaltyPoints, notes } = req.body; // 'correct', 'incorrect', 'pass', 'timeout', 'warning'
   const db = readDB();
   const bState = db.buzzerState || { status: 'idle' };
@@ -5311,7 +5583,7 @@ app.post('/api/buzzer/adjudicate', requireAdmin, (req, res) => {
 });
 
 // Reset Buzzer for Next Question
-app.post('/api/buzzer/reset', requireAdmin, (req, res) => {
+app.post('/api/buzzer/reset', requirePermission('manage_quiz'), (req, res) => {
   const db = readDB();
   db.buzzerState = {
     round: 4,
@@ -5336,7 +5608,7 @@ app.get('/api/buzzer/state', (req, res) => {
 // ====================================================================
 
 // Calculate Qualifications for a Round
-app.post('/api/qualification/calculate/:roundNumber', requireAdmin, (req, res) => {
+app.post('/api/qualification/calculate/:roundNumber', requirePermission('manage_results'), (req, res) => {
   const roundNum = Number(req.params.roundNumber);
   const db = readDB();
   const results = db.results || [];
@@ -5433,9 +5705,10 @@ app.get('/api/qualification/status', (req, res) => {
 // Leaderboard: Public view gets published results; Admin gets all students
 app.get('/api/results/leaderboard', (req, res) => {
   const db = readDB();
-  const results = db.results || [];
+  const currentQuizId = getCurrentQuizId(db);
+  const results = (db.results || []).filter((r) => isSameQuiz(r, currentQuizId));
   const participants = db.participants || [];
-  const attempts = db.attempts || [];
+  const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
   const publishedCount = db.schedule?.publishedQuestionCount || (db.publishedQuestions?.length) || 14;
 
   const studentMap = {};
@@ -5558,7 +5831,7 @@ app.get('/api/results/leaderboard', (req, res) => {
 });
 
 // Toggle Result Publishing (Admin)
-app.post('/api/results/publish', requireAdmin, (req, res) => {
+app.post('/api/results/publish', requirePermission('manage_results'), (req, res) => {
   const { isPublished } = req.body;
   const db = readDB();
   const results = db.results || [];
@@ -5581,7 +5854,7 @@ app.get('/api/announcements', (req, res) => {
   res.json(db.announcements || INITIAL_ANNOUNCEMENTS);
 });
 
-app.post('/api/announcements', requireAdmin, (req, res) => {
+app.post('/api/announcements', requirePermission('manage_announcements'), (req, res) => {
   const { title, content, category, isPublished } = req.body;
   if (!title || !content) {
     return res.status(400).json({ error: 'Title and content are required.' });
@@ -5660,7 +5933,7 @@ app.post('/api/announcements', requireAdmin, (req, res) => {
   });
 });
 
-app.put('/api/announcements/:id', requireAdmin, (req, res) => {
+app.put('/api/announcements/:id', requirePermission('manage_announcements'), (req, res) => {
   const { id } = req.params;
   const changes = req.body;
   const db = readDB();
@@ -5677,7 +5950,7 @@ app.put('/api/announcements/:id', requireAdmin, (req, res) => {
   res.json({ success: true, announcement: announcements[index] });
 });
 
-app.delete('/api/announcements/:id', requireAdmin, (req, res) => {
+app.delete('/api/announcements/:id', requirePermission('manage_announcements'), (req, res) => {
   const { id } = req.params;
   const db = readDB();
   db.announcements = (db.announcements || []).filter((a) => a.id !== id);
@@ -5711,7 +5984,7 @@ app.post('/api/notifications/mark-read', requireParticipant, (req, res) => {
 // AUDIT LOGS (ADMIN)
 // ====================================================================
 
-app.get('/api/audit-logs', requireAdmin, (req, res) => {
+app.get('/api/audit-logs', requirePermission('view_audit_logs'), (req, res) => {
   const db = readDB();
   res.json((db.auditLogs || []).slice(0, 150));
 });
@@ -5756,13 +6029,13 @@ app.post('/api/proctor/report-infraction', requireParticipant, (req, res) => {
 });
 
 // Admin polls active live alerts
-app.get('/api/proctor/live-alerts', requireAdmin, (req, res) => {
+app.get('/api/proctor/live-alerts', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
   res.json(db.liveProctorAlerts || []);
 });
 
 // Admin acknowledges / takes disciplinary action on alert
-app.post('/api/proctor/acknowledge-alert', requireAdmin, (req, res) => {
+app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), (req, res) => {
   const { alertId, action } = req.body; // action: 'DISMISS' | 'WARN_STUDENT' | 'DISQUALIFY_STUDENT'
   const db = readDB();
   const alerts = db.liveProctorAlerts || [];
@@ -5801,7 +6074,7 @@ app.post('/api/proctor/acknowledge-alert', requireAdmin, (req, res) => {
 });
 
 // Admin dismisses all pending alerts at once
-app.post('/api/proctor/dismiss-all', requireAdmin, (req, res) => {
+app.post('/api/proctor/dismiss-all', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
   const alerts = db.liveProctorAlerts || [];
   alerts.forEach((a) => {
@@ -5817,7 +6090,7 @@ app.post('/api/proctor/dismiss-all', requireAdmin, (req, res) => {
 // SEMESTER COHORT & STUDENT PROGRESSION MANAGEMENT (ADMIN)
 // ====================================================================
 
-app.get('/api/participants/cohorts', requireAdmin, (req, res) => {
+app.get('/api/participants/cohorts', requirePermission('manage_students'), (req, res) => {
   const db = readDB();
   const participants = db.participants || [];
 
@@ -5838,7 +6111,7 @@ app.get('/api/participants/cohorts', requireAdmin, (req, res) => {
   res.json({ cohorts, totalParticipants: participants.length });
 });
 
-app.post('/api/participants/promote-semester', requireAdmin, (req, res) => {
+app.post('/api/participants/promote-semester', requirePermission('manage_students'), (req, res) => {
   const { studentIds, targetSemester } = req.body;
   if (!targetSemester) {
     return res.status(400).json({ error: 'Target semester is required.' });
@@ -5866,7 +6139,7 @@ app.post('/api/participants/promote-semester', requireAdmin, (req, res) => {
 });
 
 // Outbox / Automated Emails History
-app.get('/api/admin/outbox-emails', requireAdmin, (req, res) => {
+app.get('/api/admin/outbox-emails', requirePermission('approve_registrations', 'manage_students'), (req, res) => {
   const db = readDB();
   res.json(db.emailOutbox || []);
 });
@@ -5925,7 +6198,7 @@ function addDocumentSecurityLog(db, type, details, docId = '', docName = '', sha
 }
 
 // GET /api/documents - List all encrypted documents (Metadata only, Zero plaintext)
-app.get('/api/documents', requireAdmin, (req, res) => {
+app.get('/api/documents', requirePermission('manage_documents'), (req, res) => {
   try {
     const db = readDB();
     const docs = (db.encryptedDocuments || []).map(d => ({
@@ -5950,7 +6223,7 @@ app.get('/api/documents', requireAdmin, (req, res) => {
 });
 
 // POST /api/documents/upload - Automatically encrypts document with AES-256-GCM & SHA-256 hash
-app.post('/api/documents/upload', requireAdmin, (req, res) => {
+app.post('/api/documents/upload', requirePermission('manage_documents'), (req, res) => {
   try {
     const { fileName, mimeType, fileBase64, authorizedRoles, category } = req.body;
 
@@ -6048,7 +6321,7 @@ app.post('/api/documents/upload', requireAdmin, (req, res) => {
 });
 
 // POST /api/documents/:id/verify-integrity - Cryptographically verifies SHA-256 & GCM Auth Tag
-app.post('/api/documents/:id/verify-integrity', requireAdmin, (req, res) => {
+app.post('/api/documents/:id/verify-integrity', requirePermission('manage_documents'), (req, res) => {
   try {
     const db = readDB();
     const doc = (db.encryptedDocuments || []).find(d => d.id === req.params.id);
@@ -6183,7 +6456,7 @@ app.post('/api/documents/:id/decrypt', (req, res) => {
 });
 
 // GET /api/documents/security-logs - Spec 8: Security and cryptographic audit logs
-app.get('/api/documents/security-logs', requireAdmin, (req, res) => {
+app.get('/api/documents/security-logs', requirePermission('manage_documents'), (req, res) => {
   try {
     const db = readDB();
     res.json({ success: true, logs: db.documentSecurityLogs || [] });
@@ -6193,7 +6466,7 @@ app.get('/api/documents/security-logs', requireAdmin, (req, res) => {
 });
 
 // POST /api/documents/:id/simulate-tamper - Simulates tampering by altering 1 byte in ciphertext
-app.post('/api/documents/:id/simulate-tamper', requireAdmin, (req, res) => {
+app.post('/api/documents/:id/simulate-tamper', requirePermission('manage_documents'), (req, res) => {
   try {
     const db = readDB();
     const doc = (db.encryptedDocuments || []).find(d => d.id === req.params.id);
@@ -6220,7 +6493,7 @@ app.post('/api/documents/:id/simulate-tamper', requireAdmin, (req, res) => {
 });
 
 // DELETE /api/documents/:id - Delete encrypted document record
-app.delete('/api/documents/:id', requireAdmin, (req, res) => {
+app.delete('/api/documents/:id', requirePermission('manage_documents'), (req, res) => {
   try {
     const db = readDB();
     if (!db.encryptedDocuments) db.encryptedDocuments = [];
