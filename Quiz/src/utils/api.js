@@ -1523,13 +1523,26 @@ function evaluateLocalQuizAnswer(questionId, selectedOptionIndex) {
   return { success: true, isCorrect, localScore: isCorrect ? 1 : 0 };
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
 export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionIndex) {
   if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
     return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
   }
 
   try {
-    const res = await fetch(`${API_BASE}/quiz/submit-answer`, {
+    const res = await fetchWithTimeout(`${API_BASE}/quiz/submit-answer`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1560,7 +1573,7 @@ export async function apiSkipQuizQuestion(attemptId, questionId) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/quiz/skip-question`, {
+    const res = await fetchWithTimeout(`${API_BASE}/quiz/skip-question`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1580,14 +1593,14 @@ export async function apiFinishQuizAttempt(attemptId) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/quiz/finish`, {
+    const res = await fetchWithTimeout(`${API_BASE}/quiz/finish`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
       body: JSON.stringify({ attemptId }),
-    });
+    }, 8000);
     const data = await safeJson(res);
     if (res.ok && data.success) {
       return data;

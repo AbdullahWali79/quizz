@@ -540,6 +540,31 @@ function getCompetitionAccessStatus(db) {
   };
 }
 
+function questionMatchesSubject(q, sId) {
+  const qSid = (q?.subjectId || '').toLowerCase().trim();
+  const qSName = (q?.subjectName || q?.subject || '').toLowerCase().trim();
+  if (qSid === sId) return true;
+  switch (sId) {
+    case 'pf':
+      return !qSName.includes('object') && !qSName.includes('oop') &&
+        (qSName.includes('programming') || qSName.includes('fundamental'));
+    case 'oop':
+      return qSName.includes('object') || qSName.includes('oop');
+    case 'dsa':
+      return qSName.includes('data structure') || qSName.includes('algorithm');
+    case 'dbms':
+      return qSid === 'db' || qSName.includes('database');
+    case 'cn':
+      return qSid === 'net' || qSName.includes('network');
+    case 'se':
+      return qSName.includes('software');
+    case 'os':
+      return qSName.includes('operating');
+    default:
+      return false;
+  }
+}
+
 function calculateSubjectDistribution(totalCount, subjects, availableQuestions) {
   const count = Number(totalCount);
   if (!count || count < 7) {
@@ -566,24 +591,16 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
   const targetDistribution = {};
   const actualSelection = [];
   const subjectBreakdown = {};
+  const usedIds = new Set();
 
   for (let i = 0; i < subjectIds.length; i++) {
     const sId = subjectIds[i];
     const needed = baseCount + (i < remainder ? 1 : 0);
     targetDistribution[sId] = needed;
 
-    const subjectQuestions = (availableQuestions || []).filter(q => {
-      const qSid = (q.subjectId || '').toLowerCase();
-      const qSName = (q.subjectName || q.subject || '').toLowerCase();
-      return qSid === sId || 
-        (sId === 'pf' && (qSName.includes('programming') || qSName.includes('fundamental') || qSid === 'pf')) ||
-        (sId === 'oop' && (qSName.includes('object') || qSid === 'oop')) ||
-        (sId === 'dsa' && (qSName.includes('data structure') || qSName.includes('algorithm') || qSid === 'dsa')) ||
-        (sId === 'dbms' && (qSName.includes('database') || qSid === 'dbms' || qSid === 'db')) ||
-        (sId === 'cn' && (qSName.includes('network') || qSid === 'cn')) ||
-        (sId === 'se' && (qSName.includes('software') || qSid === 'se')) ||
-        (sId === 'os' && (qSName.includes('operating') || qSid === 'os'));
-    });
+    const subjectQuestions = (availableQuestions || []).filter(
+      (q) => q && q.id && !usedIds.has(q.id) && questionMatchesSubject(q, sId)
+    );
 
     subjectBreakdown[sId] = {
       name: subjectNames[sId],
@@ -601,7 +618,9 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
       };
     }
 
-    actualSelection.push(...subjectQuestions.slice(0, needed));
+    const picked = subjectQuestions.slice(0, needed);
+    picked.forEach((q) => usedIds.add(q.id));
+    actualSelection.push(...picked);
   }
 
   return {
@@ -1063,7 +1082,7 @@ function withDBLock(fn) {
   return next;
 }
 
-function normalizeQuestion(q) {
+function normalizeQuestion(q, fallbackIdx = 0) {
   if (!q) return null;
   const options = Array.isArray(q.options) && q.options.length >= 2
     ? q.options
@@ -1089,7 +1108,7 @@ function normalizeQuestion(q) {
   if (!roundNum) roundNum = 1;
 
   return {
-    id: q.id,
+    id: q.id || `Q-NORM-${fallbackIdx}-${Date.now()}`,
     subjectId: q.subjectId || 'pf',
     subjectName: q.subjectName || q.subject || 'Programming Fundamentals',
     roundNumber: roundNum,
@@ -2941,7 +2960,8 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) =
   const db = readDB();
   const imported = [];
 
-  for (const q of questions) {
+  for (let qIdx = 0; qIdx < questions.length; qIdx++) {
+    const q = questions[qIdx];
     const opts = (Array.isArray(q.options) && q.options.length >= 2)
       ? q.options
       : [q.optionA, q.optionB, q.optionC, q.optionD].filter(Boolean);
@@ -2949,7 +2969,7 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) =
     if (q.question && opts.length >= 2) {
       const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
       imported.push({
-        id: q.id || `Q-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        id: q.id || `Q-${Date.now()}-${qIdx}-${Math.floor(Math.random() * 10000)}`,
         subjectId: q.subjectId || 'cs',
         subjectName: q.subjectName || q.subject || 'General Computer Science',
         roundNumber: rNum,
@@ -3561,7 +3581,14 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   // 3. Resume an unfinished attempt
   const ongoing = mine.find((a) => a.status === 'in_progress');
   if (ongoing) {
-    if (now < new Date(ongoing.expiresAt).getTime()) {
+    const ongoingQs = ongoing.allocatedQuestions || [];
+    const answeredIds = new Set((ongoing.answers || []).map((a) => a.questionId));
+    const allAnswered = ongoingQs.length > 0 && ongoingQs.every((q) => answeredIds.has(q.id));
+    if (allAnswered) {
+      finalizeAttemptResult(db, ongoing, studentId);
+      await persistDB(db, { snapshotOnly: true });
+    } else if (now < new Date(ongoing.expiresAt).getTime()) {
+      const nextIdx = ongoingQs.findIndex((q) => !answeredIds.has(q.id));
       return res.json({
         success: true,
         attempt: {
@@ -3570,16 +3597,17 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
           quizTitle: quiz.title,
           roundNumber: 1,
           expiresAt: ongoing.expiresAt,
-          questions: ongoing.allocatedQuestions,
-          submittedCount: (ongoing.answers || []).length,
+          questions: ongoingQs,
+          submittedCount: nextIdx >= 0 ? nextIdx : (ongoing.answers || []).length,
           timeLimitSeconds: perQ,
           isRetake: Boolean(ongoing.isRetake),
         },
       });
+    } else {
+      ongoing.status = (ongoing.answers || []).length > 0 ? 'timed_out' : 'abandoned';
+      ongoing.finishedAt = new Date().toISOString();
+      writeDB(db);
     }
-    ongoing.status = (ongoing.answers || []).length > 0 ? 'timed_out' : 'abandoned';
-    ongoing.finishedAt = new Date().toISOString();
-    writeDB(db);
   }
 
   // 4. One attempt per quiz while it is live; a retake (or a missed quiz) needs admin approval
@@ -3610,10 +3638,28 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   }
 
   // 5. Questions of this quiz (answers are never sent to the client)
+  // Deduplicate by question ID so an existing quiz with overlapping subject tags never repeats a question
   const bank = db.questions || [];
-  const selected = (quiz.questionIds || [])
-    .map((id) => bank.find((q) => q.id === id) || (quiz.questions || []).find((q) => q.id === id))
-    .filter(Boolean);
+  const seenQIds = new Set();
+  const selected = [];
+  for (const id of (quiz.questionIds || [])) {
+    if (!id || seenQIds.has(id)) continue;
+    const match = bank.find((q) => q.id === id) || (quiz.questions || []).find((q) => q.id === id);
+    if (match) {
+      seenQIds.add(match.id);
+      selected.push(match);
+    }
+  }
+  const targetCount = (quiz.questionIds || []).length;
+  if (selected.length < targetCount) {
+    for (const q of bank) {
+      if (selected.length >= targetCount) break;
+      if (q && q.id && q.isActive !== false && !seenQIds.has(q.id)) {
+        seenQIds.add(q.id);
+        selected.push(q);
+      }
+    }
+  }
   if (selected.length === 0) {
     return res.status(500).json({ error: 'This quiz has no questions. Please contact the administrator.' });
   }
@@ -3791,27 +3837,53 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
   });
 });
 
+async function findAttemptForStudent(attemptId, studentId) {
+  let db = readDB();
+  let attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+  if (!attempt && getSupabaseServerClient()) {
+    await refreshFromSupabase({ force: true });
+    db = readDB();
+    attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+  }
+  return { db, attempt };
+}
+
+function finalizeAttemptResult(db, attempt, studentId) {
+  if (attempt.status !== 'terminated') {
+    attempt.status = 'completed';
+  }
+  attempt.finishedAt = attempt.finishedAt || new Date().toISOString();
+
+  const results = db.results || [];
+  const rIndex = results.findIndex(
+    (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
+  );
+  const resultRecord = {
+    studentId,
+    studentName: attempt.studentName,
+    quizId: attempt.quizId || null,
+    roundNumber: attempt.roundNumber,
+    score: attempt.score,
+    completedAt: attempt.finishedAt,
+    isQualified: false,
+    isPublished: true,
+  };
+  if (rIndex >= 0) results[rIndex] = resultRecord;
+  else results.push(resultRecord);
+  db.results = results;
+}
+
 // Submit Answer (Atomic Server Evaluation with Mutex Lock to prevent concurrency overwrites)
 app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId, questionId, selectedOptionIndex } = req.body;
+    const { attemptId, questionId, selectedOptionIndex } = req.body || {};
     const studentId = req.user.studentId;
 
     if (!attemptId || !questionId || selectedOptionIndex === undefined) {
       return res.status(400).json({ error: 'Attempt ID, Question ID, and selected option index are required.' });
     }
 
-    let db = readDB();
-
-    let attempts = db.attempts || [];
-    let attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
-
-    if (!attempt && getSupabaseServerClient()) {
-      await refreshFromSupabase({ force: true });
-      db = readDB();
-      attempts = db.attempts || [];
-      attempt = attempts.find((a) => a.id === attemptId && a.studentId === studentId);
-    }
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
 
     if (!attempt) {
       return res.status(404).json({ error: 'Quiz attempt session not found or ownership mismatch.' });
@@ -3890,30 +3962,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     // If all questions answered, auto-finalize attempt
     const isFinished = attempt.answers.length >= attempt.allocatedQuestionIds.length;
     if (isFinished) {
-      attempt.status = 'completed';
-      attempt.finishedAt = new Date().toISOString();
-
-      // Upsert into verified Results table
-      const results = db.results || [];
-      const rIndex = results.findIndex(
-        (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
-      );
-      const resultRecord = {
-        studentId,
-        studentName: attempt.studentName,
-        quizId: attempt.quizId || null,
-        roundNumber: attempt.roundNumber,
-        score: attempt.score,
-        completedAt: attempt.finishedAt,
-        isQualified: false, // will be computed in qualification phase
-        isPublished: true,
-      };
-      if (rIndex >= 0) {
-        results[rIndex] = resultRecord;
-      } else {
-        results.push(resultRecord);
-      }
-      db.results = results;
+      finalizeAttemptResult(db, attempt, studentId);
     }
 
     await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
@@ -3931,21 +3980,23 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
   });
 });
 
-// Skip Question (Round 3 / Practice with Concurrency Lock)
+// Skip Question (With Concurrency Lock and Auto-Finalization on Last Question)
 app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId, questionId } = req.body;
+    const { attemptId, questionId } = req.body || {};
     const studentId = req.user.studentId;
 
-    let db = readDB();
-    let attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
-    if (!attempt && getSupabaseServerClient()) {
-      await refreshFromSupabase({ force: true });
-      db = readDB();
-      attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    if (!attemptId || !questionId) {
+      return res.status(400).json({ error: 'Attempt ID and Question ID are required.' });
     }
+
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
     if (!attempt || attempt.status !== 'in_progress') {
       return res.status(400).json({ error: 'Active attempt not found.' });
+    }
+
+    if (Array.isArray(attempt.allocatedQuestionIds) && !attempt.allocatedQuestionIds.includes(questionId)) {
+      return res.status(400).json({ error: 'Invalid question: Does not belong to your allocated attempt set.' });
     }
 
     const existing = (attempt.answers || []).find((a) => a.questionId === questionId);
@@ -3963,9 +4014,21 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     };
 
     attempt.answers = [...(attempt.answers || []), skipRecord];
+    const totalQuestions = (attempt.allocatedQuestionIds || attempt.allocatedQuestions || []).length;
+    const isFinished = totalQuestions > 0 && attempt.answers.length >= totalQuestions;
+    if (isFinished) {
+      finalizeAttemptResult(db, attempt, studentId);
+    }
     await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
 
-    res.json({ success: true, skipped: true, totalRecorded: attempt.answers.length });
+    res.json({
+      success: true,
+      skipped: true,
+      totalRecorded: attempt.answers.length,
+      totalQuestions,
+      isFinished,
+      currentScore: attempt.score,
+    });
   }).catch((err) => {
     console.error('Error skipping question with lock:', err);
     res.status(500).json({ error: 'Server error processing question skip.' });
@@ -3975,35 +4038,17 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
 // Finalize Attempt with Concurrency Lock
 app.post('/api/quiz/finish', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId } = req.body;
+    const { attemptId } = req.body || {};
     const studentId = req.user.studentId;
 
-    const db = readDB();
-    const attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    if (!attemptId) {
+      return res.status(400).json({ error: 'Attempt ID is required.' });
+    }
+
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
     if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
 
-    attempt.status = 'completed';
-    attempt.finishedAt = new Date().toISOString();
-
-    // Record into results
-    const results = db.results || [];
-    const rIndex = results.findIndex(
-      (r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber && isSameQuiz(r, attempt.quizId)
-    );
-    const resultRecord = {
-      studentId,
-      studentName: attempt.studentName,
-      quizId: attempt.quizId || null,
-      roundNumber: attempt.roundNumber,
-      score: attempt.score,
-      completedAt: attempt.finishedAt,
-      isQualified: false,
-      isPublished: true,
-    };
-    if (rIndex >= 0) results[rIndex] = resultRecord;
-    else results.push(resultRecord);
-    db.results = results;
-
+    finalizeAttemptResult(db, attempt, studentId);
     await persistDB(db, { snapshotOnly: true });
 
     const answers = attempt.answers || [];
@@ -4015,7 +4060,7 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
     res.json({
       success: true,
       finalScore: attempt.score,
-      status: 'completed',
+      status: attempt.status,
       correctCount,
       incorrectCount,
       skippedCount,

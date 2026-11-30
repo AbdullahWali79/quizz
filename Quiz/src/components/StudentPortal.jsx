@@ -840,21 +840,22 @@ export default function StudentPortal({
   useEffect(() => {
     if (!activeQuizAttempt || isDisqualified) return;
     const limit = activeQuizAttempt.timeLimitSeconds || 15;
+    let remaining = limit;
     setQuizTimeRemaining(limit);
 
     const timer = setInterval(() => {
-      setQuizTimeRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          setTimeout(() => autoAdvanceRef.current && autoAdvanceRef.current(), 0);
-          return 0;
-        }
-        return prev - 1;
-      });
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setQuizTimeRemaining(0);
+        if (autoAdvanceRef.current) autoAdvanceRef.current();
+      } else {
+        setQuizTimeRemaining(remaining);
+      }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [activeQuizAttempt, currentQIndex, isDisqualified]);
+  }, [activeQuizAttempt?.id, currentQIndex, isDisqualified]);
 
   // One-click quick login for testing/demo
   const handleQuickLogin = (demoStudentId, demoPassword = 'Student@123') => {
@@ -1234,9 +1235,10 @@ export default function StudentPortal({
   const handleSubmitAnswer = async () => {
     if (selectedOption === null || !activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
-    if (!currentQ || answeredQuestionIdsRef.current.has(currentQ.id)) return;
+    const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
+    if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
 
-    answeredQuestionIdsRef.current.add(currentQ.id);
+    answeredQuestionIdsRef.current.add(stepKey);
     const attemptId = activeQuizAttempt.id;
     const questionId = currentQ.id;
     const chosenOption = selectedOption;
@@ -1290,9 +1292,10 @@ export default function StudentPortal({
   const handleSkipQuestion = async () => {
     if (!activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
-    if (!currentQ || answeredQuestionIdsRef.current.has(currentQ.id)) return;
+    const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
+    if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
 
-    answeredQuestionIdsRef.current.add(currentQ.id);
+    answeredQuestionIdsRef.current.add(stepKey);
     const attemptId = activeQuizAttempt.id;
     const questionId = currentQ.id;
     const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
@@ -3229,9 +3232,9 @@ export default function StudentPortal({
                         type="button"
                         onClick={handleSkipQuestion}
                         disabled={isSubmittingAnswer}
-                        className="px-4 py-2.5 rounded-xl border-2 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-xs font-black transition-colors duration-150 cursor-pointer"
+                        className="px-4 py-2.5 rounded-xl border-2 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-black transition-colors duration-150 cursor-pointer"
                       >
-                        Skip Question (0 pts)
+                        {isSubmittingAnswer ? 'Finalizing...' : 'Skip Question (0 pts)'}
                       </button>
                       <button
                         type="button"

@@ -468,30 +468,47 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
     os: "Operating Systems"
   };
 
+  const matchesSubject = (q, sId) => {
+    const qSid = (q?.subjectId || '').toLowerCase().trim();
+    const qSName = (q?.subjectName || q?.subject || '').toLowerCase().trim();
+    if (qSid === sId) return true;
+    switch (sId) {
+      case 'pf':
+        return !qSName.includes('object') && !qSName.includes('oop') &&
+          (qSName.includes('programming') || qSName.includes('fundamental'));
+      case 'oop':
+        return qSName.includes('object') || qSName.includes('oop');
+      case 'dsa':
+        return qSName.includes('data structure') || qSName.includes('algorithm');
+      case 'dbms':
+        return qSid === 'db' || qSName.includes('database');
+      case 'cn':
+        return qSid === 'net' || qSName.includes('network');
+      case 'se':
+        return qSName.includes('software');
+      case 'os':
+        return qSName.includes('operating');
+      default:
+        return false;
+    }
+  };
+
   const baseCount = Math.floor(count / 7);
   const remainder = count % 7;
 
   const targetDistribution = {};
   const actualSelection = [];
   const subjectBreakdown = {};
+  const usedIds = new Set();
 
   for (let i = 0; i < subjectIds.length; i++) {
     const sId = subjectIds[i];
     const needed = baseCount + (i < remainder ? 1 : 0);
     targetDistribution[sId] = needed;
 
-    const subjectQuestions = (availableQuestions || []).filter(q => {
-      const qSid = (q.subjectId || '').toLowerCase();
-      const qSName = (q.subjectName || q.subject || '').toLowerCase();
-      return qSid === sId || 
-        (sId === 'pf' && (qSName.includes('programming') || qSName.includes('fundamental') || qSid === 'pf')) ||
-        (sId === 'oop' && (qSName.includes('object') || qSid === 'oop')) ||
-        (sId === 'dsa' && (qSName.includes('data structure') || qSName.includes('algorithm') || qSid === 'dsa')) ||
-        (sId === 'dbms' && (qSName.includes('database') || qSid === 'dbms' || qSid === 'db')) ||
-        (sId === 'cn' && (qSName.includes('network') || qSid === 'cn')) ||
-        (sId === 'se' && (qSName.includes('software') || qSid === 'se')) ||
-        (sId === 'os' && (qSName.includes('operating') || qSid === 'os'));
-    });
+    const subjectQuestions = (availableQuestions || []).filter(
+      (q) => q && !usedIds.has(q.id) && matchesSubject(q, sId)
+    );
 
     subjectBreakdown[sId] = {
       name: subjectNames[sId],
@@ -509,7 +526,9 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
       };
     }
 
-    actualSelection.push(...subjectQuestions.slice(0, needed));
+    const picked = subjectQuestions.slice(0, needed);
+    picked.forEach((q) => { if (q.id) usedIds.add(q.id); });
+    actualSelection.push(...picked);
   }
 
   return {
