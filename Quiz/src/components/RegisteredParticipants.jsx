@@ -36,11 +36,19 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
 
   const handleDelete = async (id, name) => {
     if (window.confirm(`Are you sure you want to remove participant "${name}" from the list?`)) {
+      const target = participants.find((p) => p.id === id);
+      let res;
       try {
-        await apiDeleteParticipant(id);
-      } catch {}
-      const updated = deleteParticipant(id);
-      setParticipants(updated);
+        res = await apiDeleteParticipant(id, target?.studentId);
+      } catch (err) {
+        res = { success: false, error: err.message };
+      }
+      if (!res || !res.success) {
+        window.alert(res?.error || 'Failed to remove participant. Please try again.');
+        return;
+      }
+      deleteParticipant(id);
+      setParticipants((prev) => prev.filter((p) => p.id !== id));
     }
   };
 

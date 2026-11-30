@@ -727,10 +727,18 @@ export default function AdminPanel({
   // Participant deletion
   const handleDeleteParticipant = async (p) => {
     if (!window.confirm(`Delete candidate "${p.fullName}" (${p.studentId}) from registered roster?`)) return;
+    let res;
     try {
-      await apiDeleteParticipant(p.id);
-    } catch {}
-    syncParticipants(deleteParticipants([p.id]));
+      res = await apiDeleteParticipant(p.id, p.studentId);
+    } catch (err) {
+      res = { success: false, error: err.message };
+    }
+    if (!res || !res.success) {
+      window.alert(res?.error || 'Failed to delete candidate. Please try again.');
+      return;
+    }
+    deleteParticipants([p.id]);
+    syncParticipants(participants.filter((x) => x.id !== p.id && x.studentId !== p.studentId));
   };
 
   const handleDeleteAllParticipants = async () => {
@@ -793,10 +801,18 @@ export default function AdminPanel({
         department: newParticipant.department,
         semester: newParticipant.semester,
       };
+      let res;
       try {
-        await apiUpdateParticipant(editingId, updatedFields);
-      } catch {}
-      syncParticipants(updateParticipant(editingId, updatedFields));
+        res = await apiUpdateParticipant(editingId, updatedFields);
+      } catch (err) {
+        res = { success: false, error: err.message };
+      }
+      if (!res || !res.success) {
+        setStudentError(res?.error || 'Failed to update candidate. Please try again.');
+        return;
+      }
+      updateParticipant(editingId, updatedFields);
+      syncParticipants(participants.map((x) => (x.id === editingId ? { ...x, ...updatedFields } : x)));
     } else {
       const record = {
         id: generateParticipantId(participants),

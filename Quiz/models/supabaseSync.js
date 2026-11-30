@@ -110,21 +110,18 @@ export async function syncDbToSupabase(db) {
 
   try {
     // 1. Persist master backup snapshot
+    // Note: Supabase query builders are thenables without .catch(); errors come back in the result.
     await client
       .from('app_state_backup')
       .upsert({
         key: 'latest_full_snapshot',
         data: db,
         updated_at: new Date().toISOString()
-      }, { onConflict: 'key' }).catch(() => {});
+      }, { onConflict: 'key' });
 
-    // 2. Sync participants table if present
-    if (Array.isArray(db.participants) && db.participants.length > 0) {
-      const rows = db.participants.map(mapParticipantToSupabaseRow).filter(Boolean);
-      // Sync top 20 latest participants for fast responsiveness
-      const recent = rows.slice(0, 20);
-      await client.from('participants').upsert(recent, { onConflict: 'id' }).catch(() => {});
-    }
+    // Participants are NOT bulk-upserted here: each server instance's in-memory copy can be stale,
+    // and re-upserting it would revert admin edits and resurrect deleted students.
+    // Individual participant writes go through syncParticipantToSupabase().
 
     // 3. Sync dynamic competition settings (buzzer state, details) for real-time listeners
     if (db.buzzerState) {
@@ -134,7 +131,7 @@ export async function syncDbToSupabase(db) {
           key: 'buzzer_state',
           value: db.buzzerState,
           updated_at: new Date().toISOString()
-        }, { onConflict: 'key' }).catch(() => {});
+        }, { onConflict: 'key' });
     }
 
     if (db.details) {
@@ -144,7 +141,7 @@ export async function syncDbToSupabase(db) {
           key: 'details',
           value: db.details,
           updated_at: new Date().toISOString()
-        }, { onConflict: 'key' }).catch(() => {});
+        }, { onConflict: 'key' });
     }
   } catch (err) {
     // Silent fail in background so requests aren't blocked

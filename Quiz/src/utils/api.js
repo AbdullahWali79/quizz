@@ -44,6 +44,79 @@ import { supabase } from './supabase';
 
 const API_BASE = '/api';
 
+// Students the admin deleted. Stale copies (bundled seed data, cold serverless instances,
+// localStorage) can still contain them, so they are filtered out of every merged list.
+const DELETED_PARTICIPANTS_KEY = 'bob_deleted_participants';
+
+// Returns a Map of ID (upper-case) -> deletion time in ms
+const getDeletedParticipantKeys = () => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(DELETED_PARTICIPANTS_KEY) || '{}');
+    const entries = stored && typeof stored === 'object' && !Array.isArray(stored) ? Object.entries(stored) : [];
+    return new Map(entries.map(([k, t]) => [k, Number(t) || 0]));
+  } catch {
+    return new Map();
+  }
+};
+
+const markParticipantDeleted = (...keys) => {
+  try {
+    const map = getDeletedParticipantKeys();
+    const now = Date.now();
+    keys.filter(Boolean).forEach((k) => map.set(String(k).toUpperCase().trim(), now));
+    localStorage.setItem(DELETED_PARTICIPANTS_KEY, JSON.stringify(Object.fromEntries(map)));
+  } catch {}
+};
+
+// Write the browser's cached participant list (same key as storage.js STORAGE_KEYS.PARTICIPANTS)
+const saveStoredParticipants = (list) => {
+  try {
+    localStorage.setItem('bob_registered_participants_v2', JSON.stringify(list || []));
+  } catch {}
+};
+
+const notifyParticipantsChanged = () => {
+  try {
+    localStorage.setItem('bob_participants_updated', Date.now().toString());
+    window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+  } catch {}
+};
+
+// A record counts as deleted only if it was registered before the admin deleted that ID,
+// so a new student who later gets the same ID is still shown.
+const isParticipantDeleted = (p, deletedMap = getDeletedParticipantKeys()) => {
+  if (!p || deletedMap.size === 0) return false;
+  const registeredAt = new Date(p.registeredAt || 0).getTime() || 0;
+  return [p.id, p.studentId].filter(Boolean).some((k) => {
+    const deletedAt = deletedMap.get(String(k).toUpperCase().trim());
+    return deletedAt !== undefined && registeredAt <= deletedAt;
+  });
+};
+
+// Map a Supabase participants row to the app's participant shape.
+// Columns are authoritative; raw_data (a snapshot taken at registration) only fills gaps.
+const mapSupabaseParticipantRow = (row) => ({
+  ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {}),
+  id: row.id,
+  studentId: row.student_id || row.id,
+  fullName: row.full_name,
+  email: row.email,
+  phone: row.phone,
+  mobile: row.phone,
+  department: row.department,
+  degreeProgram: row.degree_program,
+  semester: row.semester,
+  universityName: row.university_name,
+  campus: row.campus,
+  region: row.region,
+  registrationStatus: row.registration_status,
+  status: row.status,
+  role: row.role,
+  rulesAccepted: row.rules_accepted,
+  registeredAt: row.registered_at,
+  adminNotes: row.admin_notes,
+});
+
 /**
  * Direct client-side sync to Supabase participants table
  * Guarantees student registration reaches cloud database even in static/serverless Vercel hosting
@@ -547,14 +620,15 @@ export async function apiGetParticipants() {
     } catch {}
     if (res && res.ok) {
       const data = await safeJson(res);
-      if (Array.isArray(data)) return data;
-      if (data && Array.isArray(data.participants)) return data.participants;
+      const deleted = getDeletedParticipantKeys();
+      if (Array.isArray(data)) return data.filter((p) => !isParticipantDeleted(p, deleted));
+      if (data && Array.isArray(data.participants)) return data.participants.filter((p) => !isParticipantDeleted(p, deleted));
     }
     const localList = getStoredParticipants() || [];
-    return localList;
+    return localList.filter((p) => !isParticipantDeleted(p));
   } catch {
     const localList = getStoredParticipants() || [];
-    return localList;
+    return localList.filter((p) => !isParticipantDeleted(p));
   }
 }
 
@@ -565,6 +639,7 @@ export async function apiRegisterParticipant(formData) {
 export async function apiGetRegistrations(filters = {}) {
   const combined = [];
   const seen = new Set();
+  const deleted = getDeletedParticipantKeys();
 
   // 1. Direct authoritative Supabase cloud query
   if (supabase) {
@@ -576,27 +651,7 @@ export async function apiGetRegistrations(filters = {}) {
 
       if (!error && Array.isArray(supaRows) && supaRows.length > 0) {
         for (const row of supaRows) {
-          const item = {
-            id: row.id,
-            studentId: row.student_id || row.id,
-            fullName: row.full_name,
-            email: row.email,
-            phone: row.phone,
-            mobile: row.phone,
-            department: row.department,
-            degreeProgram: row.degree_program,
-            semester: row.semester,
-            universityName: row.university_name,
-            campus: row.campus,
-            region: row.region,
-            registrationStatus: row.registration_status,
-            status: row.status,
-            role: row.role,
-            rulesAccepted: row.rules_accepted,
-            registeredAt: row.registered_at,
-            adminNotes: row.admin_notes,
-            ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {})
-          };
+          const item = mapSupabaseParticipantRow(row);
           const key = (item.studentId || item.id || item.email || '').toUpperCase().trim();
           if (key && !seen.has(key)) {
             seen.add(key);
@@ -619,6 +674,7 @@ export async function apiGetRegistrations(filters = {}) {
       const data = await safeJson(res);
       const list = Array.isArray(data) ? data : (data && Array.isArray(data.participants) ? data.participants : []);
       for (const item of list) {
+        if (isParticipantDeleted(item, deleted)) continue;
         const key = (item.studentId || item.id || item.email || '').toUpperCase().trim();
         if (key && !seen.has(key)) {
           seen.add(key);
@@ -631,7 +687,7 @@ export async function apiGetRegistrations(filters = {}) {
   // 3. Fallback to LocalStorage if both cloud and server are unreachable
   if (combined.length === 0) {
     const local = getStoredParticipants() || [];
-    return local;
+    return local.filter((p) => !isParticipantDeleted(p, deleted));
   }
 
   return combined;
@@ -731,58 +787,184 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
 
 export async function apiUpdateParticipant(id, changes) {
   const rawId = String(id || '').trim();
+  if (!rawId) return { success: false, error: 'Missing participant id.' };
+
+  // Only send editable profile fields (never ids, passwords or database internals)
+  const editable = ['fullName', 'studentId', 'email', 'phone', 'mobile', 'department', 'degreeProgram', 'semester',
+    'universityName', 'campus', 'region', 'registrationStatus', 'status', 'adminNotes'];
+  const cleanChanges = {};
+  for (const key of editable) {
+    if (changes && changes[key] !== undefined && changes[key] !== null) {
+      cleanChanges[key] = typeof changes[key] === 'string' ? changes[key].trim() : changes[key];
+    }
+  }
+  if ('fullName' in cleanChanges && !cleanChanges.fullName) {
+    return { success: false, error: 'Full name cannot be empty.' };
+  }
+  if (cleanChanges.phone && !cleanChanges.mobile) cleanChanges.mobile = cleanChanges.phone;
+
+  // 1. Supabase (what the admin console reads first)
+  let supabaseOk = false;
+  let supabaseError = '';
   if (supabase) {
     try {
-      const supaChanges = {};
-      if (changes.fullName) supaChanges.full_name = changes.fullName;
-      if (changes.email) supaChanges.email = changes.email;
-      if (changes.phone || changes.mobile) supaChanges.phone = changes.phone || changes.mobile;
-      if (changes.department) supaChanges.department = changes.department;
-      if (changes.degreeProgram) supaChanges.degree_program = changes.degreeProgram;
-      if (changes.semester) supaChanges.semester = changes.semester;
-      if (changes.universityName) supaChanges.university_name = changes.universityName;
-      if (changes.campus) supaChanges.campus = changes.campus;
-      if (changes.registrationStatus) supaChanges.registration_status = changes.registrationStatus;
-      if (changes.status) supaChanges.status = changes.status;
-      if (changes.adminNotes) supaChanges.admin_notes = changes.adminNotes;
-      supaChanges.updated_at = new Date().toISOString();
+      const supaChanges = { updated_at: new Date().toISOString() };
+      if (cleanChanges.fullName) supaChanges.full_name = cleanChanges.fullName;
+      if (cleanChanges.studentId) supaChanges.student_id = cleanChanges.studentId;
+      if ('email' in cleanChanges) supaChanges.email = cleanChanges.email || null;
+      if ('phone' in cleanChanges) supaChanges.phone = cleanChanges.phone || null;
+      if (cleanChanges.department) supaChanges.department = cleanChanges.department;
+      if (cleanChanges.degreeProgram) supaChanges.degree_program = cleanChanges.degreeProgram;
+      if (cleanChanges.semester) supaChanges.semester = cleanChanges.semester;
+      if (cleanChanges.universityName) supaChanges.university_name = cleanChanges.universityName;
+      if (cleanChanges.campus) supaChanges.campus = cleanChanges.campus;
+      if (cleanChanges.region) supaChanges.region = cleanChanges.region;
+      if (cleanChanges.registrationStatus) supaChanges.registration_status = cleanChanges.registrationStatus;
+      if (cleanChanges.status) supaChanges.status = cleanChanges.status;
+      if ('adminNotes' in cleanChanges) supaChanges.admin_notes = cleanChanges.adminNotes || null;
 
-      await supabase.from('participants').update(supaChanges).or(`id.eq.${rawId},student_id.eq.${rawId}`);
-    } catch {}
+      // Also update the raw_data snapshot, otherwise the old values in it come back on reload
+      const { data: rows, error: selectError } = await supabase
+        .from('participants')
+        .select('id, raw_data')
+        .or(`id.eq.${rawId},student_id.eq.${rawId}`);
+      if (selectError) supabaseError = selectError.message;
+
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const rawData = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+        const { data: updated, error } = await supabase
+          .from('participants')
+          .update({ ...supaChanges, raw_data: { ...rawData, ...cleanChanges } })
+          .eq('id', row.id)
+          .select('id');
+        if (error) {
+          supabaseError = error.message;
+        } else if (Array.isArray(updated) && updated.length > 0) {
+          supabaseOk = true;
+        } else {
+          supabaseError = 'Supabase did not update the row (check the participants RLS policy).';
+        }
+      }
+    } catch (err) {
+      supabaseError = err.message;
+    }
   }
+
+  // 2. Express server (in-memory / MongoDB copy)
+  let serverOk = false;
+  let serverError = '';
+  let serverParticipant = null;
   try {
-    const res = await fetch(`${API_BASE}/participants/${rawId}`, {
+    const res = await fetch(`${API_BASE}/participants/${encodeURIComponent(rawId)}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`,
       },
-      body: JSON.stringify(changes),
+      body: JSON.stringify(cleanChanges),
     });
     const data = await safeJson(res);
-    return { success: true, participant: data.participant || changes };
+    if (res.ok && data && data.success !== false) {
+      serverOk = true;
+      serverParticipant = data.participant || null;
+    } else {
+      serverError = (data && data.error) || `Server responded ${res.status}`;
+    }
   } catch (err) {
-    return { success: true, participant: changes };
+    serverError = err.message;
   }
+
+  // 3. Browser cache
+  try {
+    const local = getStoredParticipants() || [];
+    if (local.some((p) => p && (p.id === rawId || p.studentId === rawId))) {
+      saveStoredParticipants(local.map((p) =>
+        p && (p.id === rawId || p.studentId === rawId) ? { ...p, ...cleanChanges } : p
+      ));
+    }
+  } catch {}
+  notifyParticipantsChanged();
+
+  if (supabaseOk || serverOk) {
+    return { success: true, participant: serverParticipant || { id: rawId, ...cleanChanges } };
+  }
+  return {
+    success: false,
+    error: `Could not update participant. ${supabaseError || serverError || 'Participant not found.'}`.trim(),
+  };
 }
 
-export async function apiDeleteParticipant(id) {
+export async function apiDeleteParticipant(id, studentId) {
   const rawId = String(id || '').trim();
+  const rawStudentId = String(studentId || '').trim();
+  if (!rawId && !rawStudentId) return { success: false, error: 'Missing participant id.' };
+  const ids = [...new Set([rawId, rawStudentId].filter(Boolean))];
+  const list = ids.join(',');
+
+  // 1. Supabase
+  let supabaseOk = false;
+  let supabaseError = '';
   if (supabase) {
     try {
-      await supabase.from('participants').delete().or(`id.eq.${rawId},student_id.eq.${rawId}`);
-    } catch {}
+      const { error } = await supabase
+        .from('participants')
+        .delete()
+        .or(`id.in.(${list}),student_id.in.(${list})`);
+      if (error) {
+        supabaseError = error.message;
+      } else {
+        // RLS can silently skip a delete, so confirm the row is really gone
+        const { data: remaining } = await supabase
+          .from('participants')
+          .select('id')
+          .or(`id.in.(${list}),student_id.in.(${list})`);
+        if (Array.isArray(remaining) && remaining.length > 0) {
+          supabaseError = 'Supabase did not delete the row (check the participants RLS policy).';
+        } else {
+          supabaseOk = true;
+        }
+      }
+    } catch (err) {
+      supabaseError = err.message;
+    }
   }
+
+  // 2. Express server (in-memory / MongoDB copy)
+  let serverOk = false;
+  let serverError = '';
+  for (const target of ids) {
+    try {
+      const res = await fetch(`${API_BASE}/participants/${encodeURIComponent(target)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
+      });
+      const data = await safeJson(res);
+      if (res.ok && data && data.success !== false) {
+        serverOk = true;
+      } else {
+        serverError = (data && data.error) || `Server responded ${res.status}`;
+      }
+    } catch (err) {
+      serverError = err.message;
+    }
+  }
+
+  if (!supabaseOk && !serverOk) {
+    return { success: false, error: `Could not delete participant. ${supabaseError || serverError}`.trim() };
+  }
+
+  // 3. Remember the deletion so stale copies (seed data, cold server instances) can't bring it back,
+  //    and drop it from the browser cache
+  markParticipantDeleted(...ids);
   try {
-    const res = await fetch(`${API_BASE}/participants/${rawId}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
-    });
-    const data = await safeJson(res);
-    return { success: true, message: data?.message || 'Deleted' };
-  } catch (err) {
-    return { success: true, message: 'Deleted' };
-  }
+    const idSet = new Set(ids);
+    saveStoredParticipants((getStoredParticipants() || []).filter(
+      (p) => p && !idSet.has(p.id) && !idSet.has(p.studentId)
+    ));
+  } catch {}
+  notifyParticipantsChanged();
+
+  return { success: true, message: 'Participant deleted.' };
 }
 
 export async function apiDeleteAllParticipants() {

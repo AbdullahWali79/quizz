@@ -11,6 +11,7 @@ import {
   isMongoDBConnected,
   syncDbToMongoDB,
   loadDbFromMongoDB,
+  ParticipantModel,
 } from './models/mongodb.js';
 import {
   syncDbToSupabase,
@@ -2033,46 +2034,168 @@ app.patch('/api/participants/status', requireAdmin, handleUpdateRegistrationStat
 app.post('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
 
 // Update Permitted Participant Information
-app.put('/api/participants/:id', requireAdmin, (req, res) => {
-  const { id } = req.params;
-  const changes = req.body;
-  const db = readDB();
-  const participants = db.participants || [];
+const participantMatchesId = (p, cleanId) =>
+  Boolean(p) && (
+    (p.id && String(p.id).trim().toLowerCase() === cleanId) ||
+    (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
+  );
 
-  const index = participants.findIndex((p) => p.id === id || p.studentId === id);
-  if (index === -1) {
-    return res.status(404).json({ error: 'Candidate not found.' });
+// Locate a participant in memory, then MongoDB, then Supabase (serverless instances may not have it cached)
+async function findParticipantForAdmin(db, rawId) {
+  const cleanId = String(rawId || '').trim().toLowerCase();
+  const participants = db.participants || (db.participants = []);
+  let index = participants.findIndex((p) => participantMatchesId(p, cleanId));
+  if (index !== -1) return index;
+
+  if (isMongoDBConnected()) {
+    try {
+      const doc = await ParticipantModel.findOne({
+        $or: [{ id: rawId }, { studentId: rawId }]
+      }).lean();
+      if (doc) {
+        const clean = { ...doc };
+        delete clean._id;
+        delete clean.__v;
+        participants.unshift(clean);
+        return 0;
+      }
+    } catch {}
   }
+
+  const supaClient = getSupabaseServerClient();
+  if (supaClient) {
+    try {
+      const { data: rows } = await supaClient
+        .from('participants')
+        .select('*')
+        .or(`id.eq.${rawId},student_id.eq.${rawId}`)
+        .limit(1);
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (row) {
+        participants.unshift({
+          ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {}),
+          id: row.id,
+          studentId: row.student_id || row.id,
+          fullName: row.full_name,
+          email: row.email,
+          phone: row.phone,
+          mobile: row.phone,
+          department: row.department,
+          degreeProgram: row.degree_program,
+          semester: row.semester,
+          universityName: row.university_name,
+          campus: row.campus,
+          region: row.region,
+          passwordHash: row.password_hash || (row.raw_data && row.raw_data.passwordHash) || undefined,
+          registrationStatus: row.registration_status,
+          status: row.status,
+          role: row.role,
+          rulesAccepted: row.rules_accepted,
+          registeredAt: row.registered_at,
+          adminNotes: row.admin_notes,
+        });
+        return 0;
+      }
+    } catch {}
+  }
+  return -1;
+}
+
+// Update Permitted Participant Information
+app.put('/api/participants/:id', requireAdmin, async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const changes = { ...(req.body || {}) };
+  const db = readDB();
+
+  const index = await findParticipantForAdmin(db, id);
+  if (index === -1) {
+    return res.status(404).json({ success: false, error: 'Candidate not found.' });
+  }
+  const participants = db.participants;
+  const previous = participants[index];
 
   // Prevent changing ID or password directly via this endpoint
   delete changes.id;
   delete changes.passwordHash;
+  delete changes._id;
+  delete changes.__v;
+  if (changes.phone && !changes.mobile) changes.mobile = changes.phone;
 
-  participants[index] = { ...participants[index], ...changes, updatedAt: new Date().toISOString() };
+  participants[index] = { ...previous, ...changes, updatedAt: new Date().toISOString() };
   db.participants = participants;
-  writeDB(db);
-  syncParticipantToSupabase(participants[index]).catch(() => {});
+  await persistDB(db);
+
+  const supaOk = await syncParticipantToSupabase(participants[index]);
+
+  if (isMongoDBConnected()) {
+    try {
+      await ParticipantModel.findOneAndUpdate(
+        { studentId: previous.studentId },
+        { $set: participants[index] },
+        { upsert: true }
+      );
+    } catch (err) {
+      console.warn('Mongo participant info update error:', err.message);
+    }
+  }
 
   addAuditLog(req.user.username, 'PARTICIPANT_INFO_UPDATED', 'participant', id, changes);
-  res.json({ success: true, participant: participants[index] });
+  res.json({ success: true, participant: participants[index], supabaseSynced: supaOk });
 });
 
 // Delete Participant
-app.delete('/api/participants/:id', requireAdmin, (req, res) => {
-  const { id } = req.params;
+app.delete('/api/participants/:id', requireAdmin, async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const cleanId = id.toLowerCase();
   const db = readDB();
   const participants = db.participants || [];
 
-  db.participants = participants.filter((p) => p.id !== id && p.studentId !== id);
-  writeDB(db);
+  const removed = participants.filter((p) => participantMatchesId(p, cleanId));
+  db.participants = participants.filter((p) => !participantMatchesId(p, cleanId));
 
-  const supaClient = getSupabaseServerClient();
-  if (supaClient) {
-    supaClient.from('participants').delete().or(`id.eq.${id},student_id.eq.${id}`).catch(() => {});
+  // Every identifier that refers to this student, so all stores are cleaned
+  const ids = new Set([id]);
+  const studentIds = new Set([id]);
+  for (const p of removed) {
+    if (p.id) ids.add(p.id);
+    if (p.studentId) studentIds.add(p.studentId);
   }
 
+  // Remove from MongoDB first, otherwise the per-request Mongo reload brings the student back
+  if (isMongoDBConnected()) {
+    try {
+      await ParticipantModel.deleteMany({
+        $or: [{ id: { $in: [...ids] } }, { studentId: { $in: [...studentIds] } }]
+      });
+    } catch (err) {
+      console.warn('Mongo participant delete error:', err.message);
+    }
+  }
+
+  // Supabase query builders are thenables without .catch(), so await and check the error
+  const supaClient = getSupabaseServerClient();
+  let supabaseError = null;
+  if (supaClient) {
+    try {
+      const allIds = [...new Set([...ids, ...studentIds])];
+      const { error } = await supaClient
+        .from('participants')
+        .delete()
+        .or(`id.in.(${allIds.join(',')}),student_id.in.(${allIds.join(',')})`);
+      if (error) supabaseError = error.message;
+    } catch (err) {
+      supabaseError = err.message;
+    }
+  }
+
+  await persistDB(db);
+
   addAuditLog(req.user.username, 'PARTICIPANT_DELETED', 'participant', id);
-  res.json({ success: true, message: `Candidate ${id} deleted successfully.` });
+  res.json({
+    success: true,
+    message: `Candidate ${id} deleted successfully.`,
+    ...(supabaseError ? { supabaseWarning: supabaseError } : {}),
+  });
 });
 
 // Public / Candidate List (sanitized)

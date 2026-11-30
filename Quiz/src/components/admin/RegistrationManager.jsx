@@ -9,6 +9,7 @@ import {
   Clock, 
   Eye, 
   Pencil, 
+  Trash2, 
   Download, 
   Save, 
   X, 
@@ -303,6 +304,22 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
         fetchRegistrations();
       } else {
         setStatusMessage({ text: res.error || 'Failed to update participant.', isError: true });
+      }
+    } catch (err) {
+      setStatusMessage({ text: err.message, isError: true });
+    }
+  };
+
+  const handleDeleteStudent = async (student) => {
+    if (!window.confirm(`Delete student "${student.fullName}" (${student.studentId || student.id})? This cannot be undone.`)) return;
+    try {
+      const res = await apiDeleteParticipant(student.id, student.studentId);
+      if (res.success) {
+        setStatusMessage({ text: 'Student deleted successfully.', isError: false });
+        setRegistrations((prev) => prev.filter((r) => r.id !== student.id));
+        fetchRegistrations();
+      } else {
+        setStatusMessage({ text: res.error || 'Failed to delete student.', isError: true });
       }
     } catch (err) {
       setStatusMessage({ text: err.message, isError: true });
@@ -655,6 +672,14 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                               title="Edit Student Info"
                             >
                               <Pencil className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              onClick={() => handleDeleteStudent(student)}
+                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors cursor-pointer"
+                              title="Delete Student"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
 
                             {status !== 'Approved' && (
