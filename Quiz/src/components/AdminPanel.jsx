@@ -109,6 +109,9 @@ import {
   apiGetProctorAlerts,
   apiAcknowledgeProctorAlert,
   apiDismissAllProctorAlerts,
+  apiClearStudentProctorAlerts,
+  apiClearProctorAlert,
+  apiClearAllProctorAlerts,
   apiUploadEncryptedDocument,
   apiGetScheduleStatus,
   apiGetLiveStudentLogins,
@@ -219,6 +222,7 @@ export default function AdminPanel({
   const [seenAlertIds, setSeenAlertIds] = useState(new Set());
   const [isSirenMuted, setIsSirenMuted] = useState(false);
   const [proctorFilterId, setProctorFilterId] = useState('ALL');
+  const proctorMutationVersionRef = useRef(0);
 
   // Aggregated list of ALL unique Student IDs who opened another browser / switched tabs
   const activeViolatorsByStudent = useMemo(() => {
@@ -605,8 +609,10 @@ export default function AdminPanel({
     window.addEventListener('bob_proctor_breach_detected', handleCustomProctor);
 
     const pollAlerts = async () => {
+      const versionAtStart = proctorMutationVersionRef.current;
       try {
         const alerts = await apiGetProctorAlerts();
+        if (proctorMutationVersionRef.current !== versionAtStart) return;
         if (Array.isArray(alerts)) {
           setLiveProctorAlerts(alerts);
           const hasNew = alerts.some((a) => !a.acknowledged && !seenAlertIds.has(a.id));
@@ -631,6 +637,7 @@ export default function AdminPanel({
   }, [isOpen, isAuthenticated, seenAlertIds, isSirenMuted]);
 
   const handleActionOnCheatingAlert = async (alertId, action) => {
+    proctorMutationVersionRef.current += 1;
     try {
       await apiAcknowledgeProctorAlert(alertId, action);
       setActiveCheatingAlert(null);
@@ -642,6 +649,7 @@ export default function AdminPanel({
   };
 
   const handleDismissAllAlerts = async () => {
+    proctorMutationVersionRef.current += 1;
     try {
       await apiDismissAllProctorAlerts();
       setShowProctorToast(false);
@@ -652,14 +660,49 @@ export default function AdminPanel({
   };
 
   const handleDismissStudentAlerts = async (studentId) => {
+    const targetId = String(studentId || 'UNKNOWN_STUDENT').trim();
+    proctorMutationVersionRef.current += 1;
+    setLiveProctorAlerts((prev) =>
+      (prev || []).filter((a) => String(a.studentId || 'UNKNOWN_STUDENT').trim() !== targetId)
+    );
+    if (
+      activeCheatingAlert &&
+      String(activeCheatingAlert.studentId || 'UNKNOWN_STUDENT').trim() === targetId
+    ) {
+      setActiveCheatingAlert(null);
+    }
+    if (proctorFilterId === targetId) {
+      setProctorFilterId('ALL');
+    }
     try {
-      const studentAlerts = (liveProctorAlerts || []).filter(a => a.studentId === studentId && !a.acknowledged);
-      for (const a of studentAlerts) {
-        await apiAcknowledgeProctorAlert(a.id, 'DISMISS');
-      }
-      if (activeCheatingAlert && activeCheatingAlert.studentId === studentId) {
-        setActiveCheatingAlert(null);
-      }
+      await apiClearStudentProctorAlerts(targetId);
+      const updated = await apiGetProctorAlerts();
+      if (Array.isArray(updated)) setLiveProctorAlerts(updated);
+    } catch {}
+  };
+
+  const handleClearSingleAlert = async (alertId) => {
+    proctorMutationVersionRef.current += 1;
+    setLiveProctorAlerts((prev) => (prev || []).filter((a) => a.id !== alertId));
+    if (activeCheatingAlert && activeCheatingAlert.id === alertId) {
+      setActiveCheatingAlert(null);
+    }
+    try {
+      await apiClearProctorAlert(alertId);
+      const updated = await apiGetProctorAlerts();
+      if (Array.isArray(updated)) setLiveProctorAlerts(updated);
+    } catch {}
+  };
+
+  const handleClearAllAlerts = async () => {
+    proctorMutationVersionRef.current += 1;
+    setLiveProctorAlerts([]);
+    setShowProctorToast(false);
+    setActiveCheatingAlert(null);
+    setProctorFilterId('ALL');
+    setSeenAlertIds(new Set());
+    try {
+      await apiClearAllProctorAlerts();
       const updated = await apiGetProctorAlerts();
       if (Array.isArray(updated)) setLiveProctorAlerts(updated);
     } catch {}
@@ -1713,6 +1756,21 @@ export default function AdminPanel({
                         <span>Dismiss All Alerts</span>
                       </button>
                     )}
+                    {liveProctorAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearAllAlerts}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer shadow-sm ${
+                          isDark
+                            ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                            : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                        }`}
+                        title="Clear all malpractice alerts and incident logs"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear All</span>
+                      </button>
+                    )}
                     <span className={`text-xs font-mono font-bold px-3 py-1.5 rounded-xl border ${
                       isDark ? 'bg-slate-800/80 text-slate-200 border-slate-700' : 'bg-slate-100 text-slate-800 border-slate-200'
                     }`}>
@@ -1869,7 +1927,7 @@ export default function AdminPanel({
                                       ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
                                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                                   }`}
-                                  title="Dismiss all alerts for this student ID"
+                                  title="Clear all alerts for this student ID"
                                 >
                                   Clear
                                 </button>
@@ -1893,7 +1951,7 @@ export default function AdminPanel({
                     </div>
                     <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                       {liveProctorAlerts
-                        .filter(a => proctorFilterId === 'ALL' || a.studentId === proctorFilterId)
+                        .filter(a => proctorFilterId === 'ALL' || (a.studentId || 'UNKNOWN_STUDENT').trim() === proctorFilterId)
                         .map((alert) => {
                           const isUnack = !alert.acknowledged;
                           return (
@@ -1954,6 +2012,18 @@ export default function AdminPanel({
                                     {alert.actionTaken || 'RESOLVED'}
                                   </span>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearSingleAlert(alert.id)}
+                                  className={`px-2.5 py-1 rounded-lg border font-bold text-xs cursor-pointer transition-all ${
+                                    isDark
+                                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                                  }`}
+                                  title="Clear this incident from log"
+                                >
+                                  Clear
+                                </button>
                               </div>
                             </div>
                           );

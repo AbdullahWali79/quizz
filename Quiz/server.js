@@ -6471,6 +6471,44 @@ app.post('/api/proctor/dismiss-all', requirePermission('proctoring'), (req, res)
   res.json({ success: true, count: alerts.length });
 });
 
+// Admin clears all malpractice alerts for a specific student ID
+app.delete('/api/proctor/alerts/student/:studentId', requireAdmin, (req, res) => {
+  const targetId = decodeURIComponent(req.params.studentId || '').trim();
+  const db = readDB();
+  const existing = db.liveProctorAlerts || [];
+  const remaining = existing.filter(
+    (a) => String(a.studentId || 'UNKNOWN_STUDENT').trim() !== targetId
+  );
+  const removedCount = existing.length - remaining.length;
+  db.liveProctorAlerts = remaining;
+  writeDB(db);
+  addAuditLog(req.user.username, 'PROCTOR_STUDENT_ALERTS_CLEARED', 'proctor', targetId, { removedCount });
+  res.json({ success: true, removedCount, remainingCount: remaining.length });
+});
+
+// Admin clears a single malpractice alert by ID
+app.delete('/api/proctor/alerts/:alertId', requireAdmin, (req, res) => {
+  const alertId = decodeURIComponent(req.params.alertId || '').trim();
+  const db = readDB();
+  const existing = db.liveProctorAlerts || [];
+  const remaining = existing.filter((a) => a.id !== alertId);
+  const removedCount = existing.length - remaining.length;
+  db.liveProctorAlerts = remaining;
+  writeDB(db);
+  addAuditLog(req.user.username, 'PROCTOR_ALERT_CLEARED', 'proctor', alertId, { removedCount });
+  res.json({ success: true, removedCount, remainingCount: remaining.length });
+});
+
+// Admin clears all malpractice alerts from the live monitor
+app.delete('/api/proctor/alerts', requireAdmin, (req, res) => {
+  const db = readDB();
+  const removedCount = (db.liveProctorAlerts || []).length;
+  db.liveProctorAlerts = [];
+  writeDB(db);
+  addAuditLog(req.user.username, 'PROCTOR_ALERTS_CLEARED_ALL', 'proctor', 'all', { removedCount });
+  res.json({ success: true, removedCount, remainingCount: 0 });
+});
+
 // ====================================================================
 // SEMESTER COHORT & STUDENT PROGRESSION MANAGEMENT (ADMIN)
 // ====================================================================

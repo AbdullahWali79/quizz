@@ -2106,14 +2106,21 @@ export async function apiGetProctorAlerts() {
   );
 }
 
-export async function apiAcknowledgeProctorAlert(alertId, action) {
+const PROCTOR_ALERTS_STORAGE_KEY = 'bob_live_proctor_alerts_v1';
+const PROCTOR_ALERT_EVENT_KEY = 'bob_live_proctor_alert_event';
+
+function updateLocalProctorAlerts(transform) {
   try {
-    const local = JSON.parse(localStorage.getItem('bob_live_proctor_alerts_v1') || '[]');
-    const updated = local.map((a) =>
-      a.id === alertId ? { ...a, acknowledged: true, actionTaken: action } : a
-    );
-    localStorage.setItem('bob_live_proctor_alerts_v1', JSON.stringify(updated));
+    const local = JSON.parse(localStorage.getItem(PROCTOR_ALERTS_STORAGE_KEY) || '[]');
+    const next = transform(Array.isArray(local) ? local : []);
+    localStorage.setItem(PROCTOR_ALERTS_STORAGE_KEY, JSON.stringify(next));
   } catch {}
+}
+
+export async function apiAcknowledgeProctorAlert(alertId, action) {
+  updateLocalProctorAlerts((local) =>
+    local.map((a) => (a.id === alertId ? { ...a, acknowledged: true, actionTaken: action } : a))
+  );
 
   try {
     const res = await fetch(`${API_BASE}/proctor/acknowledge-alert`, {
@@ -2131,11 +2138,9 @@ export async function apiAcknowledgeProctorAlert(alertId, action) {
 }
 
 export async function apiDismissAllProctorAlerts() {
-  try {
-    const local = JSON.parse(localStorage.getItem('bob_live_proctor_alerts_v1') || '[]');
-    const updated = local.map((a) => ({ ...a, acknowledged: true, actionTaken: 'DISMISSED' }));
-    localStorage.setItem('bob_live_proctor_alerts_v1', JSON.stringify(updated));
-  } catch {}
+  updateLocalProctorAlerts((local) =>
+    local.map((a) => ({ ...a, acknowledged: true, actionTaken: 'DISMISSED' }))
+  );
 
   try {
     const res = await fetch(`${API_BASE}/proctor/dismiss-all`, {
@@ -2147,6 +2152,70 @@ export async function apiDismissAllProctorAlerts() {
     });
     return await safeJson(res);
   } catch (err) {
+    return { success: true };
+  }
+}
+
+export async function apiClearStudentProctorAlerts(studentId) {
+  const targetId = String(studentId || 'UNKNOWN_STUDENT').trim();
+  updateLocalProctorAlerts((local) =>
+    local.filter((a) => String(a.studentId || 'UNKNOWN_STUDENT').trim() !== targetId)
+  );
+  try {
+    const rawEvent = localStorage.getItem(PROCTOR_ALERT_EVENT_KEY);
+    if (rawEvent) {
+      const parsed = JSON.parse(rawEvent);
+      if (String(parsed?.studentId || 'UNKNOWN_STUDENT').trim() === targetId) {
+        localStorage.removeItem(PROCTOR_ALERT_EVENT_KEY);
+      }
+    }
+  } catch {}
+
+  try {
+    const res = await fetch(`${API_BASE}/proctor/alerts/student/${encodeURIComponent(targetId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+    });
+    return await safeJson(res);
+  } catch {
+    return { success: true };
+  }
+}
+
+export async function apiClearProctorAlert(alertId) {
+  const targetId = String(alertId || '').trim();
+  updateLocalProctorAlerts((local) => local.filter((a) => a.id !== targetId));
+
+  try {
+    const res = await fetch(`${API_BASE}/proctor/alerts/${encodeURIComponent(targetId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+    });
+    return await safeJson(res);
+  } catch {
+    return { success: true };
+  }
+}
+
+export async function apiClearAllProctorAlerts() {
+  updateLocalProctorAlerts(() => []);
+  try {
+    localStorage.removeItem(PROCTOR_ALERT_EVENT_KEY);
+  } catch {}
+
+  try {
+    const res = await fetch(`${API_BASE}/proctor/alerts`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+    });
+    return await safeJson(res);
+  } catch {
     return { success: true };
   }
 }
