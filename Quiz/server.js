@@ -13,6 +13,10 @@ import {
   loadDbFromMongoDB,
 } from './models/mongodb.js';
 import {
+  syncDbToSupabase,
+  loadDbFromSupabase,
+} from './models/supabaseSync.js';
+import {
   generateAIPracticeQuestion,
   getNextPracticeQuestionForStudent,
   submitPracticeAnswer,
@@ -48,6 +52,15 @@ connectMongoDB().then(async (connected) => {
       cachedDB = mongoData;
     } else if (cachedDB) {
       syncDbToMongoDB(cachedDB);
+    }
+  }
+}).catch(() => {});
+
+// Initial Supabase cloud restore attempt
+loadDbFromSupabase().then((supaData) => {
+  if (supaData && supaData.participants && supaData.participants.length > 0) {
+    if (!cachedDB || !cachedDB.participants || cachedDB.participants.length === 0) {
+      cachedDB = supaData;
     }
   }
 }).catch(() => {});
@@ -951,6 +964,7 @@ function writeDB(data) {
   if (isMongoDBConnected()) {
     syncDbToMongoDB(data).catch(() => {});
   }
+  syncDbToSupabase(data).catch(() => {});
   try {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
     const tempPath = `${DB_PATH}.${Date.now()}.${Math.floor(Math.random() * 10000)}.tmp`;
@@ -979,6 +993,9 @@ async function persistDB(data) {
       console.warn('Persist to MongoDB error:', err.message);
     }
   }
+  try {
+    await syncDbToSupabase(data);
+  } catch {}
 }
 
 // Helper: Add Audit Log
