@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   User, 
   IdCard, 
@@ -119,6 +119,7 @@ export default function StudentPortal({
   onToggleTheme
 }) {
   const [currentUser, setCurrentUser] = useState(() => getLoggedInStudent());
+  const prevUserKeyRef = useRef(null); // track studentId+registrationStatus to avoid redundant reloads
   const [authMode, setAuthMode] = useState('login'); // 'login', 'forgot'
   const [activeTab, setActiveTab] = useState('overview'); // 'overview', 'team', 'quiz', 'announcements', 'rules', 'admit'
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -198,21 +199,30 @@ export default function StudentPortal({
   useEffect(() => {
     const updateCountdown = () => {
       const access = getCompetitionAccessStatusLocal(competitionSchedule);
-      setScheduleStatus(access);
+      setScheduleStatus((prev) => {
+        if (
+          prev &&
+          prev.state === access.state &&
+          prev.isLive === access.isLive &&
+          prev.publishedQuestionCount === access.publishedQuestionCount
+        ) {
+          return prev;
+        }
+        return access;
+      });
 
-      if (access.state === 'LIVE') {
-        setScheduleCountdown('🟢 Competition is LIVE! Start your quiz below.');
-      } else if (access.state === 'STOPPED') {
-        setScheduleCountdown('Competition Halted by Admin');
-      } else {
-        setScheduleCountdown('Waiting for Admin to Activate Competition');
-      }
+      const nextText = access.state === 'LIVE'
+        ? '🟢 Competition is LIVE! Start your quiz below.'
+        : access.state === 'STOPPED'
+        ? 'Competition Halted by Admin'
+        : 'Waiting for Admin to Activate Competition';
+      setScheduleCountdown((prev) => (prev === nextText ? prev : nextText));
     };
 
     updateCountdown();
-    const interval = setInterval(updateCountdown, 1000);
+    const interval = setInterval(updateCountdown, 3000);
     return () => clearInterval(interval);
-  }, [competitionSchedule]);
+  }, [competitionSchedule?.status, competitionSchedule?.lastUpdated]);
 
   const checkRetakeStatus = async (roundNum = 1) => {
     if (!currentUser?.studentId) return;
@@ -516,13 +526,20 @@ export default function StudentPortal({
       if (stored && (!currentUser || stored.studentId !== currentUser.studentId || stored.registrationStatus !== currentUser.registrationStatus)) {
         setCurrentUser(stored);
       }
-      loadStudentDashboardData();
+      if (stored || currentUser) {
+        loadStudentDashboardData();
+      }
     }
   }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && currentUser) {
-      loadStudentDashboardData();
+      // Only reload if the meaningful user fields actually changed (avoids cascade re-renders)
+      const userKey = `${currentUser.studentId}|${currentUser.registrationStatus}|${currentUser.status}`;
+      if (prevUserKeyRef.current !== userKey) {
+        prevUserKeyRef.current = userKey;
+        loadStudentDashboardData();
+      }
     }
   }, [currentUser]);
 
@@ -561,11 +578,13 @@ export default function StudentPortal({
     if (!isOpen || !currentUser) return;
     const interval = setInterval(() => {
       loadStudentDashboardData();
-    }, 4000);
+    }, 10000);
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser)]);
 
   const loadStudentDashboardData = async () => {
+    const activeStudent = currentUser || getLoggedInStudent();
+    if (!activeStudent) return;
     try {
       const [statusData, annList, notifList, lbData, questionList, scheduleRes, meRes] = await Promise.all([
         apiGetStudentQuizStatus(),
@@ -619,11 +638,19 @@ export default function StudentPortal({
 
       setCurrentUser((prev) => {
         if (!prev) return prev;
+        const nextStatus = resolvedStatus === 'Approved' ? 'Verified' : resolvedStatus;
+        if (
+          prev.registrationStatus === resolvedStatus &&
+          prev.status === nextStatus &&
+          (!meRes?.user || prev.fullName === meRes.user.fullName)
+        ) {
+          return prev;
+        }
         const updated = {
           ...prev,
           ...(meRes?.role === 'participant' && meRes.user ? meRes.user : {}),
           registrationStatus: resolvedStatus,
-          status: resolvedStatus === 'Approved' ? 'Verified' : resolvedStatus,
+          status: nextStatus,
         };
         setLoggedInStudent(updated);
         return updated;
@@ -632,11 +659,11 @@ export default function StudentPortal({
       if (statusData) {
         setStudentStatus(statusData);
         if (statusData.schedule) {
-          setCompetitionSchedule(statusData.schedule);
+          setCompetitionSchedule((prev) => (prev && prev.status === statusData.schedule.status && prev.lastUpdated === statusData.schedule.lastUpdated) ? prev : statusData.schedule);
           try { saveStoredSchedule(statusData.schedule); } catch {}
         }
         if (statusData.competitionAccess) {
-          setScheduleStatus(statusData.competitionAccess);
+          setScheduleStatus((prev) => (prev && prev.state === statusData.competitionAccess.state && prev.isLive === statusData.competitionAccess.isLive) ? prev : statusData.competitionAccess);
         }
       }
       if (annList) setAnnouncements(annList.filter((a) => a.isPublished));
@@ -645,8 +672,8 @@ export default function StudentPortal({
         saveStoredQuestions(questionList);
       }
       if (scheduleRes && scheduleRes.schedule) {
-        setCompetitionSchedule(scheduleRes.schedule);
-        setScheduleStatus(scheduleRes);
+        setCompetitionSchedule((prev) => (prev && prev.status === scheduleRes.schedule.status && prev.lastUpdated === scheduleRes.schedule.lastUpdated) ? prev : scheduleRes.schedule);
+        setScheduleStatus((prev) => (prev && prev.state === scheduleRes.state && prev.isLive === scheduleRes.isLive) ? prev : scheduleRes);
         try { saveStoredSchedule(scheduleRes.schedule); } catch {}
       }
 
@@ -663,21 +690,41 @@ export default function StudentPortal({
 
   // Live real-time schedule poller so student portal instantly reflects admin changes
   useEffect(() => {
-    if (!currentUser) return;
+    if (!isOpen || !currentUser) return;
     const pollLiveSchedule = async () => {
       try {
         const res = await apiGetScheduleStatus();
         if (res && res.schedule) {
-          setCompetitionSchedule(res.schedule);
-          setScheduleStatus(res);
+          setCompetitionSchedule((prev) => {
+            if (
+              prev &&
+              prev.status === res.schedule.status &&
+              prev.lastUpdated === res.schedule.lastUpdated &&
+              prev.publishedQuestionCount === res.schedule.publishedQuestionCount
+            ) {
+              return prev;
+            }
+            return res.schedule;
+          });
+          setScheduleStatus((prev) => {
+            if (
+              prev &&
+              prev.state === res.state &&
+              prev.isLive === res.isLive &&
+              prev.publishedQuestionCount === res.publishedQuestionCount
+            ) {
+              return prev;
+            }
+            return res;
+          });
           try { saveStoredSchedule(res.schedule); } catch {}
         }
       } catch {}
     };
     pollLiveSchedule();
-    const interval = setInterval(pollLiveSchedule, 3000);
+    const interval = setInterval(pollLiveSchedule, 5000);
     return () => clearInterval(interval);
-  }, [currentUser]);
+  }, [isOpen, Boolean(currentUser)]);
 
   const loadPartnerData = async () => {
     if (!currentUser) return;
@@ -728,7 +775,7 @@ export default function StudentPortal({
     }
   };
 
-  // Poll partner data and notifications every 5 seconds when in dashboard
+  // Poll partner data and notifications every 10 seconds when in dashboard
   useEffect(() => {
     if (!isOpen || !currentUser || activeQuizAttempt) return;
 
@@ -738,10 +785,10 @@ export default function StudentPortal({
       apiGetNotifications().then((nList) => {
         if (nList) setNotifications(nList);
       }).catch(() => {});
-    }, 5000);
+    }, 10000);
 
     return () => clearInterval(interval);
-  }, [isOpen, currentUser, activeQuizAttempt]);
+  }, [isOpen, Boolean(currentUser), Boolean(activeQuizAttempt)]);
 
   // Auto-fetch practice stats, concepts & initial question when visiting AI Practice tab
   useEffect(() => {
@@ -754,21 +801,30 @@ export default function StudentPortal({
     }
   }, [activeTab, currentUser]);
 
-  // Timer countdown for active quiz attempt
+  const autoAdvanceRef = useRef(null);
+  useEffect(() => {
+    autoAdvanceRef.current = handleAutoAdvanceQuestion;
+  });
+
+  // Timer countdown for active quiz attempt (restarts cleanly per question without stale closures)
   useEffect(() => {
     if (!activeQuizAttempt || isDisqualified) return;
-
-    if (quizTimeRemaining <= 0) {
-      handleAutoAdvanceQuestion();
-      return;
-    }
+    const limit = activeQuizAttempt.timeLimitSeconds || 15;
+    setQuizTimeRemaining(limit);
 
     const timer = setInterval(() => {
-      setQuizTimeRemaining((prev) => prev - 1);
+      setQuizTimeRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          setTimeout(() => autoAdvanceRef.current && autoAdvanceRef.current(), 0);
+          return 0;
+        }
+        return prev - 1;
+      });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [activeQuizAttempt, quizTimeRemaining, isDisqualified]);
+  }, [activeQuizAttempt, currentQIndex, isDisqualified]);
 
   // One-click quick login for testing/demo
   const handleQuickLogin = (demoStudentId, demoPassword = 'Student@123') => {

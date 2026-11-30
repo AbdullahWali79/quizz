@@ -17,6 +17,9 @@ import {
   syncParticipantToSupabase,
   loadDbFromSupabase,
   getSupabaseServerClient,
+  getParticipantFromSupabase,
+  syncScheduleToSupabase,
+  getScheduleFromSupabase,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -1526,6 +1529,19 @@ app.post('/api/auth/student-login', async (req, res) => {
     } catch {}
   }
 
+  // 4. Fallback lookup from Supabase participants table (for serverless cold starts & real-time registration)
+  const supaStudent = await getParticipantFromSupabase({ identifier: rawIdent });
+  if (supaStudent) {
+    if (!student) {
+      student = supaStudent;
+      participants.unshift(supaStudent);
+      db.participants = participants;
+    } else {
+      // Merge latest registration status from Supabase
+      student = { ...student, registrationStatus: supaStudent.registrationStatus, status: supaStudent.status };
+    }
+  }
+
   // Strictly enforce: ONLY students who have registered can log in
   if (!student) {
     return res.status(404).json({
@@ -1769,6 +1785,18 @@ app.get('/api/auth/me', authenticateJWT, async (req, res) => {
         db.participants = participants;
       }
     } catch {}
+  }
+
+  // Supabase fallback / freshest approval status
+  const supaMe = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
+  if (supaMe) {
+    if (!found) {
+      found = supaMe;
+      participants.unshift(supaMe);
+      db.participants = participants;
+    } else {
+      found = { ...found, registrationStatus: supaMe.registrationStatus, status: supaMe.status };
+    }
   }
 
   if (!found) {
@@ -2058,7 +2086,7 @@ app.put('/api/participants/:id', requireAdmin, (req, res) => {
 });
 
 // Delete Participant
-app.delete('/api/participants/:id', requireAdmin, (req, res) => {
+app.delete('/api/participants/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const db = readDB();
   const participants = db.participants || [];
@@ -2068,7 +2096,9 @@ app.delete('/api/participants/:id', requireAdmin, (req, res) => {
 
   const supaClient = getSupabaseServerClient();
   if (supaClient) {
-    supaClient.from('participants').delete().or(`id.eq.${id},student_id.eq.${id}`).catch(() => {});
+    try {
+      await supaClient.from('participants').delete().or(`id.eq.${id},student_id.eq.${id}`);
+    } catch {}
   }
 
   addAuditLog(req.user.username, 'PARTICIPANT_DELETED', 'participant', id);
@@ -2303,8 +2333,12 @@ app.post('/api/questions/import', requireAdmin, (req, res) => {
 // ====================================================================
 
 // 1. Get Live Schedule & Access Control Status
-app.get('/api/schedule/status', (req, res) => {
+app.get('/api/schedule/status', async (req, res) => {
   const db = readDB();
+  const supaSchedule = await getScheduleFromSupabase();
+  if (supaSchedule) {
+    db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+  }
   const access = getCompetitionAccessStatus(db);
   res.json({
     success: true,
@@ -2360,6 +2394,7 @@ app.put('/api/schedule', requireAdmin, async (req, res) => {
   db.schedule.lastUpdated = new Date().toISOString();
 
   await persistDB(db);
+  await syncScheduleToSupabase(db.schedule);
 
   addAuditLog(req.user?.username || 'ADMIN', 'SCHEDULE_UPDATED', 'competition_schedule', null, {
     startDate, startTime, endDate, endTime, startIso: startParsed.iso, endIso: endParsed.iso
@@ -2390,6 +2425,7 @@ app.post('/api/schedule/activate', requireAdmin, async (req, res) => {
   db.schedule.publishedQuestionCount = db.publishedQuestions.length;
 
   await persistDB(db);
+  await syncScheduleToSupabase(db.schedule);
   addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_ACTIVATED', 'access_control', null);
 
   const access = getCompetitionAccessStatus(db);
@@ -2409,6 +2445,7 @@ app.post('/api/schedule/stop', requireAdmin, async (req, res) => {
   db.schedule.lastUpdated = new Date().toISOString();
 
   await persistDB(db);
+  await syncScheduleToSupabase(db.schedule);
   addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_STOPPED', 'access_control', null);
 
   const access = getCompetitionAccessStatus(db);
@@ -2458,6 +2495,7 @@ app.post('/api/quiz/publish-bank', requireAdmin, async (req, res) => {
   }
 
   await persistDB(db);
+  await syncScheduleToSupabase(db.schedule);
 
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_PUBLISHED', 'quiz_engine', null, {
     totalQuestions: count,
@@ -2518,6 +2556,12 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
 
+  // Sync latest competition schedule from Supabase so serverless containers match admin activation
+  const supaSchedule = await getScheduleFromSupabase();
+  if (supaSchedule) {
+    db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+  }
+
   // 1. Automatic Competition Access Control Verification (PKT Schedule)
   const access = getCompetitionAccessStatus(db);
   if (!access.isLive) {
@@ -2558,6 +2602,18 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
         db.participants = participants;
       }
     } catch {}
+  }
+
+  // Fallback lookup & freshest status from Supabase participants table
+  const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
+  if (supaStudent) {
+    if (!student) {
+      student = supaStudent;
+      participants.unshift(supaStudent);
+      db.participants = participants;
+    } else {
+      student = { ...student, registrationStatus: supaStudent.registrationStatus, status: supaStudent.status };
+    }
   }
 
   if (!student) {
@@ -2612,9 +2668,14 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
       });
     }
 
-    // Retake permission granted: Consume single-use token
+    // Retake permission granted: Consume single-use token & clear any stale in-progress attempts
     db.retakePermissions[retakePermIndex].status = 'USED';
     db.retakePermissions[retakePermIndex].usedAt = new Date().toISOString();
+    attempts.forEach((a) => {
+      if (a.studentId === studentId && Number(a.roundNumber || 1) === 1 && a.status === 'in_progress') {
+        a.status = 'superseded';
+      }
+    });
     writeDB(db);
 
     addAuditLog(studentId, 'RETAKE_PERMISSION_CONSUMED', 'quiz_engine', db.retakePermissions[retakePermIndex].id, {
@@ -2639,6 +2700,11 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
           timeLimitSeconds: 15,
         },
       });
+    } else if ((ongoing.answers || []).length === 0) {
+      // Student never answered any question (e.g. cold-start/network drop): allow fresh start
+      ongoing.status = 'abandoned';
+      ongoing.finishedAt = new Date().toISOString();
+      writeDB(db);
     } else {
       ongoing.status = 'timed_out';
       ongoing.finishedAt = new Date().toISOString();
@@ -2934,6 +3000,11 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
 
+  const supaSchedule = await getScheduleFromSupabase();
+  if (supaSchedule) {
+    db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+  }
+
   const cleanSid = (studentId || '').trim().toUpperCase();
   const cleanEmail = (req.user.email || '').trim().toLowerCase();
   const cleanId = (req.user.id || '').trim().toUpperCase();
@@ -2958,6 +3029,17 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
         db.participants = [doc, ...(db.participants || [])];
       }
     } catch {}
+  }
+
+  // Supabase fallback / freshest approval status
+  const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
+  if (supaStudent) {
+    if (!student) {
+      student = supaStudent;
+      db.participants = [supaStudent, ...(db.participants || [])];
+    } else {
+      student = { ...student, registrationStatus: supaStudent.registrationStatus, status: supaStudent.status };
+    }
   }
 
   const isApproved = Boolean(student && (student.registrationStatus === 'Approved' || student.status === 'Verified' || student.status === 'Approved'));

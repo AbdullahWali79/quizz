@@ -110,6 +110,11 @@ export const getStudentAuthToken = () => {
   }
 };
 
+export const hasValidStudentJwt = () => {
+  const token = getStudentAuthToken();
+  return Boolean(token && !token.startsWith('local_jwt_'));
+};
+
 export const setStudentAuthToken = (token) => {
   try {
     if (token) {
@@ -461,18 +466,65 @@ export async function apiGetMe() {
   }
 }
 
+async function fetchSupabaseStudentStatusAndSchedule(localStudent) {
+  let latestUser = localStudent;
+  let latestSchedule = getStoredSchedule();
+
+  if (supabase) {
+    try {
+      const queries = [
+        supabase.from('competition_settings').select('value').eq('key', 'schedule').maybeSingle()
+      ];
+      if (localStudent) {
+        const cleanSid = String(localStudent.studentId || localStudent.id || '').trim();
+        const cleanEmail = String(localStudent.email || '').trim();
+        const clauses = [];
+        if (cleanSid) clauses.push(`student_id.ilike.${cleanSid}`, `id.ilike.${cleanSid}`);
+        if (cleanEmail) clauses.push(`email.ilike.${cleanEmail}`);
+        if (clauses.length > 0) {
+          queries.push(
+            supabase.from('participants').select('*').or(clauses.join(',')).limit(1).maybeSingle()
+          );
+        }
+      }
+
+      const [schedRes, partRes] = await Promise.all(queries);
+      if (schedRes && !schedRes.error && schedRes.data?.value && typeof schedRes.data.value === 'object') {
+        latestSchedule = { ...(latestSchedule || {}), ...schedRes.data.value };
+        try { saveStoredSchedule(latestSchedule); } catch {}
+      }
+      if (partRes && !partRes.error && partRes.data) {
+        const row = partRes.data;
+        const regStatus = row.registration_status || row.status || localStudent?.registrationStatus || 'Pending';
+        latestUser = {
+          ...(localStudent || {}),
+          ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {}),
+          id: row.id || localStudent?.id,
+          studentId: row.student_id || localStudent?.studentId,
+          fullName: row.full_name || localStudent?.fullName,
+          email: row.email || localStudent?.email,
+          registrationStatus: regStatus,
+          status: regStatus === 'Approved' ? 'Verified' : regStatus,
+          adminNotes: row.admin_notes || localStudent?.adminNotes || '',
+        };
+        setLoggedInStudent(latestUser);
+      }
+    } catch {}
+  }
+
+  return { latestUser, latestSchedule };
+}
+
 export async function apiGetStudentMe() {
   try {
-    const studentToken = getStudentAuthToken();
-    if (studentToken) {
+    if (hasValidStudentJwt()) {
       try {
         const res = await fetch(`${API_BASE}/auth/me`, {
-          headers: { Authorization: `Bearer ${studentToken}` }
+          headers: { Authorization: `Bearer ${getStudentAuthToken()}` }
         });
         if (res && res.ok) {
           const data = await safeJson(res);
           if (data && data.user && data.role === 'participant') {
-            // Synchronize authoritative server user profile with localStorage
             setLoggedInStudent(data.user);
             return data;
           }
@@ -480,7 +532,10 @@ export async function apiGetStudentMe() {
       } catch {}
     }
     const student = getLoggedInStudent();
-    if (student) return { user: student, role: 'participant' };
+    if (student) {
+      const { latestUser } = await fetchSupabaseStudentStatusAndSchedule(student);
+      return { user: latestUser || student, role: 'participant' };
+    }
     return null;
   } catch {
     const student = getLoggedInStudent();
@@ -938,38 +993,46 @@ export async function apiActivateRound(roundNumber, isActive) {
 // ==========================================
 
 export async function apiStartQuizAttempt(roundNumber = 1) {
-  try {
-    const res = await fetch(`${API_BASE}/quiz/start`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${getStudentAuthToken()}`,
-      },
-      body: JSON.stringify({ roundNumber }),
-    });
-    const data = await safeJson(res);
-    if (res.ok && data.success && data.attempt && Array.isArray(data.attempt.questions) && data.attempt.questions.length > 0) {
-      return { success: true, attempt: data.attempt };
+  if (hasValidStudentJwt()) {
+    try {
+      const res = await fetch(`${API_BASE}/quiz/start`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getStudentAuthToken()}`,
+        },
+        body: JSON.stringify({ roundNumber }),
+      });
+      const data = await safeJson(res);
+      if (res.ok && data.success && data.attempt && Array.isArray(data.attempt.questions) && data.attempt.questions.length > 0) {
+        return { success: true, attempt: data.attempt };
+      }
+      // Only hard-stop if server explicitly tells us the student completed or is rejected (not on 401/cold-start)
+      if (res.status !== 401 && !String(data?.error || '').toLowerCase().includes('session expired') && !String(data?.error || '').toLowerCase().includes('not found')) {
+        if (data?.completed || data?.isRejected) {
+          return {
+            success: false,
+            error: data.error || 'Tournament round access denied.',
+            isLocked: Boolean(data?.isLocked),
+            isPending: Boolean(data?.isPending),
+            isRejected: Boolean(data?.isRejected),
+            isNotApproved: Boolean(data?.isNotApproved),
+            completed: Boolean(data?.completed),
+            score: data.score,
+          };
+        }
+      }
+    } catch (err) {
+      // Network or server error: Fall back to Supabase / local stored question bank
     }
-    // Specific response from server (e.g. pending approval, schedule locked, attempt completed)
-    if (!res.ok || data?.error) {
-      return {
-        success: false,
-        error: data.error || (res.status === 403 ? 'Tournament round access denied.' : 'Failed to start quiz attempt.'),
-        isLocked: Boolean(data?.isLocked),
-        isPending: Boolean(data?.isPending),
-        isRejected: Boolean(data?.isRejected),
-        isNotApproved: Boolean(data?.isNotApproved),
-        completed: Boolean(data?.completed),
-        score: data.score,
-      };
-    }
-  } catch (err) {
-    // Network or server error: Fall back to local stored question bank with strict permission check
   }
 
+  // Synchronize latest student approval & live schedule from Supabase before local fallback
+  const localStudent = getLoggedInStudent();
+  const { latestUser, latestSchedule } = await fetchSupabaseStudentStatusAndSchedule(localStudent);
+
   // Competition Access Control Check (PKT Schedule)
-  const access = getCompetitionAccessStatusLocal();
+  const access = getCompetitionAccessStatusLocal(latestSchedule);
   if (!access.isLive) {
     return {
       success: false,
@@ -985,6 +1048,23 @@ export async function apiStartQuizAttempt(roundNumber = 1) {
       startMs: access.startMs,
       endMs: access.endMs,
     };
+  }
+
+  // Verify student approval in fallback
+  if (latestUser) {
+    const isSupaApproved = latestUser.registrationStatus === 'Approved' || latestUser.status === 'Verified' || latestUser.status === 'Approved';
+    if (!isSupaApproved) {
+      const regStatus = latestUser.registrationStatus || latestUser.status || 'Pending';
+      return {
+        success: false,
+        isPending: regStatus === 'Pending',
+        isRejected: regStatus === 'Rejected',
+        isNotApproved: true,
+        error: regStatus === 'Rejected'
+          ? 'Your student registration has been rejected for tournament rounds.'
+          : 'Your student registration is pending administrator approval for tournament rounds.',
+      };
+    }
   }
 
   // Strict Fallback Check: Check if logged-in student has already completed this round
@@ -1037,8 +1117,13 @@ export async function apiStartQuizAttempt(roundNumber = 1) {
   const published = getStoredPublishedQuestions();
   let questionPool = (Array.isArray(published) && published.length >= 7) ? published : null;
   if (!questionPool) {
-    const allStored = getStoredQuestions() || [];
-    const activeQuestions = allStored.filter((q) => q.isActive !== false);
+    let allStored = getStoredQuestions() || [];
+    if (allStored.length === 0) {
+      try {
+        allStored = await apiGetQuestions();
+      } catch {}
+    }
+    const activeQuestions = (allStored || []).filter((q) => q.isActive !== false);
     const dist = calculateSubjectDistributionLocal(14, activeQuestions);
     questionPool = (dist.isValid && dist.selectedQuestions) ? dist.selectedQuestions : activeQuestions;
   }
@@ -1140,14 +1225,35 @@ export async function apiFinishQuizAttempt(attemptId) {
 
 export async function apiGetStudentQuizStatus() {
   try {
-    const res = await fetch(`${API_BASE}/quiz/my-status`, {
-      headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
-    });
-    if (!res.ok) return null;
-    return await safeJson(res);
-  } catch {
-    return null;
-  }
+    if (hasValidStudentJwt()) {
+      const res = await fetch(`${API_BASE}/quiz/my-status`, {
+        headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+      });
+      if (res.ok) {
+        return await safeJson(res);
+      }
+    }
+  } catch {}
+
+  // Supabase + local fallback so dashboard still syncs without 401 errors
+  const localStudent = getLoggedInStudent();
+  if (!localStudent) return null;
+  const { latestUser, latestSchedule } = await fetchSupabaseStudentStatusAndSchedule(localStudent);
+  const regStatus = latestUser?.registrationStatus || latestUser?.status || 'Pending';
+  const isApproved = regStatus === 'Approved' || latestUser?.status === 'Verified';
+  return {
+    studentId: latestUser?.studentId,
+    registrationStatus: isApproved ? 'Approved' : regStatus,
+    isApproved,
+    studentApproval: {
+      status: isApproved ? 'Approved' : regStatus,
+      isApproved,
+      notes: latestUser?.adminNotes || '',
+    },
+    student: latestUser,
+    schedule: latestSchedule,
+    competitionAccess: getCompetitionAccessStatusLocal(latestSchedule),
+  };
 }
 
 // ==========================================
@@ -1544,8 +1650,11 @@ export async function apiDeleteAnnouncement(id) {
 
 export async function apiGetNotifications() {
   try {
+    const token = getStudentAuthToken();
+    // Skip server call if the token is an offline fallback (not a real JWT)
+    if (!token || token.startsWith('local_jwt_')) return [];
     const res = await fetch(`${API_BASE}/notifications/my`, {
-      headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return [];
     return await safeJson(res);
@@ -1754,15 +1863,17 @@ export async function apiGetOutboxEmails() {
 
 export async function apiGetAvailablePartners() {
   try {
-    let res = null;
-    try {
-      res = await fetch(`${API_BASE}/partners/available`, {
-        headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
-      });
-    } catch {}
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) return data;
+    if (hasValidStudentJwt()) {
+      let res = null;
+      try {
+        res = await fetch(`${API_BASE}/partners/available`, {
+          headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+        });
+      } catch {}
+      if (res && res.ok) {
+        const data = await safeJson(res);
+        if (Array.isArray(data)) return data;
+      }
     }
     const me = getLoggedInStudent();
     const all = getStoredParticipants() || [];
@@ -1777,15 +1888,17 @@ export async function apiGetAvailablePartners() {
 
 export async function apiGetMyPartnerRequests() {
   try {
-    let res = null;
-    try {
-      res = await fetch(`${API_BASE}/partners/my-requests`, {
-        headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
-      });
-    } catch {}
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (data && (data.partner || data.incoming || data.outgoing)) return data;
+    if (hasValidStudentJwt()) {
+      let res = null;
+      try {
+        res = await fetch(`${API_BASE}/partners/my-requests`, {
+          headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+        });
+      } catch {}
+      if (res && res.ok) {
+        const data = await safeJson(res);
+        if (data && (data.partner || data.incoming || data.outgoing)) return data;
+      }
     }
     const me = getLoggedInStudent();
     return localGetMyPartnerRequests(me);
@@ -2705,15 +2818,64 @@ export async function apiCheckRetakePermission(studentId, roundNumber = 1) {
 // QUIZ SCHEDULE & ACCESS CONTROL CLIENT API
 // ==========================================
 
+async function syncScheduleClientToSupabase(schedule) {
+  if (!supabase || !schedule) return;
+  try {
+    await supabase
+      .from('competition_settings')
+      .upsert({
+        key: 'schedule',
+        value: schedule,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+  } catch {}
+}
+
 export async function apiGetScheduleStatus() {
+  // Prefer direct Supabase competition_settings if present, merged with server status
+  let supaSched = null;
+  if (supabase) {
+    try {
+      const { data: sRow, error } = await supabase
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'schedule')
+        .maybeSingle();
+      if (!error && sRow?.value && typeof sRow.value === 'object') {
+        supaSched = sRow.value;
+      }
+    } catch {}
+  }
+
   try {
     const res = await fetch(`${API_BASE}/schedule/status`);
     const data = await safeJson(res);
     if (res.ok && data.success) {
-      if (data.schedule) saveStoredSchedule(data.schedule);
-      return data;
+      let mergedSched = data.schedule || {};
+      if (supaSched) {
+        const supaTime = supaSched.lastUpdated ? new Date(supaSched.lastUpdated).getTime() : 0;
+        const srvTime = mergedSched.lastUpdated ? new Date(mergedSched.lastUpdated).getTime() : 0;
+        if (supaTime >= srvTime) {
+          mergedSched = { ...mergedSched, ...supaSched };
+        }
+      }
+      saveStoredSchedule(mergedSched);
+      return {
+        ...data,
+        ...getCompetitionAccessStatusLocal(mergedSched),
+        schedule: mergedSched,
+      };
     }
   } catch (err) {}
+
+  if (supaSched) {
+    saveStoredSchedule(supaSched);
+    return {
+      success: true,
+      ...getCompetitionAccessStatusLocal(supaSched),
+      subjects: getStoredSubjects() || [],
+    };
+  }
 
   // Fallback to local access status
   return {
@@ -2781,6 +2943,7 @@ export async function apiSaveCompetitionSchedule({ startDate, startTime, endDate
   };
 
   saveStoredSchedule(updatedSchedule);
+  await syncScheduleClientToSupabase(updatedSchedule);
   window.dispatchEvent(new Event('storage'));
 
   return {
@@ -2801,14 +2964,14 @@ export async function apiActivateCompetition() {
     });
     const data = await safeJson(res);
     if (res.ok && data.success) {
-      if (data.access?.schedule) {
-        saveStoredSchedule(data.access.schedule);
-      } else {
-        const schedule = getStoredSchedule();
-        schedule.status = 'live';
-        schedule.isPublished = true;
-        saveStoredSchedule(schedule);
-      }
+      const scheduleToSave = data.access?.schedule || {
+        ...(getStoredSchedule() || {}),
+        status: 'live',
+        isPublished: true,
+        lastUpdated: new Date().toISOString()
+      };
+      saveStoredSchedule(scheduleToSave);
+      await syncScheduleClientToSupabase(scheduleToSave);
       window.dispatchEvent(new Event('storage'));
       return data;
     }
@@ -2817,6 +2980,7 @@ export async function apiActivateCompetition() {
   const schedule = getStoredSchedule();
   schedule.status = 'live';
   schedule.isPublished = true;
+  schedule.lastUpdated = new Date().toISOString();
 
   const now = Date.now();
   if (!schedule.endMs || schedule.endMs <= now || (schedule.startMs && schedule.startMs > now)) {
@@ -2835,6 +2999,7 @@ export async function apiActivateCompetition() {
   }
 
   saveStoredSchedule(schedule);
+  await syncScheduleClientToSupabase(schedule);
   window.dispatchEvent(new Event('storage'));
 
   return {
@@ -2856,7 +3021,9 @@ export async function apiStopCompetition() {
     if (res.ok && data.success) {
       const schedule = getStoredSchedule();
       schedule.status = 'stopped';
+      schedule.lastUpdated = new Date().toISOString();
       saveStoredSchedule(schedule);
+      await syncScheduleClientToSupabase(schedule);
       window.dispatchEvent(new Event('storage'));
       return data;
     }
@@ -2864,7 +3031,9 @@ export async function apiStopCompetition() {
 
   const schedule = getStoredSchedule();
   schedule.status = 'stopped';
+  schedule.lastUpdated = new Date().toISOString();
   saveStoredSchedule(schedule);
+  await syncScheduleClientToSupabase(schedule);
   window.dispatchEvent(new Event('storage'));
 
   return {
@@ -3010,9 +3179,13 @@ export async function apiDismissStudentLoginEvent(eventId, dismissAll = false) {
 
 export async function apiSendStudentHeartbeat(studentId) {
   try {
+    if (!hasValidStudentJwt()) return { success: true };
     const res = await fetch(`${API_BASE}/auth/student-heartbeat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getStudentAuthToken()}`,
+      },
       body: JSON.stringify({ studentId }),
     });
     return await safeJson(res);
