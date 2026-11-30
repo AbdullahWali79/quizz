@@ -34,14 +34,34 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'bob_super_secure_jwt_secret_2026';
 
-app.use(cors({ origin: '*' }));
+app.use(cors({
+  origin: '*',
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-goog-api-key']
+}));
+app.options('*', cors());
 app.use(express.json({ limit: '50mb' }));
 
-// Normalize URL prefix for Vercel Serverless Function rewrites
+// Normalize URL prefix for Vercel Serverless Function rewrites & catch-alls
 app.use((req, res, next) => {
-  if (req.url !== '/' && !req.url.startsWith('/api') && !req.url.startsWith('/assets') && !req.url.includes('.')) {
-    req.url = '/api' + req.url;
+  let url = req.url || '/';
+  const original = req.headers['x-matched-path'] || req.headers['x-forwarded-uri'] || '';
+  if (original && original.startsWith('/api')) {
+    url = original;
+  } else if (url.includes('[...all]')) {
+    const param = req.query?.['...all'] || req.query?.[0];
+    if (param) {
+      url = '/api/' + (Array.isArray(param) ? param.join('/') : param);
+    }
   }
+
+  const [pathOnly, query] = url.split('?');
+  let cleanPath = pathOnly;
+  if (cleanPath !== '/' && !cleanPath.startsWith('/api') && !cleanPath.startsWith('/assets') && !cleanPath.includes('.')) {
+    cleanPath = '/api' + (cleanPath.startsWith('/') ? cleanPath : '/' + cleanPath);
+  }
+
+  req.url = query ? `${cleanPath}?${query}` : cleanPath;
   next();
 });
 
@@ -1891,6 +1911,48 @@ const handleUpdateRegistrationStatus = async (req, res) => {
     } catch {}
   }
 
+  // Fallback query to Supabase cloud database if not found in memory or MongoDB
+  if (index === -1) {
+    const supaClient = getSupabaseServerClient();
+    if (supaClient) {
+      try {
+        const { data: supaDoc } = await supaClient
+          .from('participants')
+          .select('*')
+          .or(`id.ilike.${cleanId},student_id.ilike.${cleanId},email.ilike.${cleanId}`)
+          .maybeSingle();
+
+        if (supaDoc) {
+          const mapped = {
+            id: supaDoc.id,
+            studentId: supaDoc.student_id || supaDoc.id,
+            fullName: supaDoc.full_name,
+            email: supaDoc.email,
+            phone: supaDoc.phone,
+            mobile: supaDoc.phone,
+            department: supaDoc.department,
+            degreeProgram: supaDoc.degree_program,
+            semester: supaDoc.semester,
+            universityName: supaDoc.university_name,
+            campus: supaDoc.campus,
+            region: supaDoc.region,
+            registrationStatus: supaDoc.registration_status,
+            status: supaDoc.status,
+            role: supaDoc.role,
+            rulesAccepted: supaDoc.rules_accepted,
+            registeredAt: supaDoc.registered_at,
+            adminNotes: supaDoc.admin_notes,
+            ...(supaDoc.raw_data && typeof supaDoc.raw_data === 'object' ? supaDoc.raw_data : {})
+          };
+          participants.unshift(mapped);
+          index = 0;
+        }
+      } catch (err) {
+        console.warn('Fallback Supabase query error in status update:', err.message);
+      }
+    }
+  }
+
   if (index === -1) {
     return res.status(404).json({ error: 'Candidate registration not found.' });
   }
@@ -1945,8 +2007,22 @@ const handleUpdateRegistrationStatus = async (req, res) => {
   res.json({ success: true, participant: participants[index] });
 };
 
+// Comprehensive Route Registration for Registration Status Updates (PUT, PATCH, POST)
 app.put('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.patch('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.post('/api/registrations/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+
 app.put('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
+app.patch('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
+app.post('/api/registrations/status', requireAdmin, handleUpdateRegistrationStatus);
+
+app.put('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.patch('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+app.post('/api/participants/:id/status', requireAdmin, handleUpdateRegistrationStatus);
+
+app.put('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
+app.patch('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
+app.post('/api/participants/status', requireAdmin, handleUpdateRegistrationStatus);
 
 // Update Permitted Participant Information
 app.put('/api/participants/:id', requireAdmin, (req, res) => {
@@ -1967,6 +2043,7 @@ app.put('/api/participants/:id', requireAdmin, (req, res) => {
   participants[index] = { ...participants[index], ...changes, updatedAt: new Date().toISOString() };
   db.participants = participants;
   writeDB(db);
+  syncParticipantToSupabase(participants[index]).catch(() => {});
 
   addAuditLog(req.user.username, 'PARTICIPANT_INFO_UPDATED', 'participant', id, changes);
   res.json({ success: true, participant: participants[index] });
@@ -1980,6 +2057,11 @@ app.delete('/api/participants/:id', requireAdmin, (req, res) => {
 
   db.participants = participants.filter((p) => p.id !== id && p.studentId !== id);
   writeDB(db);
+
+  const supaClient = getSupabaseServerClient();
+  if (supaClient) {
+    supaClient.from('participants').delete().or(`id.eq.${id},student_id.eq.${id}`).catch(() => {});
+  }
 
   addAuditLog(req.user.username, 'PARTICIPANT_DELETED', 'participant', id);
   res.json({ success: true, message: `Candidate ${id} deleted successfully.` });
