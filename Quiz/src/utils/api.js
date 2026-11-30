@@ -37,11 +37,50 @@ import {
   calculateSubjectDistributionLocal,
   parsePKTDateTime
 } from './storage';
+import { supabase } from './supabase';
 
 // Centralized API Client for Battle of Brains 2026
 // Connects frontend components to authoritative Express server
 
 const API_BASE = '/api';
+
+/**
+ * Direct client-side sync to Supabase participants table
+ * Guarantees student registration reaches cloud database even in static/serverless Vercel hosting
+ */
+export async function syncParticipantToSupabaseClient(participant) {
+  if (!supabase || !participant) return null;
+  try {
+    const row = {
+      id: participant.id,
+      student_id: participant.studentId || participant.student_id || participant.id,
+      full_name: participant.fullName || participant.full_name || 'Participant',
+      email: participant.email || null,
+      phone: participant.phone || participant.mobile || null,
+      department: participant.department || 'Computer Science',
+      degree_program: participant.degreeProgram || 'BS Computer Science',
+      semester: participant.semester || '4th Semester',
+      university_name: participant.universityName || 'COMSATS University Islamabad',
+      campus: participant.campus || 'Islamabad Campus',
+      region: participant.region || 'Federal Capital',
+      password_hash: participant.passwordHash || null,
+      registration_status: participant.registrationStatus || participant.status || 'Pending',
+      status: participant.status || participant.registrationStatus || 'Pending',
+      role: participant.role || 'Participant',
+      rules_accepted: participant.rulesAccepted !== false,
+      registered_at: participant.registeredAt || new Date().toISOString(),
+      admin_notes: participant.adminNotes || null,
+      raw_data: participant,
+      updated_at: new Date().toISOString()
+    };
+    const { error } = await supabase.from('participants').upsert(row, { onConflict: 'id' });
+    if (error) {
+      console.warn('⚠️ Supabase client participant sync notice:', error.message);
+    }
+  } catch (err) {
+    console.warn('⚠️ syncParticipantToSupabaseClient exception:', err.message);
+  }
+}
 
 // Admin Token
 export const getAdminAuthToken = () => {
@@ -190,6 +229,7 @@ export async function apiStudentRegister(formData) {
       if (data.token) {
         setStudentAuthToken(data.token);
       }
+      syncParticipantToSupabaseClient(data.participant);
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
 
@@ -226,6 +266,7 @@ export async function apiStudentRegister(formData) {
 
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
+    syncParticipantToSupabaseClient(newParticipant);
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
 
@@ -522,31 +563,78 @@ export async function apiRegisterParticipant(formData) {
 }
 
 export async function apiGetRegistrations(filters = {}) {
-  try {
-    let res = null;
+  const combined = [];
+  const seen = new Set();
+
+  // 1. Direct authoritative Supabase cloud query
+  if (supabase) {
     try {
-      const query = new URLSearchParams(filters).toString();
-      res = await fetch(`${API_BASE}/registrations?${query}`, {
-        headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
-      });
-    } catch {}
+      const { data: supaRows, error } = await supabase
+        .from('participants')
+        .select('*')
+        .order('registered_at', { ascending: false });
+
+      if (!error && Array.isArray(supaRows) && supaRows.length > 0) {
+        for (const row of supaRows) {
+          const item = {
+            id: row.id,
+            studentId: row.student_id || row.id,
+            fullName: row.full_name,
+            email: row.email,
+            phone: row.phone,
+            mobile: row.phone,
+            department: row.department,
+            degreeProgram: row.degree_program,
+            semester: row.semester,
+            universityName: row.university_name,
+            campus: row.campus,
+            region: row.region,
+            registrationStatus: row.registration_status,
+            status: row.status,
+            role: row.role,
+            rulesAccepted: row.rules_accepted,
+            registeredAt: row.registered_at,
+            adminNotes: row.admin_notes,
+            ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {})
+          };
+          const key = (item.studentId || item.id || item.email || '').toUpperCase().trim();
+          if (key && !seen.has(key)) {
+            seen.add(key);
+            combined.push(item);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Supabase apiGetRegistrations query notice:', err.message);
+    }
+  }
+
+  // 2. Query Server API
+  try {
+    const query = new URLSearchParams(filters).toString();
+    const res = await fetch(`${API_BASE}/registrations?${query}`, {
+      headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
+    });
     if (res && res.ok) {
       const data = await safeJson(res);
-      if (Array.isArray(data)) return data;
-      if (data && Array.isArray(data.participants)) return data.participants;
-    }
-    // Also try /api/participants fallback before storage
-    try {
-      const pRes = await fetch(`${API_BASE}/participants`);
-      if (pRes.ok) {
-        const pData = await safeJson(pRes);
-        if (Array.isArray(pData) && pData.length > 0) return pData;
+      const list = Array.isArray(data) ? data : (data && Array.isArray(data.participants) ? data.participants : []);
+      for (const item of list) {
+        const key = (item.studentId || item.id || item.email || '').toUpperCase().trim();
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          combined.push(item);
+        }
       }
-    } catch {}
-    return getStoredParticipants() || [];
-  } catch {
-    return getStoredParticipants() || [];
+    }
+  } catch {}
+
+  // 3. Fallback to LocalStorage if both cloud and server are unreachable
+  if (combined.length === 0) {
+    const local = getStoredParticipants() || [];
+    return local;
   }
+
+  return combined;
 }
 
 export async function apiUpdateRegistrationStatus(id, status, notes = '') {
@@ -1881,6 +1969,7 @@ export async function apiRegisterIndividual(formData) {
         setStudentAuthToken(data.token);
       }
       setLoggedInStudent(data.participant);
+      syncParticipantToSupabaseClient(data.participant);
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
 
@@ -1909,6 +1998,7 @@ export async function apiRegisterIndividual(formData) {
     };
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
+    syncParticipantToSupabaseClient(newParticipant);
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
     return { success: true, participant: newParticipant, token: mockToken, message: 'Registration successful!' };

@@ -7,22 +7,33 @@ import { supabase } from './supabase';
 export function subscribeToParticipantsRealtime(onUpdate) {
   if (!supabase) return () => {};
 
-  const channel = supabase
-    .channel('realtime_participants')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'participants' },
-      (payload) => {
-        if (typeof onUpdate === 'function') {
-          onUpdate(payload);
+  try {
+    const channel = supabase
+      .channel('realtime_participants_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'participants' },
+        (payload) => {
+          if (typeof onUpdate === 'function') {
+            onUpdate(payload);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe((status, err) => {
+        if (err) {
+          console.warn('Realtime participants subscription notice:', status, err?.message || err);
+        }
+      });
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
+    return () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {}
+    };
+  } catch (err) {
+    console.warn('Could not initialize Realtime participants subscription:', err?.message || err);
+    return () => {};
+  }
 }
 
 /**
@@ -31,22 +42,28 @@ export function subscribeToParticipantsRealtime(onUpdate) {
 export function subscribeToAnnouncements(onUpdate) {
   if (!supabase) return () => {};
 
-  const channel = supabase
-    .channel('realtime_announcements')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'announcements' },
-      (payload) => {
-        if (typeof onUpdate === 'function') {
-          onUpdate(payload);
+  try {
+    const channel = supabase
+      .channel('realtime_announcements_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'announcements' },
+        (payload) => {
+          if (typeof onUpdate === 'function') {
+            onUpdate(payload);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe();
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
+    return () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {}
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 /**
@@ -55,31 +72,37 @@ export function subscribeToAnnouncements(onUpdate) {
 export function subscribeToBuzzerRealtime(onUpdate) {
   if (!supabase) return () => {};
 
-  const channel = supabase
-    .channel('realtime_buzzer')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'buzzer_events' },
-      (payload) => {
-        if (typeof onUpdate === 'function') {
-          onUpdate(payload);
+  try {
+    const channel = supabase
+      .channel('realtime_buzzer_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'buzzer_events' },
+        (payload) => {
+          if (typeof onUpdate === 'function') {
+            onUpdate(payload);
+          }
         }
-      }
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'competition_settings', filter: 'key=eq.buzzer_state' },
-      (payload) => {
-        if (typeof onUpdate === 'function') {
-          onUpdate(payload);
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'competition_settings', filter: 'key=eq.buzzer_state' },
+        (payload) => {
+          if (typeof onUpdate === 'function') {
+            onUpdate(payload);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe();
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
+    return () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {}
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 /**
@@ -88,20 +111,26 @@ export function subscribeToBuzzerRealtime(onUpdate) {
 export function subscribeToCompetitionSettings(onUpdate) {
   if (!supabase) return () => {};
 
-  const channel = supabase
-    .channel('realtime_settings')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'competition_settings' },
-      (payload) => {
-        if (typeof onUpdate === 'function') {
-          onUpdate(payload);
+  try {
+    const channel = supabase
+      .channel('realtime_settings_sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'competition_settings' },
+        (payload) => {
+          if (typeof onUpdate === 'function') {
+            onUpdate(payload);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe();
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
+    return () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {}
+    };
+  } catch {
+    return () => {};
+  }
 }
