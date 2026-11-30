@@ -79,6 +79,74 @@ export function mapSupabaseRowToParticipant(row) {
 }
 
 /**
+ * Quote a value for a PostgREST filter so commas, dots or parentheses in it can't break the query.
+ * (ilike without * wildcards acts as a case-insensitive equality check.)
+ */
+function pgQuote(value) {
+  const clean = String(value || '').replace(/["\\*]/g, '');
+  return `"${clean}"`;
+}
+
+/**
+ * Load every row of the Supabase participants table, mapped to app participant objects.
+ * Returns null when Supabase is unavailable or the query fails (so callers keep their copy).
+ */
+export async function loadParticipantsFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('participants')
+      .select('*')
+      .order('registered_at', { ascending: false });
+    if (error || !Array.isArray(data)) return null;
+    return data.map(mapSupabaseRowToParticipant).filter(Boolean);
+  } catch (err) {
+    console.warn('⚠️ Supabase participants load error:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Delete participants (by id or student_id) from Supabase. Returns an error message or null.
+ */
+export async function deleteParticipantsFromSupabase(ids = []) {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  const clean = [...new Set(ids.map((x) => String(x || '').trim()).filter(Boolean))];
+  if (clean.length === 0) return null;
+  try {
+    const list = clean.map(pgQuote).join(',');
+    const { error } = await client
+      .from('participants')
+      .delete()
+      .or(`id.in.(${list}),student_id.in.(${list})`);
+    return error ? error.message : null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/**
+ * Read only the last-updated time of the app snapshot (cheap check before a full reload).
+ */
+export async function getSnapshotUpdatedAt() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('app_state_backup')
+      .select('updated_at')
+      .eq('key', 'latest_full_snapshot')
+      .maybeSingle();
+    if (error || !data || !data.updated_at) return null;
+    return new Date(data.updated_at).getTime() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Look up a single student participant directly in Supabase participants table
  */
 export async function getParticipantFromSupabase({ id, studentId, email, identifier }) {
@@ -92,11 +160,15 @@ export async function getParticipantFromSupabase({ id, studentId, email, identif
     const cleanIdent = String(identifier || '').trim();
 
     const clauses = [];
-    if (cleanSid) clauses.push(`student_id.ilike.${cleanSid}`, `id.ilike.${cleanSid}`);
-    if (cleanId) clauses.push(`id.ilike.${cleanId}`, `student_id.ilike.${cleanId}`);
-    if (cleanEmail) clauses.push(`email.ilike.${cleanEmail}`);
+    if (cleanSid) clauses.push(`student_id.ilike.${pgQuote(cleanSid)}`, `id.ilike.${pgQuote(cleanSid)}`);
+    if (cleanId) clauses.push(`id.ilike.${pgQuote(cleanId)}`, `student_id.ilike.${pgQuote(cleanId)}`);
+    if (cleanEmail) clauses.push(`email.ilike.${pgQuote(cleanEmail)}`);
     if (cleanIdent) {
-      clauses.push(`student_id.ilike.${cleanIdent}`, `email.ilike.${cleanIdent}`, `id.ilike.${cleanIdent}`);
+      clauses.push(
+        `student_id.ilike.${pgQuote(cleanIdent)}`,
+        `email.ilike.${pgQuote(cleanIdent)}`,
+        `id.ilike.${pgQuote(cleanIdent)}`
+      );
     }
 
     const uniqueClauses = [...new Set(clauses)];
@@ -220,7 +292,7 @@ export async function loadDbFromSupabase() {
 /**
  * Sync in-memory DB snapshot, participants, and active events to Supabase in background
  */
-export async function syncDbToSupabase(db) {
+export async function syncDbToSupabase(db, updatedAtIso) {
   const client = getSupabaseServerClient();
   if (!client || !db) return;
 
@@ -232,7 +304,7 @@ export async function syncDbToSupabase(db) {
         .upsert({
           key: 'latest_full_snapshot',
           data: db,
-          updated_at: new Date().toISOString()
+          updated_at: updatedAtIso || new Date().toISOString()
         }, { onConflict: 'key' });
     } catch {}
 

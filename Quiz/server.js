@@ -7,18 +7,14 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import {
-  connectMongoDB,
-  isMongoDBConnected,
-  syncDbToMongoDB,
-  loadDbFromMongoDB,
-  ParticipantModel,
-} from './models/mongodb.js';
-import {
   syncDbToSupabase,
   syncParticipantToSupabase,
   loadDbFromSupabase,
   getSupabaseServerClient,
   getParticipantFromSupabase,
+  loadParticipantsFromSupabase,
+  deleteParticipantsFromSupabase,
+  getSnapshotUpdatedAt,
   syncScheduleToSupabase,
   getScheduleFromSupabase,
 } from './models/supabaseSync.js';
@@ -77,43 +73,101 @@ app.use((req, res, next) => {
   next();
 });
 
-// Initial MongoDB connect attempt
-connectMongoDB().then(async (connected) => {
-  if (connected) {
-    const mongoData = await loadDbFromMongoDB();
-    if (mongoData) {
-      cachedDB = mongoData;
-    } else if (cachedDB) {
-      syncDbToMongoDB(cachedDB);
+// ====================================================================
+// SUPABASE CLOUD DATABASE (single source of truth)
+// ====================================================================
+// Each serverless instance keeps an in-memory copy (cachedDB). Before handling an API request we
+// pull newer data from Supabase (throttled), so every instance sees the same participants and state.
+let lastLocalWriteAt = 0;      // when this instance last wrote its snapshot (ms)
+let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
+let lastCloudRefreshAt = 0;
+let cloudRefreshInFlight = null;
+const CLOUD_REFRESH_INTERVAL_MS = 3000;
+// A participant registered on this instance in the last few minutes may not be in Supabase yet
+const PENDING_SYNC_WINDOW_MS = 10 * 60 * 1000;
+
+// Fields whose authoritative value lives in the Supabase participants table columns
+const CLOUD_PARTICIPANT_FIELDS = [
+  'id', 'studentId', 'fullName', 'email', 'phone', 'mobile', 'department', 'degreeProgram',
+  'semester', 'universityName', 'campus', 'region', 'passwordHash', 'registrationStatus',
+  'status', 'role', 'rulesAccepted', 'registeredAt', 'adminNotes',
+];
+
+function mergeParticipantsFromCloud(localList, cloudList) {
+  const local = Array.isArray(localList) ? localList.filter(Boolean) : [];
+  const keyOf = (p) => String(p.id || p.studentId || '').trim().toUpperCase();
+  const sidOf = (p) => String(p.studentId || '').trim().toUpperCase();
+  const localById = new Map(local.map((p) => [keyOf(p), p]));
+  const localBySid = new Map(local.filter((p) => p.studentId).map((p) => [sidOf(p), p]));
+
+  const merged = [];
+  const used = new Set();
+  for (const c of cloudList) {
+    const match = localById.get(keyOf(c)) || (c.studentId ? localBySid.get(sidOf(c)) : null);
+    if (match) {
+      used.add(match);
+      const cloudCore = {};
+      for (const f of CLOUD_PARTICIPANT_FIELDS) {
+        if (c[f] !== undefined && c[f] !== null) cloudCore[f] = c[f];
+      }
+      // Keep runtime fields (online status, team, partner...) from memory; core profile from Supabase
+      merged.push({ ...c, ...match, ...cloudCore });
+    } else {
+      merged.push(c);
     }
   }
-}).catch(() => {});
 
-// Initial Supabase cloud restore attempt
-loadDbFromSupabase().then((supaData) => {
-  if (supaData && supaData.participants && supaData.participants.length > 0) {
-    if (!cachedDB || !cachedDB.participants || cachedDB.participants.length === 0) {
-      cachedDB = supaData;
-    }
+  // Local-only records: keep only very recent registrations whose Supabase write may still be in flight.
+  // Anything older is not in Supabase because it was deleted there.
+  const now = Date.now();
+  for (const p of local) {
+    if (used.has(p)) continue;
+    const registeredAt = new Date(p.registeredAt || 0).getTime() || 0;
+    if (now - registeredAt < PENDING_SYNC_WINDOW_MS) merged.unshift(p);
   }
-}).catch(() => {});
+  return merged;
+}
 
-// Ensure MongoDB is connected and latest state is synchronized for incoming requests
+async function doRefreshFromSupabase() {
+  if (!getSupabaseServerClient()) return;
+  try {
+    const remoteAt = await getSnapshotUpdatedAt();
+    if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
+      const snapshot = await loadDbFromSupabase();
+      if (snapshot && typeof snapshot === 'object') {
+        cachedDB = normalizeDB(snapshot);
+        lastSnapshotSeenAt = remoteAt;
+      }
+    }
+    const cloudParticipants = await loadParticipantsFromSupabase();
+    if (cloudParticipants) {
+      const db = readDB();
+      db.participants = mergeParticipantsFromCloud(db.participants, cloudParticipants);
+    }
+  } catch (err) {
+    console.warn('⚠️ Supabase refresh error:', err.message);
+  }
+}
+
+function refreshFromSupabase({ force = false } = {}) {
+  if (cloudRefreshInFlight) return cloudRefreshInFlight;
+  if (!force && Date.now() - lastCloudRefreshAt < CLOUD_REFRESH_INTERVAL_MS) return Promise.resolve();
+  lastCloudRefreshAt = Date.now();
+  cloudRefreshInFlight = doRefreshFromSupabase().finally(() => {
+    cloudRefreshInFlight = null;
+  });
+  return cloudRefreshInFlight;
+}
+
+// Initial load from Supabase on (cold) start (after the whole module has loaded)
+setImmediate(() => refreshFromSupabase({ force: true }));
+
+// Make sure each API request works on the latest Supabase data
 app.use(async (req, res, next) => {
-  if (process.env.MONGODB_URI) {
-    if (!isMongoDBConnected()) {
-      try {
-        await connectMongoDB();
-      } catch {}
-    }
-    if (isMongoDBConnected()) {
-      try {
-        const mongoData = await loadDbFromMongoDB();
-        if (mongoData && Array.isArray(mongoData.participants) && mongoData.participants.length > 0) {
-          cachedDB = mongoData;
-        }
-      } catch {}
-    }
+  if ((req.url || '').startsWith('/api')) {
+    try {
+      await refreshFromSupabase();
+    } catch {}
   }
   next();
 });
@@ -934,9 +988,22 @@ function loadDBFromDisk() {
       return initialData;
     }
     const data = fs.readFileSync(DB_PATH, 'utf8');
-    const parsed = JSON.parse(data);
-    
-    // Ensure all required collections exist and questions are normalized
+    return normalizeDB(JSON.parse(data));
+  } catch (err) {
+    console.error('Error reading DB:', err);
+    return normalizeDB({
+      adminPasswordHash: bcrypt.hashSync('admin123', 8),
+      details: DEFAULT_DETAILS,
+      subjects: DEFAULT_SUBJECTS,
+      rules: DEFAULT_RULES,
+      participants: INITIAL_PARTICIPANTS,
+      questions: SEED_QUESTIONS,
+    });
+  }
+}
+
+// Ensure all required collections exist and questions are normalized
+function normalizeDB(parsed) {
     parsed.questions = (parsed.questions && parsed.questions.length > 0 ? parsed.questions : SEED_QUESTIONS).map(normalizeQuestion).filter(Boolean);
     if (!parsed.attempts) parsed.attempts = [];
     if (!parsed.scoringEvents) parsed.scoringEvents = [];
@@ -958,31 +1025,7 @@ function loadDBFromDisk() {
     if (!parsed.publishedQuestions || parsed.publishedQuestions.length === 0) {
       parsed.publishedQuestions = parsed.questions.slice(0, 14);
     }
-
-    return parsed;
-  } catch (err) {
-    console.error('Error reading DB:', err);
-    return {
-      adminPasswordHash: bcrypt.hashSync('admin123', 8),
-      details: DEFAULT_DETAILS,
-      subjects: DEFAULT_SUBJECTS,
-      rounds: DEFAULT_ROUNDS,
-      rules: DEFAULT_RULES,
-      schedule: DEFAULT_SCHEDULE,
-      participants: INITIAL_PARTICIPANTS,
-      questions: SEED_QUESTIONS,
-      publishedQuestions: SEED_QUESTIONS.slice(0, 14),
-      attempts: [],
-      scoringEvents: [],
-      buzzerEvents: [],
-      announcements: INITIAL_ANNOUNCEMENTS,
-      notifications: [],
-      results: [],
-      auditLogs: [],
-      questionVersions: [],
-      retakePermissions: []
-    };
-  }
+  return parsed;
 }
 
 function readDB() {
@@ -992,12 +1035,12 @@ function readDB() {
   return cachedDB;
 }
 
-function writeDB(data) {
+function writeDB(data, { skipCloudSync = false } = {}) {
   cachedDB = data;
-  if (isMongoDBConnected()) {
-    syncDbToMongoDB(data).catch(() => {});
+  lastLocalWriteAt = Date.now();
+  if (!skipCloudSync) {
+    syncDbToSupabase(data, new Date(lastLocalWriteAt).toISOString()).catch(() => {});
   }
-  syncDbToSupabase(data).catch(() => {});
   try {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
     const tempPath = `${DB_PATH}.${Date.now()}.${Math.floor(Math.random() * 10000)}.tmp`;
@@ -1010,24 +1053,18 @@ function writeDB(data) {
     }
     return true;
   } catch (err) {
-    if (!isMongoDBConnected()) {
+    // Read-only disk (e.g. serverless): Supabase holds the data, so this is not fatal
+    if (!getSupabaseServerClient()) {
       console.error('Error writing DB to disk:', err.message);
     }
-    return isMongoDBConnected();
+    return Boolean(getSupabaseServerClient());
   }
 }
 
 async function persistDB(data) {
-  writeDB(data);
-  if (isMongoDBConnected()) {
-    try {
-      await syncDbToMongoDB(data);
-    } catch (err) {
-      console.warn('Persist to MongoDB error:', err.message);
-    }
-  }
+  writeDB(data, { skipCloudSync: true });
   try {
-    await syncDbToSupabase(data);
+    await syncDbToSupabase(data, new Date(lastLocalWriteAt).toISOString());
   } catch {}
 }
 
@@ -1309,7 +1346,7 @@ app.post('/api/auth/register-individual', async (req, res) => {
 
   db.participants = [newStudent, ...participants];
   await persistDB(db);
-  syncParticipantToSupabase(newStudent).catch(() => {});
+  await syncParticipantToSupabase(newStudent);
 
   const token = jwt.sign(
     {
@@ -1429,7 +1466,7 @@ app.post('/api/auth/register-student', async (req, res) => {
 
   db.emailOutbox = [emailNotification, ...(db.emailOutbox || [])].slice(0, 500);
   await persistDB(db);
-  syncParticipantToSupabase(newStudent).catch(() => {});
+  await syncParticipantToSupabase(newStudent);
 
   addNotification(
     cleanStudentId,
@@ -1510,24 +1547,6 @@ app.post('/api/auth/student-login', async (req, res) => {
         (p.fullName && p.fullName.toLowerCase() === cleanIdent) ||
         (p.fullName && p.fullName.toLowerCase().replace(/\s+/g, '') === cleanIdent.replace(/\s+/g, ''))
     );
-  }
-
-  // 3. If student not found in memory, check MongoDB ParticipantModel if connected
-  if (!student && isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [
-          { studentId: new RegExp('^' + cleanIdent + '$', 'i') },
-          { email: new RegExp('^' + cleanIdent + '$', 'i') },
-          { id: new RegExp('^' + cleanIdent + '$', 'i') }
-        ]
-      }).lean();
-      if (doc) {
-        student = doc;
-        participants.unshift(doc);
-        db.participants = participants;
-      }
-    } catch {}
   }
 
   // 4. Fallback lookup from Supabase participants table (for serverless cold starts & real-time registration)
@@ -1770,24 +1789,6 @@ app.get('/api/auth/me', authenticateJWT, async (req, res) => {
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
 
-  // MongoDB fallback if container in-memory snapshot misses it
-  if (!found && isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [
-          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
-          { id: new RegExp('^' + cleanId + '$', 'i') },
-          { email: new RegExp('^' + cleanEmail + '$', 'i') }
-        ]
-      }).lean();
-      if (doc) {
-        found = doc;
-        participants.unshift(doc);
-        db.participants = participants;
-      }
-    } catch {}
-  }
-
   // Supabase fallback / freshest approval status
   const supaMe = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
   if (supaMe) {
@@ -1930,25 +1931,7 @@ const handleUpdateRegistrationStatus = async (req, res) => {
     (cleanId.length >= 7 && normalizeMobile(p.mobile || p.phone) === normalizeMobile(cleanId))
   );
 
-  // If not found in memory cachedDB, fallback query MongoDB
-  if (index === -1 && isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [
-          { id: new RegExp('^' + cleanId + '$', 'i') },
-          { studentId: new RegExp('^' + cleanId + '$', 'i') },
-          { email: new RegExp('^' + cleanId + '$', 'i') },
-          { fullName: new RegExp('^' + cleanId + '$', 'i') }
-        ]
-      }).lean();
-      if (doc) {
-        participants.unshift(doc);
-        index = 0;
-      }
-    } catch {}
-  }
-
-  // Fallback query to Supabase cloud database if not found in memory or MongoDB
+  // Fallback query to Supabase cloud database if not found in memory
   if (index === -1) {
     const supaClient = getSupabaseServerClient();
     if (supaClient) {
@@ -2016,20 +1999,7 @@ const handleUpdateRegistrationStatus = async (req, res) => {
 
   db.participants = participants;
   await persistDB(db);
-  syncParticipantToSupabase(participants[index]).catch(() => {});
-
-  // Directly sync to MongoDB ParticipantModel if connected
-  if (isMongoDBConnected()) {
-    try {
-      await ParticipantModel.findOneAndUpdate(
-        { studentId: participants[index].studentId },
-        { $set: participants[index] },
-        { upsert: true }
-      );
-    } catch (err) {
-      console.warn('Mongo participant status update error:', err.message);
-    }
-  }
+  await syncParticipantToSupabase(participants[index]);
 
   // Send in-app notification to student
   addNotification(
@@ -2068,27 +2038,12 @@ const participantMatchesId = (p, cleanId) =>
     (p.studentId && String(p.studentId).trim().toLowerCase() === cleanId)
   );
 
-// Locate a participant in memory, then MongoDB, then Supabase (serverless instances may not have it cached)
+// Locate a participant in memory, then Supabase (serverless instances may not have it cached)
 async function findParticipantForAdmin(db, rawId) {
   const cleanId = String(rawId || '').trim().toLowerCase();
   const participants = db.participants || (db.participants = []);
   let index = participants.findIndex((p) => participantMatchesId(p, cleanId));
   if (index !== -1) return index;
-
-  if (isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [{ id: rawId }, { studentId: rawId }]
-      }).lean();
-      if (doc) {
-        const clean = { ...doc };
-        delete clean._id;
-        delete clean.__v;
-        participants.unshift(clean);
-        return 0;
-      }
-    } catch {}
-  }
 
   const supaClient = getSupabaseServerClient();
   if (supaClient) {
@@ -2155,18 +2110,6 @@ app.put('/api/participants/:id', requireAdmin, async (req, res) => {
 
   const supaOk = await syncParticipantToSupabase(participants[index]);
 
-  if (isMongoDBConnected()) {
-    try {
-      await ParticipantModel.findOneAndUpdate(
-        { studentId: previous.studentId },
-        { $set: participants[index] },
-        { upsert: true }
-      );
-    } catch (err) {
-      console.warn('Mongo participant info update error:', err.message);
-    }
-  }
-
   addAuditLog(req.user.username, 'PARTICIPANT_INFO_UPDATED', 'participant', id, changes);
   res.json({ success: true, participant: participants[index], supabaseSynced: supaOk });
 });
@@ -2189,32 +2132,8 @@ app.delete('/api/participants/:id', requireAdmin, async (req, res) => {
     if (p.studentId) studentIds.add(p.studentId);
   }
 
-  // Remove from MongoDB first, otherwise the per-request Mongo reload brings the student back
-  if (isMongoDBConnected()) {
-    try {
-      await ParticipantModel.deleteMany({
-        $or: [{ id: { $in: [...ids] } }, { studentId: { $in: [...studentIds] } }]
-      });
-    } catch (err) {
-      console.warn('Mongo participant delete error:', err.message);
-    }
-  }
-
-  // Supabase query builders are thenables without .catch(), so await and check the error
-  const supaClient = getSupabaseServerClient();
-  let supabaseError = null;
-  if (supaClient) {
-    try {
-      const allIds = [...new Set([...ids, ...studentIds])];
-      const { error } = await supaClient
-        .from('participants')
-        .delete()
-        .or(`id.in.(${allIds.join(',')}),student_id.in.(${allIds.join(',')})`);
-      if (error) supabaseError = error.message;
-    } catch (err) {
-      supabaseError = err.message;
-    }
-  }
+  // Delete from Supabase first: the next refresh would otherwise bring the student back
+  const supabaseError = await deleteParticipantsFromSupabase([...ids, ...studentIds]);
 
   await persistDB(db);
 
@@ -2707,24 +2626,6 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
 
-  // If not found in memory, query MongoDB directly
-  if (!student && isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [
-          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
-          { id: new RegExp('^' + cleanId + '$', 'i') },
-          { email: new RegExp('^' + cleanEmail + '$', 'i') }
-        ]
-      }).lean();
-      if (doc) {
-        student = doc;
-        participants.unshift(doc);
-        db.participants = participants;
-      }
-    } catch {}
-  }
-
   // Fallback lookup & freshest status from Supabase participants table
   const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
   if (supaStudent) {
@@ -3134,23 +3035,6 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
-
-  // MongoDB fallback if container in-memory snapshot misses it
-  if (!student && isMongoDBConnected()) {
-    try {
-      const doc = await ParticipantModel.findOne({
-        $or: [
-          { studentId: new RegExp('^' + cleanSid + '$', 'i') },
-          { id: new RegExp('^' + cleanId + '$', 'i') },
-          { email: new RegExp('^' + cleanEmail + '$', 'i') }
-        ]
-      }).lean();
-      if (doc) {
-        student = doc;
-        db.participants = [doc, ...(db.participants || [])];
-      }
-    } catch {}
-  }
 
   // Supabase fallback / freshest approval status
   const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });

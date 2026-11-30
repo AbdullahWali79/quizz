@@ -905,7 +905,7 @@ export async function apiUpdateParticipant(id, changes) {
     }
   }
 
-  // 2. Express server (in-memory / MongoDB copy)
+  // 2. Express server (in-memory copy, persisted to Supabase)
   let serverOk = false;
   let serverError = '';
   let serverParticipant = null;
@@ -984,7 +984,7 @@ export async function apiDeleteParticipant(id, studentId) {
     }
   }
 
-  // 2. Express server (in-memory / MongoDB copy)
+  // 2. Express server (in-memory copy, persisted to Supabase)
   let serverOk = false;
   let serverError = '';
   for (const target of ids) {
