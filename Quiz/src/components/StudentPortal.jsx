@@ -62,6 +62,7 @@ import {
   apiSubmitQuizAnswer, 
   apiSkipQuizQuestion, 
   apiFinishQuizAttempt,
+  apiTerminateQuizAttempt,
   apiGetNotifications,
   apiMarkNotificationsRead,
   apiGetAnnouncements,
@@ -380,6 +381,15 @@ export default function StudentPortal({
   const [violationReason, setViolationReason] = useState('');
   const [isDisqualified, setIsDisqualified] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
+  // Set when the quiz was closed for breaking the exam rules (drives the "Quiz Closed" popup)
+  const [terminationInfo, setTerminationInfo] = useState(null);
+  // Pre-start rules / warning popup
+  const [showQuizRulesModal, setShowQuizRulesModal] = useState(false);
+  const [quizRulesAccepted, setQuizRulesAccepted] = useState(false);
+  // True while the quiz is being finished/closed, so our own full-screen exit isn't counted as a violation
+  const quizEndingRef = useRef(false);
+  // Always points to the latest violation handler (event listeners would otherwise see stale scores)
+  const violationHandlerRef = useRef(null);
 
   // Full Screen Request Helper
   const requestFullScreen = async () => {
@@ -402,14 +412,18 @@ export default function StudentPortal({
 
   // Anti-Cheat Violation Handler: Sounds buzzer ONLY when a LIVE quiz is in progress (activeQuizAttempt)
   // When student is browsing dashboard, announcements, rules, admit card or outside live exam, buzzer is completely silent
+  // ZERO TOLERANCE: the first violation closes the quiz immediately. Answered questions keep their
+  // marks, every remaining question scores 0, and the result report is generated.
   const recordAntiCheatViolation = (reason = 'Tab switch or external application window detected.', infractionType = 'BROWSER_SWITCH') => {
     // BUZZER and infraction report MUST ONLY occur if student is ACTIVELY taking the LIVE competition quiz
     if (!currentUser || !isOpen || !activeQuizAttempt || activeQuizAttempt.isFinished || activeTab !== 'quiz') return;
+    if (quizEndingRef.current) return; // already closing
+    quizEndingRef.current = true;
     try {
       playAntiCheatBuzzer();
     } catch {}
     setViolationReason(reason);
-    setShowViolationModal(true);
+    setViolationCount((prev) => prev + 1);
 
     apiReportProctorInfraction(
       infractionType,
@@ -417,8 +431,9 @@ export default function StudentPortal({
       activeQuizAttempt?.roundNumber || 1
     ).catch(() => {});
 
-    setViolationCount((prev) => prev + 1);
+    handleFinishAttempt(false, { reason, infractionType });
   };
+  violationHandlerRef.current = recordAntiCheatViolation;
 
   // Dedicated Anti-Cheat & Browser Switch Detection Effect
   // ACTIVE ONLY WHEN A LIVE QUIZ ATTEMPT IS IN PROGRESS (activeQuizAttempt)
@@ -430,6 +445,7 @@ export default function StudentPortal({
     let lastReportTime = 0;
     const reportSwitch = (infractionMsg, type = "BROWSER_SWITCH") => {
       if (!activeQuizAttempt || activeQuizAttempt.isFinished || activeTab !== 'quiz') return;
+      if (quizEndingRef.current) return;
       const now = Date.now();
       if (now - lastReportTime < 2000) return;
       lastReportTime = now;
@@ -438,8 +454,8 @@ export default function StudentPortal({
       const sEmail = currentUser?.email || "student@gmail.com";
       const fullDetail = `${currentUser?.fullName || "Student"} (${sid} • ${sEmail}): ${infractionMsg}`;
 
-      // Trigger loud buzzer and report to invigilator console ONLY during live quiz
-      recordAntiCheatViolation(fullDetail, type);
+      // Trigger loud buzzer, report to invigilator console and close the quiz (live quiz only)
+      if (violationHandlerRef.current) violationHandlerRef.current(fullDetail, type);
     };
 
     const handleVisibilityChange = () => {
@@ -1034,6 +1050,22 @@ export default function StudentPortal({
   };
 
   // Quiz Attempt Engine Handlers
+  // Show the exam rules / zero-tolerance warning before the quiz can start
+  const [pendingQuizRound, setPendingQuizRound] = useState(1);
+  const openQuizRules = (roundNumber = 1) => {
+    setPendingQuizRound(roundNumber);
+    setQuizRulesAccepted(false);
+    setShowQuizRulesModal(true);
+  };
+
+  const confirmQuizRulesAndStart = () => {
+    if (!quizRulesAccepted) return;
+    // Request full screen inside the click itself (browsers only allow it during a user gesture)
+    requestFullScreen();
+    setShowQuizRulesModal(false);
+    handleStartAttempt(pendingQuizRound);
+  };
+
   const handleStartAttempt = async (roundNumber = 1) => {
     setQuizError('');
     setQuizResultSummary(null);
@@ -1041,6 +1073,8 @@ export default function StudentPortal({
     setViolationCount(0);
     setIsDisqualified(false);
     setShowViolationModal(false);
+    setTerminationInfo(null);
+    quizEndingRef.current = false;
     setLocalScore(0);
     setCorrectAnswersCount(0);
     setIncorrectAnswersCount(0);
@@ -1222,11 +1256,37 @@ export default function StudentPortal({
     }
   };
 
-  const handleFinishAttempt = async (disqualified = false) => {
+  // termination = { reason, infractionType } when the quiz is closed for breaking the exam rules
+  const handleFinishAttempt = async (disqualified = false, termination = null) => {
     if (!activeQuizAttempt) return;
+    quizEndingRef.current = true; // our own full-screen exit below must not count as a violation
     exitFullScreen();
+    const totalQForReport = activeQuizAttempt.questions?.length || 0;
+    const answeredForReport = correctAnswersCount + incorrectAnswersCount + skippedAnswersCount;
+    const terminationFields = termination
+      ? {
+          terminated: true,
+          terminationReason: termination.reason,
+          terminationType: termination.infractionType,
+          answeredCount: answeredForReport,
+          unansweredCount: Math.max(0, totalQForReport - answeredForReport),
+        }
+      : {};
+    const showTerminationPopup = (score) => {
+      if (!termination) return;
+      setTerminationInfo({
+        reason: termination.reason,
+        score,
+        answeredCount: answeredForReport,
+        unansweredCount: Math.max(0, totalQForReport - answeredForReport),
+        totalQuestions: totalQForReport,
+      });
+      setShowViolationModal(true);
+    };
     try {
-      const res = await apiFinishQuizAttempt(activeQuizAttempt.id);
+      const res = termination
+        ? await apiTerminateQuizAttempt(activeQuizAttempt.id, termination.reason, termination.infractionType)
+        : await apiFinishQuizAttempt(activeQuizAttempt.id);
       const earnedScore = (res && typeof res.finalScore === 'number' && res.finalScore > 0) ? res.finalScore : localScore;
       const finalScore = disqualified ? 0 : earnedScore;
       const totalQ = activeQuizAttempt.questions?.length || 1;
@@ -1256,6 +1316,7 @@ export default function StudentPortal({
         skippedCount: skippedAnswersCount,
         totalQuestions: totalQ,
         disqualified,
+        ...terminationFields,
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -1279,6 +1340,7 @@ export default function StudentPortal({
         totalScore: (prev?.totalScore || 0) + finalScore,
       }));
       setActiveQuizAttempt(null);
+      showTerminationPopup(finalScore);
       checkRetakeStatus(activeQuizAttempt?.roundNumber || 1);
       loadStudentDashboardData();
     } catch (err) {
@@ -1309,6 +1371,7 @@ export default function StudentPortal({
         skippedCount: skippedAnswersCount,
         totalQuestions: totalQ,
         disqualified,
+        ...terminationFields,
         completedAt: nowIso,
         roundNumber: activeQuizAttempt.roundNumber || 1,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -1327,6 +1390,7 @@ export default function StudentPortal({
         localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(summary));
       }
       setActiveQuizAttempt(null);
+      showTerminationPopup(finalScore);
       checkRetakeStatus(activeQuizAttempt?.roundNumber || 1);
     }
   };
@@ -3095,6 +3159,22 @@ export default function StudentPortal({
                       </p>
                     </div>
 
+                    {activeDisplayResult.terminated && (
+                      <div className="max-w-xl mx-auto p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-left space-y-1.5">
+                        <div className="flex items-center gap-2 text-rose-700 font-heading font-black text-sm">
+                          <AlertTriangle className="w-4 h-4" />
+                          <span>Quiz closed for violating exam rules</span>
+                        </div>
+                        {activeDisplayResult.terminationReason && (
+                          <p className="text-xs text-rose-800/90 leading-relaxed">{activeDisplayResult.terminationReason}</p>
+                        )}
+                        <p className="text-xs text-slate-700">
+                          Answered: <strong>{activeDisplayResult.answeredCount ?? 0}</strong> • Remaining questions scored 0:{' '}
+                          <strong>{activeDisplayResult.unansweredCount ?? 0}</strong>
+                        </p>
+                      </div>
+                    )}
+
                     {/* Attempt Records Selector Bar (for students who took quiz 1st time, 2nd time, etc.) */}
                     {attemptsHistory.length > 1 && (
                       <div className="max-w-xl mx-auto p-3 rounded-2xl bg-sky-50 border border-sky-200">
@@ -3193,7 +3273,7 @@ export default function StudentPortal({
                           onClick={() => {
                             setQuizResultSummary(null);
                             setSelectedAttemptForView(null);
-                            handleStartAttempt(1);
+                            openQuizRules(1);
                           }}
                           className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-[1.02]"
                         >
@@ -3499,7 +3579,7 @@ export default function StudentPortal({
                           retakePermissionInfo?.hasPermission ? (
                             <button
                               type="button"
-                              onClick={() => handleStartAttempt(1)}
+                              onClick={() => openQuizRules(1)}
                               className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-sm shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-[1.02]"
                             >
                               <Unlock className="w-4 h-4" />
@@ -3508,7 +3588,7 @@ export default function StudentPortal({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleStartAttempt(1)}
+                              onClick={() => openQuizRules(1)}
                               className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-sm shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all hover:scale-[1.02]"
                             >
                               <Zap className="w-4 h-4" />
@@ -3971,7 +4051,7 @@ export default function StudentPortal({
       {showViolationModal && (
         <div className="fixed inset-0 z-70 flex items-center justify-center p-4 sm:p-6 bg-slate-950/85 backdrop-blur-xl animate-fadeIn">
           <div className="relative w-full max-w-lg bg-gradient-to-b from-[#180e14] via-[#120a10] to-[#0c050a] border border-rose-500/40 rounded-3xl p-6 sm:p-8 shadow-[0_25px_70px_rgba(244,63,94,0.35)] text-center space-y-6 overflow-hidden ring-1 ring-rose-500/20">
-            
+
             {/* Ambient Red Glow */}
             <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-72 h-44 bg-rose-600/25 rounded-full blur-3xl pointer-events-none" />
 
@@ -3987,29 +4067,39 @@ export default function StudentPortal({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-mono font-bold uppercase tracking-wider">
                 <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                <span>Anti-Cheat Proctor Warning #{violationCount}</span>
+                <span>Exam Rules Violated</span>
               </div>
               <h3 className="text-2xl sm:text-3xl font-heading font-black text-white tracking-tight leading-snug">
-                {isDisqualified ? 'Disqualified: Malpractice Logged' : 'Unauthorized Tab / Browser Switch!'}
+                Your Quiz Has Been Closed
               </h3>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-sans max-w-md mx-auto pt-1">
-                {violationReason || 'You switched tabs or minimized the active examination window. Opening another browser or switching tabs while logged in triggers the security buzzer.'}
+                {terminationInfo?.reason || violationReason || 'You left the examination window during the live quiz.'}
               </p>
             </div>
 
             {/* Details Box */}
             <div className="p-4 sm:p-5 rounded-2xl bg-black/60 border border-rose-500/30 text-left text-xs font-mono space-y-3 shadow-inner">
               <div className="flex justify-between items-center pb-2.5 border-b border-white/10">
-                <span className="text-[11px] font-bold uppercase text-slate-400">Total Warnings Recorded:</span>
-                <span className="px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold text-xs">
-                  {violationCount} Alert(s) Logged
+                <span className="text-[11px] font-bold uppercase text-slate-400">Questions Answered:</span>
+                <span className="font-bold text-slate-200">
+                  {terminationInfo ? `${terminationInfo.answeredCount} of ${terminationInfo.totalQuestions}` : '—'}
                 </span>
               </div>
+              <div className="flex justify-between items-center pb-2.5 border-b border-white/10">
+                <span className="text-[11px] font-bold uppercase text-slate-400">Remaining Questions:</span>
+                <span className="px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold text-xs">
+                  {terminationInfo ? `${terminationInfo.unansweredCount} × 0 marks` : '0 marks'}
+                </span>
+              </div>
+              <div className="flex justify-between items-center pb-2.5 border-b border-white/10">
+                <span className="text-[11px] font-bold uppercase text-slate-400">Final Score:</span>
+                <span className="font-bold text-white">{terminationInfo ? terminationInfo.score : '—'}</span>
+              </div>
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase text-slate-400">Proctoring Telemetry:</span>
+                <span className="text-[11px] font-bold uppercase text-slate-400">Invigilator:</span>
                 <span className="inline-flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                  Transmitted to Admin Console
+                  Report sent to Admin Console
                 </span>
               </div>
             </div>
@@ -4018,16 +4108,88 @@ export default function StudentPortal({
             <div>
               <button
                 type="button"
-                onClick={() => {
-                  setShowViolationModal(false);
-                  requestFullScreen();
-                }}
+                onClick={() => setShowViolationModal(false)}
                 className="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-heading font-black text-sm tracking-wide shadow-xl shadow-rose-600/40 hover:shadow-rose-600/60 transition-all cursor-pointer flex items-center justify-center gap-2"
               >
-                <span>I Understand — Resume Examination</span>
+                <span>View My Report</span>
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL 3B: PRE-START EXAM RULES & ZERO-TOLERANCE WARNING */}
+      {/* ======================================================== */}
+      {showQuizRulesModal && (
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 sm:p-6 bg-slate-950/85 backdrop-blur-xl animate-fadeIn">
+          <div className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto bg-gradient-to-b from-[#1a1408] via-[#120f08] to-[#0c0a05] border border-amber-500/40 rounded-3xl p-6 sm:p-8 shadow-[0_25px_70px_rgba(245,158,11,0.25)] space-y-5 ring-1 ring-amber-500/20">
+
+            <div className="text-center space-y-2">
+              <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-500/15 border-2 border-amber-500/50 flex items-center justify-center">
+                <ShieldAlert className="w-8 h-8 text-amber-400" />
+              </div>
+              <h3 className="text-xl sm:text-2xl font-heading font-black text-white tracking-tight">
+                Read Before You Start
+              </h3>
+              <p className="text-xs sm:text-sm text-amber-200/90 font-semibold">
+                Zero tolerance: the FIRST violation closes your quiz immediately.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-black/50 border border-amber-500/25 text-left text-xs sm:text-sm text-slate-300 space-y-2.5">
+              <p className="font-bold text-white text-xs uppercase tracking-wider">Once the quiz starts, do NOT:</p>
+              <ul className="list-disc pl-5 space-y-1.5">
+                <li>Switch to another tab, window or app (including Alt+Tab)</li>
+                <li>Minimize the browser or click outside the quiz window</li>
+                <li>Exit full-screen mode (do not press Esc)</li>
+                <li>Copy, paste, right-click, refresh or use shortcuts (Ctrl+C, Ctrl+V, Ctrl+T, F12…)</li>
+              </ul>
+              <p className="font-bold text-white text-xs uppercase tracking-wider pt-2">If you do:</p>
+              <ul className="list-disc pl-5 space-y-1.5">
+                <li>Your quiz closes instantly and cannot be resumed</li>
+                <li>Questions you already answered keep their marks</li>
+                <li>All remaining questions get <span className="text-rose-300 font-bold">0 marks</span></li>
+                <li>Your result report is generated and the invigilator is notified</li>
+              </ul>
+              <p className="text-[11px] text-slate-400 pt-2">
+                Tip: turn off notifications and close other apps before starting.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-3 p-3 rounded-xl bg-white/5 border border-white/10 cursor-pointer text-xs sm:text-sm text-slate-200">
+              <input
+                type="checkbox"
+                checked={quizRulesAccepted}
+                onChange={(e) => setQuizRulesAccepted(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-amber-500 cursor-pointer"
+              />
+              <span>I have read the rules and understand that breaking them will close my quiz.</span>
+            </label>
+
+            <div className="flex flex-col-reverse sm:flex-row gap-3">
+              <button
+                type="button"
+                onClick={() => setShowQuizRulesModal(false)}
+                className="flex-1 py-3 px-5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 font-heading font-bold text-sm cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!quizRulesAccepted}
+                onClick={confirmQuizRulesAndStart}
+                className={`flex-1 py-3 px-5 rounded-2xl font-heading font-black text-sm transition-all flex items-center justify-center gap-2 ${
+                  quizRulesAccepted
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/30 cursor-pointer'
+                    : 'bg-slate-700/50 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                <Zap className="w-4 h-4" />
+                <span>I Agree — Start Quiz</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

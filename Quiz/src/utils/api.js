@@ -1405,6 +1405,27 @@ export async function apiFinishQuizAttempt(attemptId) {
   return { success: true, finalScore: 0, message: 'Quiz completed successfully.' };
 }
 
+// Close the live quiz immediately because the student broke the exam rules.
+// keepalive lets the request finish even if the student closes or reloads the tab.
+export async function apiTerminateQuizAttempt(attemptId, reason, infractionType) {
+  try {
+    const res = await fetch(`${API_BASE}/quiz/terminate`, {
+      method: "POST",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${getStudentAuthToken()}`,
+      },
+      body: JSON.stringify({ attemptId, reason, infractionType }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) return data;
+    return { success: false, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 export async function apiGetStudentQuizStatus() {
   try {
     if (hasValidStudentJwt()) {

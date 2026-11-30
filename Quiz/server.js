@@ -2673,7 +2673,9 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   // 3. Strict One-Attempt System with Admin-Controlled Retake Permission
   const attempts = db.attempts || [];
   const studentAttempts = attempts.filter((a) => a.studentId === studentId && Number(a.roundNumber || 1) === 1);
-  const completedAttempt = studentAttempts.find((a) => a.status === 'completed' || a.status === 'timed_out');
+  const completedAttempt = studentAttempts.find(
+    (a) => a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated'
+  );
 
   if (completedAttempt) {
     const retakePermIndex = (db.retakePermissions || []).findIndex(
@@ -2811,6 +2813,103 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
       timeLimitSeconds: 15,
       totalSeconds,
     },
+  });
+});
+
+// Terminate an attempt immediately because the student broke the exam rules
+// (tab switch, leaving full screen, blocked shortcut...). Answered questions keep their marks;
+// every unanswered question scores 0. The attempt cannot be resumed without admin retake permission.
+app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
+  return withDBLock(async () => {
+    const { attemptId, reason, infractionType } = req.body || {};
+    const studentId = req.user.studentId;
+
+    const db = readDB();
+    const attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+
+    const totalQuestions = (attempt.allocatedQuestionIds || attempt.allocatedQuestions || []).length;
+    const answeredCount = (attempt.answers || []).length;
+
+    // Already closed (e.g. duplicate request): just report the final state
+    if (attempt.status !== 'in_progress') {
+      return res.json({
+        success: true,
+        finalScore: attempt.score || 0,
+        status: attempt.status,
+        answeredCount,
+        unansweredCount: Math.max(0, totalQuestions - answeredCount),
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanReason = String(reason || 'Exam rules violated during the live quiz.').slice(0, 500);
+    const cleanType = String(infractionType || 'RULE_VIOLATION').slice(0, 64);
+
+    attempt.status = 'terminated';
+    attempt.finishedAt = nowIso;
+    attempt.terminationReason = cleanReason;
+    attempt.terminationType = cleanType;
+    attempt.unansweredCount = Math.max(0, totalQuestions - answeredCount);
+
+    const results = db.results || [];
+    const rIndex = results.findIndex((r) => r.studentId === studentId && r.roundNumber === attempt.roundNumber);
+    const resultRecord = {
+      studentId,
+      studentName: attempt.studentName,
+      roundNumber: attempt.roundNumber,
+      score: attempt.score || 0,
+      completedAt: nowIso,
+      isQualified: false,
+      isPublished: true,
+      terminated: true,
+      terminationReason: cleanReason,
+      terminationType: cleanType,
+      answeredCount,
+      unansweredCount: attempt.unansweredCount,
+    };
+    if (rIndex >= 0) results[rIndex] = resultRecord;
+    else results.push(resultRecord);
+    db.results = results;
+
+    // Alert the invigilator console
+    const student = (db.participants || []).find((p) => p.studentId === studentId) || req.user;
+    db.liveProctorAlerts = [{
+      id: `ALERT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      studentId,
+      studentName: student.fullName || attempt.studentName || 'Contestant',
+      studentEmail: student.email || req.user.email || '',
+      campus: student.campus || 'Islamabad Campus',
+      degreeProgram: student.degreeProgram || 'BS Computer Science',
+      semester: student.semester || '4th Semester',
+      roundNumber: Number(attempt.roundNumber) || 1,
+      infractionType: cleanType,
+      details: `QUIZ TERMINATED: ${cleanReason}`,
+      timestamp: nowIso,
+      acknowledged: false,
+      status: 'QUIZ_TERMINATED',
+    }, ...(db.liveProctorAlerts || [])].slice(0, 100);
+
+    await persistDB(db);
+
+    addAuditLog(studentId, 'QUIZ_TERMINATED_FOR_VIOLATION', 'quiz_engine', attempt.id, {
+      reason: cleanReason,
+      infractionType: cleanType,
+      score: attempt.score || 0,
+      answeredCount,
+      unansweredCount: attempt.unansweredCount,
+    });
+
+    res.json({
+      success: true,
+      finalScore: attempt.score || 0,
+      status: 'terminated',
+      answeredCount,
+      unansweredCount: attempt.unansweredCount,
+    });
+  }).catch((err) => {
+    console.error('Error terminating attempt:', err);
+    res.status(500).json({ error: 'Server error terminating attempt.' });
   });
 });
 
@@ -3073,7 +3172,7 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
 
   // Check if round 1 attempt is completed and whether retake permission exists
   const completedAttempt = attempts.find(
-    (a) => Number(a.roundNumber || 1) === 1 && (a.status === 'completed' || a.status === 'timed_out')
+    (a) => Number(a.roundNumber || 1) === 1 && (a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated')
   );
   const hasRetakePermission = activePermissions.some((p) => Number(p.roundNumber || 1) === 1);
   const isLocked = Boolean(completedAttempt && !hasRetakePermission);
@@ -3278,7 +3377,7 @@ app.get('/api/retake/permissions', requireAdmin, (req, res) => {
 
       roundStatus[r] = {
         roundNumber: r,
-        isCompleted: rAttempts.some((a) => a.status === 'completed' || a.status === 'timed_out'),
+        isCompleted: rAttempts.some((a) => a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated'),
         attemptCount: rAttempts.length,
         score: rResult ? rResult.score : (latestAttempt ? latestAttempt.score : null),
         completedAt: latestAttempt ? (latestAttempt.finishedAt || latestAttempt.startedAt) : null,
@@ -5344,7 +5443,7 @@ app.get('/api/results/leaderboard', (req, res) => {
   // 1. Process all registered participants
   participants.forEach((p) => {
     const pAttempts = attempts.filter((a) => a.studentId === p.studentId);
-    const completedAttempt = pAttempts.find((a) => a.status === 'completed' || a.status === 'timed_out');
+    const completedAttempt = pAttempts.find((a) => a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated');
     const inProgressAttempt = pAttempts.find((a) => a.status === 'in_progress');
     const resultRecord = results.find((r) => r.studentId === p.studentId);
 
@@ -5393,7 +5492,7 @@ app.get('/api/results/leaderboard', (req, res) => {
       const answers = a.answers || [];
       const totalQ = a.allocatedQuestionIds?.length || publishedCount;
       const score = Number(a.score || 0);
-      const isCompleted = a.status === 'completed' || a.status === 'timed_out';
+      const isCompleted = a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated';
       const isInProgress = a.status === 'in_progress';
 
       studentMap[a.studentId] = {
