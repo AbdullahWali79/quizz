@@ -228,6 +228,7 @@ export default function StudentPortal({
   const submitQueueRef = useRef(Promise.resolve());
   const answeredQuestionIdsRef = useRef(new Set());
   const recordedAnswersRef = useRef([]);
+  const quizAbortRef = useRef(null);
   // Tracks the stepKey (`${qIndex}:${qId}`) of the question currently being processed.
   // Lets the timer auto-advance verify it's firing for the same step it captured.
   const processingStepKeyRef = useRef(null);
@@ -500,6 +501,77 @@ export default function StudentPortal({
   const quizEndingRef = useRef(false);
   // Always points to the latest violation handler (event listeners would otherwise see stale scores)
   const violationHandlerRef = useRef(null);
+  // Set once the student has been in full screen during this attempt (leaving it after that is a violation)
+  const fullscreenSeenRef = useRef(false);
+  // Set when the proctoring listeners stop responding (removed through DevTools)
+  const proctorTamperedRef = useRef(false);
+
+  // A lock is kept in localStorage until the admin decides, so reloading the page or logging out
+  // and back in cannot escape it (even if the lock request never reached the server)
+  const pendingLockKey = (studentId) => `bob_pending_exam_lock_${String(studentId || '').toUpperCase()}`;
+  const savePendingLock = (lockObj) => {
+    if (!lockObj?.studentId) return;
+    try { localStorage.setItem(pendingLockKey(lockObj.studentId), JSON.stringify(lockObj)); } catch {}
+  };
+  const readPendingLock = (studentId) => {
+    if (!studentId) return null;
+    try {
+      const raw = localStorage.getItem(pendingLockKey(studentId));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const clearPendingLock = (studentId) => {
+    if (!studentId) return;
+    try { localStorage.removeItem(pendingLockKey(studentId)); } catch {}
+  };
+
+  // Keep sending the lock until the server has it (network failures are retried with back-off)
+  const lockSenderRef = useRef(null);
+  const sendLockUntilAcknowledged = async (lockObj) => {
+    if (!lockObj?.attemptId || String(lockObj.attemptId).startsWith('ATT-LOCAL-')) return;
+    if (lockSenderRef.current === lockObj.lockId) return; // already sending this lock
+    lockSenderRef.current = lockObj.lockId;
+    let delay = 1000;
+    try {
+      for (let i = 0; i < 120; i++) {
+        if (examLockRef.current?.lockId !== lockObj.lockId) return; // resolved, replaced or logged out
+        const res = await apiLockQuizAttempt(
+          lockObj.attemptId,
+          lockObj.reason,
+          lockObj.infractionType,
+          lockObj.questionIndex || 0,
+          lockObj.lockId
+        );
+        if (res && res.success) {
+          // The server may already hold an earlier lock for this attempt: wait on that one
+          if (res.lockId && res.lockId !== lockObj.lockId && examLockRef.current?.lockId === lockObj.lockId) {
+            const adopted = { ...examLockRef.current, lockId: res.lockId };
+            examLockRef.current = adopted;
+            setExamLockState(adopted);
+            savePendingLock(adopted);
+          }
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 10000);
+      }
+    } finally {
+      if (lockSenderRef.current === lockObj.lockId) lockSenderRef.current = null;
+    }
+  };
+
+  // Proctoring state sent with every answer; the server locks the quiz itself if it looks wrong
+  const getProctorSnapshot = () => {
+    const fsSupported = Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    const inFull = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    return {
+      fullscreen: fsSupported && fullscreenSeenRef.current ? inFull : null,
+      visible: !document.hidden,
+      tampered: proctorTamperedRef.current || undefined,
+    };
+  };
 
   useEffect(() => {
     examLockRef.current = examLockState;
@@ -542,7 +614,8 @@ export default function StudentPortal({
   // Strict Exam Lock Handler:
   // Locks quiz on ANY key press, tab switch, or fullscreen exit, alerts Admin Console immediately,
   // and plays a continuous alarm beep until Admin allows continuation OR Student logs out.
-  const recordAntiCheatViolation = (reason = 'Key press or unauthorized action detected.', infractionType = 'KEY_PRESS_LOCKOUT') => {
+  // serverLockId: set when the server itself already locked the attempt (e.g. answer sent outside full screen)
+  const recordAntiCheatViolation = (reason = 'Key press or unauthorized action detected.', infractionType = 'KEY_PRESS_LOCKOUT', serverLockId = null, questionIndexOverride = null) => {
     const attemptSnap = activeQuizAttemptRef.current || activeQuizAttempt;
     if (!currentUser || !isOpen || !attemptSnap || attemptSnap.isFinished || activeTab !== 'quiz') return;
     if (quizEndingRef.current || examLockRef.current?.locked) return;
@@ -550,16 +623,21 @@ export default function StudentPortal({
     const lockObj = {
       locked: true,
       decision: 'PENDING',
+      lockId: serverLockId || `LCK-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      studentId: currentUser.studentId,
       reason,
       infractionType,
       attemptId: attemptSnap.id,
       quizId: attemptSnap.quizId || null,
       quizTitle: attemptSnap.quizTitle || 'Live Quiz',
-      questionIndex: currentQIndexRef.current || 0,
+      questionIndex: typeof questionIndexOverride === 'number' && questionIndexOverride >= 0
+        ? questionIndexOverride
+        : currentQIndexRef.current || 0,
       lockedAt: new Date().toISOString(),
     };
     examLockRef.current = lockObj;
     setExamLockState(lockObj);
+    savePendingLock(lockObj);
     setViolationReason(reason);
     setViolationCount((prev) => prev + 1);
 
@@ -567,18 +645,8 @@ export default function StudentPortal({
       startContinuousExamBeep();
     } catch {}
 
-    apiLockQuizAttempt(
-      attemptSnap.id,
-      reason,
-      infractionType,
-      currentQIndexRef.current || 0
-    ).catch(() => {});
-
-    apiReportProctorInfraction(
-      infractionType,
-      reason,
-      attemptSnap?.roundNumber || 1
-    ).catch(() => {});
+    // The lock alert reaches the admin's proctoring console (retried until the server has it)
+    if (!serverLockId) sendLockUntilAcknowledged(lockObj);
   };
   violationHandlerRef.current = recordAntiCheatViolation;
 
@@ -604,6 +672,11 @@ export default function StudentPortal({
 
       if (violationHandlerRef.current) violationHandlerRef.current(fullDetail, type);
     };
+
+    // Canary events: every few seconds we fire fake events at our own listeners. If a listener
+    // was removed (e.g. through DevTools) it stops answering and the quiz is locked.
+    const CANARY_KEY = '__bob_proctor_canary__';
+    const canaryHits = { key: false, menu: false };
 
     const handleVisibilityChange = () => {
       if (document.hidden && activeQuizAttemptRef.current && !examLockRef.current?.locked) {
@@ -633,6 +706,13 @@ export default function StudentPortal({
 
     // Block EVERY keyboard key press (including PrintScreen/screenshot combos, Esc, Tab) during exam & while locked until Logout
     const handleKeyBlock = (e) => {
+      if (!e.isTrusted) {
+        if (e.key === CANARY_KEY) {
+          canaryHits.key = true;
+          e.stopImmediatePropagation();
+        }
+        return false;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
@@ -657,6 +737,10 @@ export default function StudentPortal({
     const handleContextMenu = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!e.isTrusted) {
+        canaryHits.menu = true;
+        return false;
+      }
       if (!examLockRef.current?.locked && activeQuizAttemptRef.current) {
         reportSwitch("Right-click / mouse context menu attempted during LIVE quiz.", "CONTEXT_MENU_ATTEMPT");
       }
@@ -683,7 +767,69 @@ export default function StudentPortal({
     document.addEventListener("cut", handleClipboard, true);
     document.addEventListener("paste", handleClipboard, true);
 
+    // Integrity loop: checks the page state directly every second, so it still works when an
+    // event listener was removed or an event was missed
+    const isDesktopPointer = typeof window.matchMedia === 'function' ? !window.matchMedia('(pointer: coarse)').matches : true;
+    let blurStreak = 0;
+    let devtoolsStreak = 0;
+    let tick = 0;
+    const integrityTimer = setInterval(() => {
+      const attemptSnap = activeQuizAttemptRef.current;
+      if (!attemptSnap || attemptSnap.isFinished || quizEndingRef.current || examLockRef.current?.locked) return;
+      if (showFinishConfirmRef.current) return;
+      tick += 1;
+      const inFull = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (inFull) fullscreenSeenRef.current = true;
+
+      if (document.hidden) {
+        reportSwitch("Exam page was hidden (tab switched or window minimized) during LIVE quiz attempt!", "BROWSER_SWITCH");
+        return;
+      }
+      if (fullscreenSeenRef.current && !inFull) {
+        reportSwitch("Full-screen lockdown mode exited during LIVE quiz attempt!", "FULLSCREEN_EXIT");
+        return;
+      }
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+        blurStreak += 1;
+        if (blurStreak >= 2) {
+          reportSwitch("Exam window lost focus (another window, app or DevTools) during LIVE quiz attempt!", "WINDOW_BLUR");
+          return;
+        }
+      } else {
+        blurStreak = 0;
+      }
+      // Docked DevTools: in full screen the page must have the same shape as the screen
+      if (inFull && isDesktopPointer && window.innerHeight > 0 && window.screen?.height > 0) {
+        const viewRatio = window.innerWidth / window.innerHeight;
+        const screenRatio = window.screen.width / window.screen.height;
+        if (Math.abs(viewRatio - screenRatio) / screenRatio > 0.12) {
+          devtoolsStreak += 1;
+          if (devtoolsStreak >= 3) {
+            reportSwitch("Developer tools (or another panel) appear to be open inside the exam window during LIVE quiz attempt!", "DEVTOOLS_OPEN");
+            return;
+          }
+        } else {
+          devtoolsStreak = 0;
+        }
+      }
+      if (tick % 3 === 0) {
+        canaryHits.key = false;
+        canaryHits.menu = false;
+        try {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: CANARY_KEY }));
+          document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        } catch {
+          return;
+        }
+        if (!canaryHits.key || !canaryHits.menu) {
+          proctorTamperedRef.current = true;
+          reportSwitch("Exam proctoring was tampered with (security listeners removed, e.g. via DevTools) during LIVE quiz attempt!", "PROCTOR_TAMPER");
+        }
+      }
+    }, 1000);
+
     return () => {
+      clearInterval(integrityTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("pagehide", handlePageHide);
@@ -716,20 +862,66 @@ export default function StudentPortal({
     const checkDecision = async () => {
       const attemptId = examLockState.attemptId;
       if (!attemptId) return;
+      if (String(attemptId).startsWith('ATT-LOCAL-')) return;
       const res = await apiGetQuizAttemptStatus(attemptId);
-      if (res && res.success) {
-        if (res.adminDecision === 'ALLOWED' || res.status === 'in_progress') {
-          stopContinuousExamBeep();
-          setExamLockState((prev) =>
-            prev ? { ...prev, decision: 'ALLOWED', resumeQuestionIndex: res.resumeQuestionIndex } : null
-          );
-        } else if (res.adminDecision === 'CANCELLED' || res.status === 'cancelled' || res.status === 'disqualified') {
-          markCancelledLocally(examLockState.quizId || res.quizId);
-          startContinuousExamBeep();
-          setExamLockState((prev) =>
-            prev ? { ...prev, decision: 'CANCELLED', reason: res.reason || 'Quiz permanently cancelled by administrator.' } : null
-          );
+      if (res && !res.success && res.status === 404) {
+        // The attempt no longer exists (e.g. data reset): nothing to wait for
+        stopContinuousExamBeep();
+        clearPendingLock(examLockRef.current?.studentId || currentUser?.studentId);
+        examLockRef.current = null;
+        setExamLockState(null);
+        return;
+      }
+      if (!res || !res.success) return;
+      const current = examLockRef.current;
+      if (!current || current.attemptId !== attemptId || current.decision !== 'PENDING') return;
+
+      if (res.adminDecision === 'CANCELLED' || res.status === 'cancelled' || res.status === 'disqualified') {
+        markCancelledLocally(examLockState.quizId || res.quizId);
+        clearPendingLock(current.studentId || currentUser?.studentId);
+        startContinuousExamBeep();
+        setExamLockState((prev) =>
+          prev ? { ...prev, decision: 'CANCELLED', reason: res.reason || 'Quiz permanently cancelled by administrator.' } : null
+        );
+        return;
+      }
+      // Only an approval of THIS lock unlocks the student
+      if (res.unlockedLockId && res.unlockedLockId === current.lockId) {
+        stopContinuousExamBeep();
+        clearPendingLock(current.studentId || currentUser?.studentId);
+        setExamLockState((prev) =>
+          prev
+            ? {
+                ...prev,
+                decision: 'ALLOWED',
+                resumeQuestionIndex: res.resumeQuestionIndex,
+                questionIndex: typeof res.lockedQuestionIndex === 'number' ? res.lockedQuestionIndex : prev.questionIndex,
+                isFinished: Boolean(res.isFinished),
+              }
+            : null
+        );
+        return;
+      }
+      if (res.status === 'locked') {
+        // The server holds a different lock for this attempt: wait for the admin's decision on that one
+        if (res.lockId && res.lockId !== current.lockId) {
+          const adopted = { ...current, lockId: res.lockId };
+          examLockRef.current = adopted;
+          setExamLockState(adopted);
+          savePendingLock(adopted);
         }
+        return;
+      }
+      if (res.status === 'in_progress') {
+        // The lock never reached the server: send it again
+        sendLockUntilAcknowledged(current);
+        return;
+      }
+      if (res.isFinished) {
+        // The attempt already ended (time ran out / closed): nothing left to unlock
+        stopContinuousExamBeep();
+        clearPendingLock(current.studentId || currentUser?.studentId);
+        setExamLockState((prev) => (prev ? { ...prev, decision: 'ALLOWED', isFinished: true } : null));
       }
     };
 
@@ -756,20 +948,79 @@ export default function StudentPortal({
     };
   }, [isOpen, currentUser, examLockState?.locked, examLockState?.decision, examLockState?.attemptId]);
 
+  // Ask for full screen without waiting on it: some browsers never settle the request,
+  // and the quiz must reopen either way (leaving full screen afterwards is still detected)
+  const requestFullScreenSoon = () => {
+    try {
+      Promise.race([requestFullScreen(), new Promise((resolve) => setTimeout(resolve, 1500))]).catch(() => {});
+    } catch {}
+  };
+
   const handleResumeAfterAdminAllow = async () => {
     if (!examLockState || examLockState.decision !== 'ALLOWED') return;
+    const lockSnap = examLockState;
     stopContinuousExamBeep();
-    await requestFullScreen();
-    const totalQs = activeQuizAttempt?.questions?.length || 1;
-    const nextIdx = typeof examLockState.resumeQuestionIndex === 'number'
-      ? Math.min(Math.max(0, examLockState.resumeQuestionIndex), totalQs - 1)
-      : Math.min((currentQIndex || 0) + 1, totalQs - 1);
+    clearPendingLock(lockSnap.studentId || currentUser?.studentId);
+    const attemptSnap = activeQuizAttemptRef.current;
+
+    // Page was reloaded while locked: reopen the attempt from the server
+    if (!attemptSnap || attemptSnap.id !== lockSnap.attemptId) {
+      setExamLockState(null);
+      examLockRef.current = null;
+      if (!lockSnap.isFinished) {
+        requestFullScreenSoon();
+        handleStartAttempt(1, lockSnap.quizId || null);
+      } else {
+        loadStudentDashboardData();
+      }
+      return;
+    }
+
+    // Nothing left to answer: close the quiz and show the result
+    if (lockSnap.isFinished) {
+      setExamLockState(null);
+      examLockRef.current = null;
+      quizEndingRef.current = true;
+      await handleFinishAttempt(false);
+      return;
+    }
+
+    requestFullScreenSoon();
+    const totalQs = attemptSnap.questions?.length || 1;
+    // The question on screen when the rule was broken is closed with 0 marks by the server
+    const lockedIdx = Math.min(Math.max(0, Number(lockSnap.questionIndex) || 0), totalQs - 1);
+    const lockedQ = attemptSnap.questions?.[lockedIdx];
+    if (lockedQ && !recordedAnswersRef.current.some((a) => a.questionId === lockedQ.id)) {
+      recordedAnswersRef.current = [
+        ...recordedAnswersRef.current,
+        { questionId: lockedQ.id, selectedOptionIndex: null, isSkipped: true },
+      ];
+      answeredQuestionIdsRef.current.add(`${lockedIdx}:${lockedQ.id}`);
+      skippedCountRef.current += 1;
+      setSkippedAnswersCount((prev) => prev + 1);
+    }
+    const nextIdx = typeof lockSnap.resumeQuestionIndex === 'number'
+      ? Math.min(Math.max(0, lockSnap.resumeQuestionIndex), totalQs - 1)
+      : Math.min(lockedIdx + 1, totalQs - 1);
     setExamLockState(null);
     examLockRef.current = null;
     setSelectedOption(null);
     setCurrentQIndex(nextIdx);
-    setQuizTimeRemaining(activeQuizAttempt?.timeLimitSeconds || 15);
+    setQuizTimeRemaining(attemptSnap.timeLimitSeconds || 15);
   };
+
+  // After a reload or a new login, restore a lock that the admin has not decided on yet
+  useEffect(() => {
+    if (!isOpen || !currentUser?.studentId) return;
+    if (examLockRef.current?.locked) return;
+    const pending = readPendingLock(currentUser.studentId);
+    if (!pending || !pending.attemptId) return;
+    const restored = { ...pending, locked: true, decision: 'PENDING' };
+    examLockRef.current = restored;
+    setExamLockState(restored);
+    try { startContinuousExamBeep(); } catch {}
+    sendLockUntilAcknowledged(restored);
+  }, [isOpen, currentUser?.studentId]);
 
   // Automatically request Full Screen upon student login or opening the portal
   useEffect(() => {
@@ -1326,6 +1577,8 @@ export default function StudentPortal({
   };
 
   const handleStartAttempt = async (roundNumber = 1, quizId = null) => {
+    fullscreenSeenRef.current = false;
+    proctorTamperedRef.current = false;
     setQuizError('');
     setQuizResultSummary(null);
     setSelectedAttemptForView(null);
@@ -1336,7 +1589,10 @@ export default function StudentPortal({
     setExamLockState(null);
     examLockRef.current = null;
     stopContinuousExamBeep();
+    setShowQuizRulesModal(false);
     quizEndingRef.current = false;
+    try { quizAbortRef.current?.abort(); } catch {}
+    quizAbortRef.current = typeof AbortController !== 'undefined' ? new AbortController() : null;
     setIsFinalizingQuiz(false);
     setShowFinishConfirmModal(false);
     showFinishConfirmRef.current = false;
@@ -1586,12 +1842,26 @@ export default function StudentPortal({
       ];
     }
 
+    // Proctoring state at the moment the answer was given (not when the request leaves)
+    const proctorSnapshot = getProctorSnapshot();
     const submitTask = async () => {
-      let res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent);
-      if (res && !res.success && !res.status) {
-        res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent);
+      if (quizEndingRef.current || finishingAttemptRef.current) return { aborted: true };
+      const signal = quizAbortRef.current?.signal || null;
+      let res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent, signal, proctorSnapshot);
+      if (res && !res.success && !res.status && !res.aborted && !quizEndingRef.current) {
+        res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent, signal, proctorSnapshot);
       }
 
+      if (res?.aborted || quizEndingRef.current) return res;
+      if (res && res.proctorLocked) {
+        // The server refused this answer and locked the quiz: don't send it again with /finish
+        recordedAnswersRef.current = recordedAnswersRef.current.filter((a) => a.questionId !== questionId);
+        if (violationHandlerRef.current) {
+          const refusedIdx = (activeQuizAttemptRef.current?.questions || []).findIndex((q) => q.id === questionId);
+          violationHandlerRef.current(res.error || 'Exam rule violation detected by the server.', res.infractionType || 'SERVER_LOCK', res.lockId || null, refusedIdx);
+        }
+        return res;
+      }
       if (res && res.success) {
         if (res.isCorrect) {
           const pts = res.pointsAwarded || 1;
@@ -1658,7 +1928,10 @@ export default function StudentPortal({
     skippedCountRef.current += 1;
     setSkippedAnswersCount((prev) => prev + 1);
 
-    const skipTask = () => apiSkipQuizQuestion(attemptId, questionId).catch(() => ({ success: true }));
+    const skipTask = () => {
+      if (quizEndingRef.current || finishingAttemptRef.current) return Promise.resolve({ aborted: true });
+      return apiSkipQuizQuestion(attemptId, questionId, quizAbortRef.current?.signal || null).catch(() => ({ success: true }));
+    };
 
     if (!isLastQuestion) {
       setSelectedOption(null);
@@ -1684,6 +1957,11 @@ export default function StudentPortal({
     if (!attemptSnapshot || finishingAttemptRef.current) return;
     finishingAttemptRef.current = true;
     quizEndingRef.current = true; // our own full-screen exit below must not count as a violation
+    setShowQuizRulesModal(false);
+    setShowFinishConfirmModal(false);
+    showFinishConfirmRef.current = false;
+    // Cancel any queued/in-flight single-question HTTP calls so they never overwrite /finish on Vercel serverless
+    try { quizAbortRef.current?.abort(); } catch {}
     exitFullScreen();
 
     // Immediately return user from fullscreen lockdown view to normal portal view while finalizing
@@ -1694,11 +1972,11 @@ export default function StudentPortal({
 
     const answersSnapshot = [...(recordedAnswersRef.current || [])];
 
-    // Briefly wait up to 1.5s for any in-flight single requests, then reconcile all answers in one atomic /finish call
+    // Wait briefly (250ms) for abort cleanup, then send ONE atomic /api/quiz/finish with all answers
     try {
       await Promise.race([
         submitQueueRef.current.catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 1500)),
+        new Promise((resolve) => setTimeout(resolve, 250)),
       ]);
     } catch {}
 
@@ -1795,10 +2073,23 @@ export default function StudentPortal({
       if (currentUser?.studentId) {
         localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(summary));
       }
-      setStudentStatus((prev) => ({
-        ...(prev || {}),
-        totalScore: (prev?.totalScore || 0) + finalScore,
-      }));
+      setStudentStatus((prev) => {
+        const prevScores = Array.isArray(prev?.roundScores) ? [...prev.roundScores] : [];
+        const qId = attemptSnapshot.quizId || null;
+        const rNum = attemptSnapshot.roundNumber || 1;
+        const idx = prevScores.findIndex(
+          (r) => Number(r.roundNumber || 1) === Number(rNum) && ((r.quizId || null) === qId)
+        );
+        const updatedEntry = { quizId: qId, roundNumber: rNum, score: finalScore };
+        if (idx >= 0) prevScores[idx] = { ...prevScores[idx], ...updatedEntry };
+        else prevScores.push(updatedEntry);
+        const computedTotal = prevScores.reduce((acc, r) => acc + (Number(r.score) || 0), 0);
+        return {
+          ...(prev || {}),
+          roundScores: prevScores,
+          totalScore: computedTotal,
+        };
+      });
       showTerminationPopup(finalScore, meta.answeredCount, meta.unansweredCount);
       checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
       loadStudentDashboardData();
@@ -4606,58 +4897,52 @@ export default function StudentPortal({
       {/* MODAL 3B: PRE-START EXAM RULES & ZERO-TOLERANCE WARNING */}
       {/* ======================================================== */}
       {showQuizRulesModal && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 sm:p-6 bg-slate-950/80 backdrop-blur-xl animate-fadeIn">
-          <div className={`relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5 border-2 ${
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xl animate-fadeIn">
+          <div className={`relative w-full max-w-lg max-h-[94dvh] overflow-y-auto rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3 border-2 ${
             isDark
               ? 'proctor-modal-container bg-gradient-to-b from-[#1a1408] via-[#120f08] to-[#0c0a05] border-amber-500/50 ring-1 ring-amber-500/20'
               : 'rules-modal-light bg-white border-amber-400 ring-1 ring-amber-200'
           }`}>
 
-            <div className="text-center space-y-2">
-              <div className={`mx-auto w-16 h-16 rounded-2xl border-2 flex items-center justify-center ${
+            <div className="text-center space-y-1.5">
+              <div className={`mx-auto w-11 h-11 rounded-xl border-2 flex items-center justify-center ${
                 isDark ? 'bg-amber-500/15 border-amber-500/50' : 'bg-amber-100 border-amber-400'
               }`}>
-                <ShieldAlert className={`w-8 h-8 ${isDark ? 'text-amber-400' : 'text-amber-600'}`} />
+                <ShieldAlert className={`w-6 h-6 ${isDark ? 'text-amber-400' : 'text-amber-600'}`} />
               </div>
-              <h3 className={`text-xl sm:text-2xl font-heading font-black tracking-tight ${
+              <h3 className={`text-lg sm:text-xl font-heading font-black tracking-tight ${
                 isDark ? 'text-white' : 'text-slate-900'
               }`}>
                 Read Before You Start
               </h3>
-              <p className={`text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl inline-block ${
+              <p className={`text-[11px] sm:text-xs font-bold px-2.5 py-1 rounded-lg inline-block ${
                 isDark ? 'text-amber-200 bg-amber-500/15 border border-amber-500/30' : 'text-amber-900 bg-amber-100 border border-amber-300'
               }`}>
                 Strict Exam Lockdown: Any key press, screenshot, tab switch, or fullscreen exit locks your quiz!
               </p>
             </div>
 
-            <div className={`p-4 rounded-2xl border text-left text-xs sm:text-sm space-y-2.5 ${
+            <div className={`p-3 sm:p-3.5 rounded-xl border text-left text-[11px] sm:text-xs space-y-1.5 ${
               isDark
                 ? 'bg-slate-900/90 border-amber-500/30 text-slate-200'
                 : 'bg-slate-50 border-slate-300 text-slate-800'
             }`}>
-              <p className={`font-black text-xs uppercase tracking-wider ${
+              <p className={`font-black text-[11px] uppercase tracking-wider ${
                 isDark ? 'text-amber-300' : 'text-rose-700'
               }`}>Once you click &ldquo;I Agree — Start Quiz&rdquo;, do NOT:</p>
-              <ul className={`list-disc pl-5 space-y-1.5 font-medium ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+              <ul className={`list-disc pl-4 space-y-1 font-medium ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
                 <li>Press <strong>Esc, Tab, Alt+Tab, PrintScreen, or ANY keyboard key</strong> (mouse/touch only)</li>
-                <li>Take screenshots, right-click, copy/paste, or try to close the window</li>
-                <li>Switch to another browser tab, window, or app</li>
-                <li>Exit Full-Screen lockdown mode until you log out or submit</li>
+                <li>Take screenshots, right-click, copy/paste, switch tabs, or exit Full-Screen mode</li>
               </ul>
-              <p className={`font-black text-xs uppercase tracking-wider pt-2 ${
+              <p className={`font-black text-[11px] uppercase tracking-wider pt-1 ${
                 isDark ? 'text-rose-300' : 'text-rose-700'
               }`}>If a violation is detected:</p>
-              <ul className={`list-disc pl-5 space-y-1.5 font-medium ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
-                <li>Your quiz <strong>locks &amp; closes immediately</strong>, continuous alarm beep starts, and Admin is alerted</li>
-                <li>You <strong>cannot retake or restart</strong> without Admin approval (Admin can either Allow Next Question or Permanently Cancel)</li>
+              <ul className={`list-disc pl-4 space-y-1 font-medium ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
+                <li>Quiz <strong>locks immediately</strong>, alarm beep starts &amp; Admin decides: Allow Next or Cancel Permanently</li>
               </ul>
-              <p className={`text-[11px] font-semibold pt-2 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                Tip: Turn off notifications, keep mouse inside the exam screen, and use mouse clicks only.
-              </p>
             </div>
 
-            <label className={`flex items-start gap-3 p-3.5 rounded-xl border-2 cursor-pointer text-xs sm:text-sm font-bold ${
+            <label className={`flex items-start gap-2.5 p-3 rounded-xl border-2 cursor-pointer text-[11px] sm:text-xs font-bold ${
               isDark
                 ? 'bg-slate-900/80 border-amber-500/30 text-white'
                 : 'bg-amber-50 border-amber-300 text-slate-900'
@@ -4669,15 +4954,15 @@ export default function StudentPortal({
                 className="mt-0.5 w-4 h-4 accent-amber-600 cursor-pointer shrink-0"
               />
               <span className={isDark ? 'text-white' : 'text-slate-900'}>
-                I have read the warning rules and understand that pressing any key, taking a screenshot, or exiting will lock my quiz immediately.
+                I have read the warning rules and understand that any violation will lock my quiz immediately.
               </span>
             </label>
 
-            <div className="flex flex-col-reverse sm:flex-row gap-3">
+            <div className="flex flex-col-reverse sm:flex-row gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowQuizRulesModal(false)}
-                className={`flex-1 py-3 px-5 rounded-2xl border-2 font-heading font-extrabold text-sm cursor-pointer transition-colors ${
+                className={`flex-1 py-2.5 px-4 rounded-xl border-2 font-heading font-extrabold text-xs sm:text-sm cursor-pointer transition-colors ${
                   isDark
                     ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-white'
                     : 'bg-slate-200 hover:bg-slate-300 border-slate-400 text-slate-900'
@@ -4689,7 +4974,7 @@ export default function StudentPortal({
                 type="button"
                 disabled={!quizRulesAccepted}
                 onClick={confirmQuizRulesAndStart}
-                className={`flex-1 py-3 px-5 rounded-2xl font-heading font-black text-sm transition-all flex items-center justify-center gap-2 ${
+                className={`flex-1 py-2.5 px-4 rounded-xl font-heading font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 ${
                   quizRulesAccepted
                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/30 cursor-pointer'
                     : isDark

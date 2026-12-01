@@ -26,7 +26,8 @@ import {
 import { 
   apiGetRetakePermissions, 
   apiGrantRetakeAccess, 
-  apiRevokeRetakeAccess 
+  apiRevokeRetakeAccess,
+  apiAdminListQuizzes
 } from '../../utils/api';
 
 export default function RetakePermissionsManager({ isDark }) {
@@ -40,6 +41,8 @@ export default function RetakePermissionsManager({ isDark }) {
   // Modal / Grant Dialog State
   const [selectedStudentForGrant, setSelectedStudentForGrant] = useState(null);
   const [grantReason, setGrantReason] = useState('Special exam retake authorized by administrator');
+  const [quizzes, setQuizzes] = useState([]);
+  const [grantQuizId, setGrantQuizId] = useState('');
 
   const fetchPermissionsData = async () => {
     setLoading(true);
@@ -57,12 +60,24 @@ export default function RetakePermissionsManager({ isDark }) {
 
   useEffect(() => {
     fetchPermissionsData();
+    apiAdminListQuizzes()
+      .then((res) => { if (res && res.success) setQuizzes(res.quizzes || []); })
+      .catch(() => {});
   }, []);
+
+  // Retakes are granted for one specific quiz: preselect the newest quiz when the dialog opens
+  useEffect(() => {
+    if (selectedStudentForGrant) setGrantQuizId(quizzes[0]?.id || '');
+  }, [selectedStudentForGrant]);
 
   // Handle Grant Retake Permission
   const handleGrant = async (e) => {
     e?.preventDefault();
     if (!selectedStudentForGrant) return;
+    if (quizzes.length > 0 && !grantQuizId) {
+      setActionFeedback({ type: 'error', message: 'Choose which quiz this retake is for.' });
+      return;
+    }
 
     setIsSubmitting(true);
     setActionFeedback(null);
@@ -70,7 +85,8 @@ export default function RetakePermissionsManager({ isDark }) {
       const res = await apiGrantRetakeAccess(
         selectedStudentForGrant.studentId,
         1, // Single Combined Championship Round
-        grantReason || 'Special retake authorized by administrator'
+        grantReason || 'Special retake authorized by administrator',
+        grantQuizId || null
       );
 
       if (res && res.success) {
@@ -498,14 +514,31 @@ export default function RetakePermissionsManager({ isDark }) {
             <form onSubmit={handleGrant} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                  Competition Stage
+                  Quiz to retake
                 </label>
-                <div className={`px-4 py-3 rounded-xl border-2 text-xs font-bold flex items-center gap-2 ${
-                  isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-900'
-                }`}>
-                  <BookOpen className="w-4 h-4 text-blue-600" />
-                  <span>Battle of Brains – Single Combined Round (All 7 CS Subjects)</span>
-                </div>
+                {quizzes.length > 0 ? (
+                  <select
+                    value={grantQuizId}
+                    onChange={(e) => setGrantQuizId(e.target.value)}
+                    required
+                    className={`w-full px-4 py-3 rounded-xl border-2 text-xs font-bold ${
+                      isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-900'
+                    }`}
+                  >
+                    {quizzes.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.title} ({q.state})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className={`px-4 py-3 rounded-xl border-2 text-xs font-bold flex items-center gap-2 ${
+                    isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-900'
+                  }`}>
+                    <BookOpen className="w-4 h-4 text-blue-600" />
+                    <span>Battle of Brains – Single Combined Round (All 7 CS Subjects)</span>
+                  </div>
+                )}
               </div>
 
               <div>

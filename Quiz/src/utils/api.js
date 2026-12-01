@@ -1688,15 +1688,30 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
     return fetch(url, options);
   }
   const controller = new AbortController();
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timerId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timerId);
+    if (externalSignal) {
+      try { externalSignal.removeEventListener('abort', onExternalAbort); } catch {}
+    }
   }
 }
 
-export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionIndex) {
+export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionIndex, _timeSpent = 0, signal = null, proctor = null) {
+  if (signal?.aborted) {
+    return { aborted: true, success: false };
+  }
   if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
     return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
   }
@@ -1704,15 +1719,27 @@ export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionI
   try {
     const res = await fetchWithTimeout(`${API_BASE}/quiz/submit-answer`, {
       method: 'POST',
+      signal: signal || undefined,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
-      body: JSON.stringify({ attemptId, questionId, selectedOptionIndex }),
+      body: JSON.stringify({ attemptId, questionId, selectedOptionIndex, proctor: proctor || undefined }),
     });
     const data = await safeJson(res);
     if (res.ok && data.success) {
       return { success: true, ...data };
+    }
+    // 423: the server locked the attempt for an exam rule violation (wait for the admin, don't finish)
+    if (res.status === 423) {
+      return {
+        success: false,
+        status: 423,
+        proctorLocked: true,
+        lockId: data?.lockId || null,
+        infractionType: data?.infractionType || null,
+        error: data?.error || 'Your quiz is locked. Wait for the administrator.',
+      };
     }
     if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 408 || res.status === 409) {
       return {
@@ -1722,12 +1749,19 @@ export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionI
         error: data?.error || `Server responded ${res.status}`,
       };
     }
-  } catch (err) {}
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      return { aborted: true, success: false };
+    }
+  }
 
   return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
 }
 
-export async function apiSkipQuizQuestion(attemptId, questionId) {
+export async function apiSkipQuizQuestion(attemptId, questionId, signal = null) {
+  if (signal?.aborted) {
+    return { aborted: true, success: false };
+  }
   if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
     return { success: true, skipped: true };
   }
@@ -1735,6 +1769,7 @@ export async function apiSkipQuizQuestion(attemptId, questionId) {
   try {
     const res = await fetchWithTimeout(`${API_BASE}/quiz/skip-question`, {
       method: 'POST',
+      signal: signal || undefined,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
@@ -1743,6 +1778,9 @@ export async function apiSkipQuizQuestion(attemptId, questionId) {
     });
     return await safeJson(res);
   } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      return { aborted: true, success: false };
+    }
     return { success: true };
   }
 }
@@ -1818,7 +1856,7 @@ export async function apiTerminateQuizAttempt(attemptId, reason, infractionType)
   }
 }
 
-export async function apiLockQuizAttempt(attemptId, reason, infractionType, currentQuestionIndex = 0) {
+export async function apiLockQuizAttempt(attemptId, reason, infractionType, currentQuestionIndex = 0, lockId = null) {
   try {
     const res = await fetch(`${API_BASE}/quiz/lock-on-violation`, {
       method: 'POST',
@@ -1827,7 +1865,7 @@ export async function apiLockQuizAttempt(attemptId, reason, infractionType, curr
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
-      body: JSON.stringify({ attemptId, reason, infractionType, currentQuestionIndex }),
+      body: JSON.stringify({ attemptId, reason, infractionType, currentQuestionIndex, lockId }),
     });
     const data = await safeJson(res);
     if (res.ok && data && data.success) return data;
@@ -1844,7 +1882,7 @@ export async function apiGetQuizAttemptStatus(attemptId) {
     });
     const data = await safeJson(res);
     if (res.ok && data && data.success) return data;
-    return { success: false, error: (data && data.error) || `Server responded ${res.status}` };
+    return { success: false, status: res.status, error: (data && data.error) || `Server responded ${res.status}` };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -3467,7 +3505,7 @@ export async function apiGetRetakePermissions() {
   };
 }
 
-export async function apiGrantRetakeAccess(studentId, roundNumber = 1, reason = 'Retake authorized by administrator') {
+export async function apiGrantRetakeAccess(studentId, roundNumber = 1, reason = 'Retake authorized by administrator', quizId = null) {
   try {
     const res = await fetch(`${API_BASE}/retake/grant`, {
       method: 'POST',
@@ -3475,7 +3513,7 @@ export async function apiGrantRetakeAccess(studentId, roundNumber = 1, reason = 
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`
       },
-      body: JSON.stringify({ studentId, roundNumber: Number(roundNumber), reason })
+      body: JSON.stringify({ studentId, roundNumber: Number(roundNumber), reason, quizId: quizId || undefined })
     });
     const data = await safeJson(res);
     if (res.ok && data.success) {

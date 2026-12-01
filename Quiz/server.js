@@ -427,6 +427,87 @@ function ensureQuizzes(db) {
 
 const sameStudentId = (a, b) => Boolean(a && b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase());
 
+// Fisher-Yates shuffle (returns a new array)
+function shuffleArray(list) {
+  const out = [...(list || [])];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+const cleanTextList = (value) =>
+  Array.from(new Set((Array.isArray(value) ? value : []).map((v) => String(v || '').trim()).filter(Boolean)));
+
+const participantDepartment = (p) => String((p && (p.department || p.degreeProgram)) || '').trim();
+const participantSemester = (p) => String((p && p.semester) || '').trim();
+
+function findParticipantRecord(db, studentId) {
+  return (db.participants || []).find((p) => sameStudentId(p.studentId, studentId)) || null;
+}
+
+// Who a quiz is assigned to:
+//   { type: 'all' }                                   -> every approved student
+//   { type: 'students', studentIds: [...] }           -> only the listed students
+//   { type: 'batch', departments: [...], semesters: [...] } -> students matching the batch (empty list = any)
+// Returns { audience } or { error }.
+function normalizeQuizAudience(input, db) {
+  const type = String((input && input.type) || 'all').trim().toLowerCase();
+  if (type === 'students') {
+    const requested = cleanTextList(input.studentIds);
+    const participants = db.participants || [];
+    const studentIds = [];
+    const unknown = [];
+    for (const sid of requested) {
+      const match = participants.find((p) => sameStudentId(p.studentId, sid));
+      if (match) {
+        if (!studentIds.some((s) => sameStudentId(s, match.studentId))) studentIds.push(match.studentId);
+      } else {
+        unknown.push(sid);
+      }
+    }
+    if (unknown.length) return { error: `Unknown student ID(s): ${unknown.slice(0, 10).join(', ')}` };
+    if (!studentIds.length) return { error: 'Select at least one student to assign this quiz to.' };
+    return { audience: { type: 'students', studentIds } };
+  }
+  if (type === 'batch') {
+    const departments = cleanTextList(input.departments);
+    const semesters = cleanTextList(input.semesters);
+    if (!departments.length && !semesters.length) {
+      return { error: 'Choose at least one department or semester for a batch quiz.' };
+    }
+    return { audience: { type: 'batch', departments, semesters } };
+  }
+  return { audience: { type: 'all' } };
+}
+
+// Is this quiz assigned to this student? Quizzes without an audience are open to everyone.
+function isQuizAssignedTo(quiz, studentId, participant) {
+  const audience = quiz && quiz.audience;
+  if (!audience || audience.type === 'all' || !audience.type) return true;
+  if (audience.type === 'students') {
+    return (audience.studentIds || []).some((sid) => sameStudentId(sid, studentId));
+  }
+  if (audience.type === 'batch') {
+    if (!participant) return false;
+    const dept = participantDepartment(participant).toLowerCase();
+    const sem = participantSemester(participant).toLowerCase();
+    const deptOk = !(audience.departments || []).length || audience.departments.some((d) => d.toLowerCase() === dept);
+    const semOk = !(audience.semesters || []).length || audience.semesters.some((s) => s.toLowerCase() === sem);
+    return deptOk && semOk;
+  }
+  return true;
+}
+
+// The option order shown to the student -> original option index (for shuffled options)
+function toOriginalOptionIndex(attempt, questionId, shownIndex) {
+  const order = attempt && attempt.optionOrders && attempt.optionOrders[questionId];
+  const idx = Number(shownIndex);
+  if (Array.isArray(order) && Number.isInteger(idx) && idx >= 0 && idx < order.length) return order[idx];
+  return idx;
+}
+
 // Per-student view of one quiz: what they did and what they may do next
 function studentQuizView(db, quiz, studentId, now = Date.now()) {
   const state = getQuizState(quiz, now);
@@ -466,9 +547,11 @@ function studentQuizView(db, quiz, studentId, now = Date.now()) {
   const canRequestRetake = !cancelledAttempt && !lockedAttempt && (myStatus === 'ATTEMPTED' || myStatus === 'MISSED') && !hasRetakePermission &&
     !(latestRequest && latestRequest.status === 'PENDING');
   const scores = finished.map((a) => Number(a.score) || 0);
+  // Students never see who else a quiz is assigned to
+  const { audience: _audience, ...quizInfo } = publicQuiz(quiz, now);
 
   return {
-    ...publicQuiz(quiz, now),
+    ...quizInfo,
     myStatus,
     isCancelled: Boolean(cancelledAttempt),
     isLockedPendingAdmin: Boolean(lockedAttempt),
@@ -3796,7 +3879,10 @@ app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes',
 
 // --- Admin: create a quiz (supports All Subjects OR Subject-wise / Set-wise / Topic-wise / Date-wise / Level-wise)
 app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
-  const { title, questionCount, startAt, endAt, timePerQuestionSeconds, subject, questionSet, topic, difficulty } = req.body || {};
+  const {
+    title, questionCount, startAt, endAt, timePerQuestionSeconds, subject, questionSet, topic, difficulty,
+    audience: audienceInput, shuffleQuestions, shuffleOptions,
+  } = req.body || {};
   const cleanTitle = String(title || '').trim().slice(0, 150);
   const count = Number(questionCount);
   if (!cleanTitle) return res.status(400).json({ error: 'Quiz title is required.' });
@@ -3812,7 +3898,11 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   const perQ = Math.min(300, Math.max(5, Number(timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION));
 
   const db = readDB();
-  let available = (db.questions || []).filter((q) => q.isActive !== false);
+  const audienceResult = normalizeQuizAudience(audienceInput, db);
+  if (audienceResult.error) return res.status(400).json({ error: audienceResult.error, validationError: true });
+
+  // Shuffle the pool so every quiz gets a random pick of questions (not always the first N)
+  let available = shuffleArray((db.questions || []).filter((q) => q.isActive !== false));
 
   const cleanSubj = String(subject || '').trim();
   const cleanSet = String(questionSet || topic || '').trim();
@@ -3894,6 +3984,9 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     endAt: end,
     status: 'scheduled',
     timePerQuestionSeconds: perQ,
+    audience: audienceResult.audience,
+    shuffleQuestions: shuffleQuestions !== false,
+    shuffleOptions: shuffleOptions !== false,
     createdAt: nowIso,
     createdBy: req.user?.username || 'ADMIN',
   };
@@ -3908,6 +4001,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     difficultyFilter: quiz.difficultyFilter,
     startAt: quiz.startAt,
     endAt: quiz.endAt,
+    audience: quiz.audience,
   });
   res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown });
 });
@@ -3917,7 +4011,14 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
-  const { title, startAt, endAt, timePerQuestionSeconds } = req.body || {};
+  const { title, startAt, endAt, timePerQuestionSeconds, audience, shuffleQuestions, shuffleOptions } = req.body || {};
+
+  let newAudience = null;
+  if (audience !== undefined) {
+    const audienceResult = normalizeQuizAudience(audience, db);
+    if (audienceResult.error) return res.status(400).json({ error: audienceResult.error, validationError: true });
+    newAudience = audienceResult.audience;
+  }
 
   if (title !== undefined) {
     const cleanTitle = String(title).trim().slice(0, 150);
@@ -3932,6 +4033,10 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
   }
   quiz.startAt = start;
   quiz.endAt = end;
+  if (newAudience) quiz.audience = newAudience;
+  // Shuffle settings apply to attempts started from now on
+  if (shuffleQuestions !== undefined) quiz.shuffleQuestions = Boolean(shuffleQuestions);
+  if (shuffleOptions !== undefined) quiz.shuffleOptions = Boolean(shuffleOptions);
   // New times re-open a stopped quiz; a future start time turns a manual "live" back into scheduled
   if (startAt !== undefined || endAt !== undefined) {
     if (quiz.status === 'stopped' && (!end || new Date(end).getTime() > Date.now())) quiz.status = 'scheduled';
@@ -3942,7 +4047,7 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
   }
   quiz.updatedAt = new Date().toISOString();
   await persistDB(db);
-  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_UPDATED', 'quiz_engine', quiz.id, { title: quiz.title, startAt: quiz.startAt, endAt: quiz.endAt });
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_UPDATED', 'quiz_engine', quiz.id, { title: quiz.title, startAt: quiz.startAt, endAt: quiz.endAt, audience: quiz.audience });
   res.json({ success: true, quiz: publicQuiz(quiz) });
 });
 
@@ -3997,7 +4102,12 @@ app.get('/api/student/quizzes', requireParticipant, async (req, res) => {
   const db = readDB();
   const now = Date.now();
   const studentId = req.user.studentId;
-  const quizzes = sortQuizzesForDisplay((db.quizzes || []).map((q) => studentQuizView(db, q, studentId, now)));
+  const participant = findParticipantRecord(db, studentId);
+  // Admins previewing the student portal see every quiz; students see only quizzes assigned to them
+  const visible = req.user.role === 'admin'
+    ? (db.quizzes || [])
+    : (db.quizzes || []).filter((q) => isQuizAssignedTo(q, studentId, participant));
+  const quizzes = sortQuizzesForDisplay(visible.map((q) => studentQuizView(db, q, studentId, now)));
   res.json({ success: true, quizzes, serverTime: now });
 });
 
@@ -4011,7 +4121,9 @@ app.post('/api/student/retake-requests', requireParticipant, async (req, res) =>
   }
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === quizId);
-  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  if (!quiz || !isQuizAssignedTo(quiz, studentId, findParticipantRecord(db, studentId))) {
+    return res.status(404).json({ error: 'Quiz not found.' });
+  }
 
   const view = studentQuizView(db, quiz, studentId);
   if (view.hasRetakePermission) return res.status(409).json({ error: 'Your retake for this quiz is already approved. You can start it now.' });
@@ -4160,10 +4272,14 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   // 2. Which quiz
   const now = Date.now();
   const quizzes = db.quizzes || [];
+  const assignedQuizzes = quizzes.filter((q) => isQuizAssignedTo(q, studentId, student));
   let quiz = requestedQuizId ? quizzes.find((q) => q.id === requestedQuizId) : null;
+  if (quiz && !isQuizAssignedTo(quiz, studentId, student)) {
+    return res.status(403).json({ error: `"${quiz.title}" is not assigned to you.`, quizId: quiz.id, isLocked: true, notAssigned: true });
+  }
   if (!quiz && !requestedQuizId) {
     // Older clients don't send a quizId: use a live quiz this student can still take
-    const live = sortQuizzesForDisplay(quizzes.map((q) => studentQuizView(db, q, studentId, now))).filter((v) => v.state === 'LIVE');
+    const live = sortQuizzesForDisplay(assignedQuizzes.map((q) => studentQuizView(db, q, studentId, now))).filter((v) => v.state === 'LIVE');
     const pick = live.find((v) => v.canStart) || live[0];
     quiz = pick ? quizzes.find((q) => q.id === pick.id) : null;
   }
@@ -4296,17 +4412,29 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   if (selected.length === 0) {
     return res.status(500).json({ error: 'This quiz has no questions. Please contact the administrator.' });
   }
-  const sanitizedAllocated = selected.map((q, idx) => ({
-    id: q.id,
-    order: idx + 1,
-    subject: q.subjectName || q.subject || 'Computer Science',
-    subjectName: q.subjectName || q.subject || 'Computer Science',
-    difficulty: q.difficulty || 'Moderate',
-    question: q.question,
-    options: (Array.isArray(q.options) && q.options.length > 0)
+  // Every attempt gets its own question order (and option order) so neighbours can't copy
+  const ordered = quiz.shuffleQuestions !== false ? shuffleArray(selected) : selected;
+  const optionOrders = {};
+  const sanitizedAllocated = ordered.map((q, idx) => {
+    const originalOptions = (Array.isArray(q.options) && q.options.length > 0)
       ? q.options
-      : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D'].filter(Boolean),
-  }));
+      : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D'].filter(Boolean);
+    let options = originalOptions;
+    if (quiz.shuffleOptions === true && originalOptions.length > 1) {
+      const order = shuffleArray(originalOptions.map((_, i) => i)); // shown index -> original index
+      optionOrders[q.id] = order;
+      options = order.map((i) => originalOptions[i]);
+    }
+    return {
+      id: q.id,
+      order: idx + 1,
+      subject: q.subjectName || q.subject || 'Computer Science',
+      subjectName: q.subjectName || q.subject || 'Computer Science',
+      difficulty: q.difficulty || 'Moderate',
+      question: q.question,
+      options,
+    };
+  });
 
   const totalSeconds = perQ * selected.length;
   let expiresAtMs = now + totalSeconds * 1000 + 10000;
@@ -4328,8 +4456,9 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     finishedAt: null,
     status: 'in_progress',
     score: 0,
-    allocatedQuestionIds: selected.map((q) => q.id),
+    allocatedQuestionIds: sanitizedAllocated.map((q) => q.id),
     allocatedQuestions: sanitizedAllocated,
+    optionOrders, // server-only: maps the option index the student clicked back to the bank's index
     answers: [],
   };
   db.attempts = [newAttempt, ...attempts];
@@ -4474,7 +4603,7 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
 // Student waits on lock screen until Admin clicks "Allow & Continue Next" or "Cancel Quiz".
 app.post('/api/quiz/lock-on-violation', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId, reason, infractionType, currentQuestionIndex } = req.body || {};
+    const { attemptId, reason, infractionType, currentQuestionIndex, lockId } = req.body || {};
     const studentId = req.user.studentId;
 
     const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
@@ -4491,62 +4620,52 @@ app.post('/api/quiz/lock-on-violation', requireParticipant, (req, res) => {
     }
 
     if (attempt.status === 'locked') {
+      // Already locked (e.g. a retry of the same lock): report the lock the server holds
       return res.json({
         success: true,
         attemptId: attempt.id,
         status: 'locked',
+        lockId: attempt.lockId || null,
         adminDecision: attempt.adminDecision || 'PENDING',
         reason: attempt.lockReason,
       });
     }
 
-    const nowIso = new Date().toISOString();
-    const cleanReason = String(reason || 'Key press or exam lockdown rule violated during LIVE quiz.').slice(0, 500);
-    const cleanType = String(infractionType || 'KEY_PRESS_LOCKOUT').slice(0, 64);
-    const qIdx = Math.max(0, Number(currentQuestionIndex) || 0);
+    // A late retry of a lock the admin already approved must not lock the student again
+    if (lockId && attempt.unlockedLockId && attempt.unlockedLockId === lockId) {
+      return res.json({
+        success: true,
+        attemptId: attempt.id,
+        status: attempt.status,
+        lockId,
+        unlockedLockId: attempt.unlockedLockId,
+        adminDecision: 'ALLOWED',
+        resumeQuestionIndex: attempt.resumeQuestionIndex,
+      });
+    }
 
-    attempt.status = 'locked';
-    attempt.adminDecision = 'PENDING';
-    attempt.lockedAt = nowIso;
-    attempt.lockReason = cleanReason;
-    attempt.lockType = cleanType;
-    attempt.lockedQuestionIndex = qIdx;
+    // Finished / timed-out attempts are not locked
+    if (attempt.status !== 'in_progress') {
+      return res.json({ success: true, attemptId: attempt.id, status: attempt.status, adminDecision: null });
+    }
 
-    const student = (db.participants || []).find((p) => p.studentId === studentId) || req.user;
-    const quizObj = (db.quizzes || []).find((qz) => qz.id === attempt.quizId);
-    db.liveProctorAlerts = [{
-      id: `ALERT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
-      attemptId: attempt.id,
-      quizId: attempt.quizId || null,
-      quizTitle: quizObj?.title || 'Live Quiz',
+    lockAttemptForViolation(db, attempt, {
       studentId,
-      studentName: student.fullName || attempt.studentName || 'Contestant',
-      studentEmail: student.email || req.user.email || '',
-      campus: student.campus || 'Islamabad Campus',
-      degreeProgram: student.degreeProgram || 'BS Computer Science',
-      semester: student.semester || '4th Semester',
-      roundNumber: Number(attempt.roundNumber) || 1,
-      lockedQuestionIndex: qIdx,
-      infractionType: cleanType,
-      details: `EXAM LOCKED (Awaiting Admin Decision): ${cleanReason}`,
-      timestamp: nowIso,
-      acknowledged: false,
-      status: 'EXAM_LOCKED_PENDING_ADMIN',
-    }, ...(db.liveProctorAlerts || [])].slice(0, 100);
-
-    await persistDB(db, { snapshotOnly: true });
-    addAuditLog(studentId, 'QUIZ_LOCKED_PENDING_ADMIN', 'quiz_engine', attempt.id, {
-      reason: cleanReason,
-      infractionType: cleanType,
-      questionIndex: qIdx,
+      user: req.user,
+      reason,
+      infractionType,
+      questionIndex: currentQuestionIndex,
+      lockId,
     });
+    await persistDB(db, { snapshotOnly: true });
 
     res.json({
       success: true,
       attemptId: attempt.id,
       status: 'locked',
+      lockId: attempt.lockId,
       adminDecision: 'PENDING',
-      reason: cleanReason,
+      reason: attempt.lockReason,
     });
   }).catch((err) => {
     console.error('Error locking attempt:', err);
@@ -4572,6 +4691,10 @@ app.get('/api/quiz/attempt-status/:attemptId', requireParticipant, async (req, r
     quizId: attempt.quizId || null,
     status: attempt.status,
     adminDecision: attempt.adminDecision || (attempt.status === 'locked' ? 'PENDING' : attempt.status === 'cancelled' || attempt.status === 'disqualified' ? 'CANCELLED' : 'ALLOWED'),
+    lockId: attempt.lockId || null,
+    unlockedLockId: attempt.unlockedLockId || null,
+    lockedQuestionIndex: typeof attempt.lockedQuestionIndex === 'number' ? attempt.lockedQuestionIndex : null,
+    isFinished: FINISHED_ATTEMPT_STATUSES.includes(attempt.status),
     resumeQuestionIndex: typeof attempt.resumeQuestionIndex === 'number'
       ? attempt.resumeQuestionIndex
       : Math.min((attempt.lockedQuestionIndex || 0) + 1, Math.max(0, totalQs - 1)),
@@ -4610,6 +4733,135 @@ function getQuestionCorrectIndex(q) {
   return 0;
 }
 
+// ====================================================================
+// EXAM LOCK (ANTI-CHEATING) HELPERS
+// A rule violation locks the attempt until an admin decides. Each lock has an id (lockId) so the
+// student's browser can tell "my lock was approved" apart from "my lock never reached the server".
+// ====================================================================
+const LOCK_ALERT_STATUS = 'EXAM_LOCKED_PENDING_ADMIN';
+
+// Keep the alert list short, but never drop an alert an admin still has to decide on
+function pushProctorAlert(db, alert) {
+  const all = [alert, ...(db.liveProctorAlerts || [])];
+  const pendingIds = new Set(all.filter((a) => a.status === LOCK_ALERT_STATUS && !a.acknowledged).map((a) => a.id));
+  let budget = 100;
+  db.liveProctorAlerts = all.filter((a) => {
+    if (pendingIds.has(a.id)) return true;
+    if (budget <= 0) return false;
+    budget -= 1;
+    return true;
+  });
+}
+
+function newLockId() {
+  return `LCK-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function lockAttemptForViolation(db, attempt, { studentId, user, reason, infractionType, questionIndex, lockId }) {
+  const nowIso = new Date().toISOString();
+  const cleanReason = String(reason || 'Key press or exam lockdown rule violated during LIVE quiz.').slice(0, 500);
+  const cleanType = String(infractionType || 'KEY_PRESS_LOCKOUT').slice(0, 64);
+  const qIdx = Math.max(0, Number(questionIndex) || 0);
+
+  attempt.status = 'locked';
+  attempt.adminDecision = 'PENDING';
+  attempt.lockId = String(lockId || '').trim().slice(0, 64) || newLockId();
+  attempt.lockedAt = nowIso;
+  attempt.lockReason = cleanReason;
+  attempt.lockType = cleanType;
+  attempt.lockedQuestionIndex = qIdx;
+  attempt.lockCount = (Number(attempt.lockCount) || 0) + 1;
+
+  const student = (db.participants || []).find((p) => sameStudentId(p.studentId, studentId)) || user || {};
+  const quizObj = (db.quizzes || []).find((qz) => qz.id === attempt.quizId);
+  pushProctorAlert(db, {
+    id: `ALERT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    attemptId: attempt.id,
+    lockId: attempt.lockId,
+    quizId: attempt.quizId || null,
+    quizTitle: quizObj?.title || 'Live Quiz',
+    studentId,
+    studentName: student.fullName || attempt.studentName || 'Contestant',
+    studentEmail: student.email || (user && user.email) || '',
+    campus: student.campus || 'Islamabad Campus',
+    degreeProgram: student.degreeProgram || student.department || 'BS Computer Science',
+    semester: student.semester || '4th Semester',
+    roundNumber: Number(attempt.roundNumber) || 1,
+    lockedQuestionIndex: qIdx,
+    lockCount: attempt.lockCount,
+    infractionType: cleanType,
+    details: `EXAM LOCKED (Awaiting Admin Decision): ${cleanReason}`,
+    timestamp: nowIso,
+    acknowledged: false,
+    status: LOCK_ALERT_STATUS,
+  });
+  addAuditLog(studentId, 'QUIZ_LOCKED_PENDING_ADMIN', 'quiz_engine', attempt.id, {
+    reason: cleanReason,
+    infractionType: cleanType,
+    questionIndex: qIdx,
+    lockId: attempt.lockId,
+  }, { persist: false });
+  return attempt;
+}
+
+// Admin approved continuation of a locked attempt.
+// The question that was on screen when the rule was broken is closed with 0 marks (the student
+// may have looked it up), the student continues with the next question, and the timer restarts
+// for the remaining questions using the quiz's own seconds-per-question.
+function unlockAttemptForContinue(db, attempt, adminName) {
+  const nowIso = new Date().toISOString();
+  const quiz = (db.quizzes || []).find((q) => q.id === attemptQuizId(attempt));
+  const perQ = (quiz && quiz.timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION;
+  const questionIds = (attempt.allocatedQuestions && attempt.allocatedQuestions.length)
+    ? attempt.allocatedQuestions.map((q) => q.id)
+    : (attempt.allocatedQuestionIds || []);
+  attempt.answers = attempt.answers || [];
+  const answered = new Set(attempt.answers.map((a) => a.questionId));
+  const lockedIdx = Math.min(Math.max(0, Number(attempt.lockedQuestionIndex) || 0), Math.max(0, questionIds.length - 1));
+  const lockedQid = questionIds[lockedIdx];
+  if (lockedQid && !answered.has(lockedQid)) {
+    attempt.answers.push({
+      questionId: lockedQid,
+      selectedOptionIndex: null,
+      isSkipped: true,
+      isCorrect: false,
+      pointsAwarded: 0,
+      closedDueToLock: true,
+      submittedAt: nowIso,
+    });
+    answered.add(lockedQid);
+  }
+
+  attempt.adminDecision = 'ALLOWED';
+  attempt.unlockedLockId = attempt.lockId || null;
+  attempt.unlockedAt = nowIso;
+  attempt.unlockedBy = adminName || 'ADMIN';
+  attempt.resumedByAdmin = true;
+
+  const nextIdx = questionIds.findIndex((id, i) => i > lockedIdx && !answered.has(id));
+  if (nextIdx === -1) {
+    // Nothing left after the locked question: close the attempt (the student's browser sends /finish)
+    attempt.resumeQuestionIndex = Math.max(0, questionIds.length - 1);
+    finalizeAttemptResult(db, attempt, attempt.studentId);
+    return attempt;
+  }
+  const remaining = questionIds.filter((id, i) => i >= nextIdx && !answered.has(id)).length;
+  attempt.status = 'in_progress';
+  attempt.resumeQuestionIndex = nextIdx;
+  attempt.expiresAt = new Date(Date.now() + remaining * perQ * 1000 + 30000).toISOString();
+  return attempt;
+}
+
+// The student's browser reports its proctoring state with every answer. A browser that is
+// out of full screen or hidden while answering is locked by the server itself.
+function proctorStateViolation(proctor) {
+  if (!proctor || typeof proctor !== 'object') return null;
+  if (proctor.tampered === true) return { type: 'PROCTOR_TAMPER', reason: 'Exam proctoring was tampered with (event listeners removed / DevTools).' };
+  if (proctor.fullscreen === false) return { type: 'FULLSCREEN_EXIT', reason: 'Answer submitted while outside full-screen exam mode.' };
+  if (proctor.visible === false) return { type: 'BROWSER_SWITCH', reason: 'Answer submitted while the exam page was hidden.' };
+  return null;
+}
+
 function finalizeAttemptResult(db, attempt, studentId) {
   if (attempt.status !== 'terminated') {
     attempt.status = 'completed';
@@ -4638,7 +4890,7 @@ function finalizeAttemptResult(db, attempt, studentId) {
 // Submit Answer (Atomic Server Evaluation with Mutex Lock to prevent concurrency overwrites)
 app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId, questionId, selectedOptionIndex } = req.body || {};
+    const { attemptId, questionId, selectedOptionIndex, proctor } = req.body || {};
     const studentId = req.user.studentId;
 
     if (!attemptId || !questionId || selectedOptionIndex === undefined) {
@@ -4651,13 +4903,24 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       return res.status(404).json({ error: 'Quiz attempt session not found or ownership mismatch.' });
     }
 
+    if (attempt.status === 'locked') {
+      return res.status(423).json({ error: 'Your quiz is locked. Wait for the administrator.', proctorLocked: true, lockId: attempt.lockId || null });
+    }
     if (attempt.status !== 'in_progress') {
       return res.status(400).json({ error: `Cannot submit answer. Attempt status is: ${attempt.status}` });
     }
 
-    // The admin ended this quiz (approved retakes are not bound to the live window)
+    const violation = proctorStateViolation(proctor);
+    if (violation) {
+      const qIdx = Math.max(0, (attempt.allocatedQuestionIds || []).indexOf(questionId));
+      lockAttemptForViolation(db, attempt, { studentId, user: req.user, reason: violation.reason, infractionType: violation.type, questionIndex: qIdx });
+      await persistDB(db, { snapshotOnly: true });
+      return res.status(423).json({ error: violation.reason, proctorLocked: true, lockId: attempt.lockId, infractionType: violation.type });
+    }
+
+    // The admin ended this quiz (approved retakes and admin-resumed attempts are not bound to the live window)
     const attemptQuiz = (db.quizzes || []).find((q) => q.id === attemptQuizId(attempt));
-    if (attemptQuiz && !attempt.isRetake && getQuizState(attemptQuiz) === 'ENDED') {
+    if (attemptQuiz && !attempt.isRetake && !attempt.resumedByAdmin && getQuizState(attemptQuiz) === 'ENDED') {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
       await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
@@ -4693,14 +4956,16 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       return res.status(404).json({ error: 'Question data not found in bank.' });
     }
 
-    const isCorrect = Number(selectedOptionIndex) === getQuestionCorrectIndex(targetQ);
+    // Options may have been shuffled for this attempt: grade and store the bank's own index
+    const originalIndex = toOriginalOptionIndex(attempt, questionId, selectedOptionIndex);
+    const isCorrect = originalIndex === getQuestionCorrectIndex(targetQ);
 
     // Single Round Marking: Correct: +1 point, Wrong: 0 points, No negative marking
     const points = isCorrect ? 1.0 : 0.0;
 
     const answerRecord = {
       questionId,
-      selectedOptionIndex: Number(selectedOptionIndex),
+      selectedOptionIndex: originalIndex,
       isCorrect,
       pointsAwarded: points,
       submittedAt: new Date().toISOString(),
@@ -4755,6 +5020,9 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     }
 
     const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
+    if (attempt && attempt.status === 'locked') {
+      return res.status(423).json({ error: 'Your quiz is locked. Wait for the administrator.', proctorLocked: true, lockId: attempt.lockId || null });
+    }
     if (!attempt || attempt.status !== 'in_progress') {
       return res.status(400).json({ error: 'Active attempt not found.' });
     }
@@ -4811,6 +5079,9 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
 
     const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
     if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+    if (attempt.status === 'locked') {
+      return res.status(423).json({ error: 'Your quiz is locked. Wait for the administrator.', proctorLocked: true, lockId: attempt.lockId || null });
+    }
 
     // Authoritatively reconcile any answers submitted via the client batch (prevents lost scores across serverless instances)
     if (Array.isArray(submittedAnswers) && submittedAnswers.length > 0 && attempt.status !== 'terminated' && attempt.status !== 'cancelled' && attempt.status !== 'disqualified') {
@@ -4842,11 +5113,12 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
           ((attemptQuiz && attemptQuiz.questions) || []).find((q) => q.id === qId);
         if (!targetQ) continue;
 
-        const isCorrect = Number(item.selectedOptionIndex) === getQuestionCorrectIndex(targetQ);
+        const originalIndex = toOriginalOptionIndex(attempt, qId, item.selectedOptionIndex);
+        const isCorrect = originalIndex === getQuestionCorrectIndex(targetQ);
         const points = isCorrect ? 1.0 : 0.0;
         existingByQ.set(qId, {
           questionId: qId,
-          selectedOptionIndex: Number(item.selectedOptionIndex),
+          selectedOptionIndex: originalIndex,
           isCorrect,
           pointsAwarded: points,
           submittedAt: new Date().toISOString(),
@@ -5224,6 +5496,18 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
     db.retakePermissions = [];
   }
 
+  // A retake is always for one specific quiz (an "any quiz" permission would let the student
+  // retake whichever quiz they like)
+  let targetQuiz = null;
+  if ((db.quizzes || []).length > 0) {
+    if (!quizId) return res.status(400).json({ error: 'Choose which quiz this retake is for.' });
+    targetQuiz = db.quizzes.find((q) => q.id === quizId);
+    if (!targetQuiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (!isQuizAssignedTo(targetQuiz, canonicalSid, participant)) {
+      return res.status(400).json({ error: `"${targetQuiz.title}" is not assigned to ${participant.fullName}. Assign it to them first.` });
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const adminActor = req.user?.username || 'ADMINISTRATOR';
   let resolvedPendingRequests = false;
@@ -5247,14 +5531,14 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
 
   // Check if student already has an active, unused permission for this round
   const existingActive = db.retakePermissions.find(
-    (p) => sameStudentId(p.studentId, canonicalSid) && Number(p.roundNumber) === roundNum && p.status === 'GRANTED' && (!quizId || permissionQuizId(p) === quizId || !permissionQuizId(p))
+    (p) => sameStudentId(p.studentId, canonicalSid) && Number(p.roundNumber) === roundNum && p.status === 'GRANTED' && (quizId ? permissionQuizId(p) === quizId : !permissionQuizId(p))
   );
 
   if (existingActive) {
     if (resolvedPendingRequests) await persistDB(db);
     return res.json({
       success: true,
-      message: `Retake access is already ACTIVE for ${participant.fullName} (Round 0${roundNum}).`,
+      message: `Retake access is already ACTIVE for ${participant.fullName}${targetQuiz ? ` ("${targetQuiz.title}")` : ` (Round 0${roundNum})`}.`,
       permission: existingActive,
     });
   }
@@ -5264,6 +5548,7 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
     studentId: canonicalSid,
     studentName: participant.fullName,
     quizId: quizId || null,
+    quizTitle: targetQuiz ? targetQuiz.title : null,
     roundNumber: roundNum,
     status: 'GRANTED',
     grantedBy: adminActor,
@@ -5280,12 +5565,13 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
     studentId: canonicalSid,
     studentName: participant.fullName,
     roundNumber: roundNum,
+    quizId: newPermission.quizId,
     reason: newPermission.reason,
   });
 
   res.json({
     success: true,
-    message: `Retake access successfully granted for ${participant.fullName} (Round 0${roundNum}).`,
+    message: `Retake access successfully granted for ${participant.fullName}${targetQuiz ? ` ("${targetQuiz.title}")` : ` (Round 0${roundNum})`}.`,
     permission: newPermission,
   });
 });
@@ -7642,7 +7928,14 @@ app.post('/api/proctor/report-infraction', requireParticipant, (req, res) => {
 // Admin polls active live alerts
 app.get('/api/proctor/live-alerts', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
-  res.json(db.liveProctorAlerts || []);
+  const attemptsById = new Map((db.attempts || []).map((a) => [a.id, a]));
+  // attemptStatus tells the admin whether the student is still locked and waiting for a decision
+  res.json((db.liveProctorAlerts || []).map((a) => {
+    const att = a.attemptId ? attemptsById.get(a.attemptId) : null;
+    return att
+      ? { ...a, attemptStatus: att.status, awaitingDecision: att.status === 'locked' && (!a.lockId || a.lockId === att.lockId) }
+      : a;
+  }));
 });
 
 // Admin acknowledges / decides locked exam: ALLOW_CONTINUE | CANCEL_QUIZ | DISQUALIFY_STUDENT | WARN_STUDENT | DISMISS
@@ -7668,19 +7961,16 @@ app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), asyn
     ? attempts.find((att) => att.id === alert.attemptId)
     : attempts.find((att) => att.studentId === alert.studentId && (att.status === 'locked' || att.status === 'in_progress'));
 
+  if (action === 'DISMISS' && targetAttempt && targetAttempt.status === 'locked') {
+    // Dismissing would leave the student locked forever
+    alert.acknowledged = false;
+    alert.actionTaken = null;
+    return res.status(409).json({ error: 'This student is locked and waiting. Choose "Allow & Continue" or "Cancel Quiz" instead of dismissing.' });
+  }
+
   if (action === 'ALLOW_CONTINUE') {
-    if (targetAttempt) {
-      const totalQs = (targetAttempt.allocatedQuestions || targetAttempt.allocatedQuestionIds || []).length;
-      const lockedIdx = Number(targetAttempt.lockedQuestionIndex ?? alert.lockedQuestionIndex ?? 0);
-      const nextIdx = lockedIdx + 1 < totalQs ? lockedIdx + 1 : lockedIdx;
-      targetAttempt.status = 'in_progress';
-      targetAttempt.adminDecision = 'ALLOWED';
-      targetAttempt.resumeQuestionIndex = Math.max(0, nextIdx);
-      targetAttempt.unlockedAt = nowIso;
-      targetAttempt.unlockedBy = req.user.username;
-      const remainingQs = Math.max(1, totalQs - targetAttempt.resumeQuestionIndex);
-      const perQSec = 30;
-      targetAttempt.expiresAt = new Date(Date.now() + remainingQs * perQSec * 1000 + 60000).toISOString();
+    if (targetAttempt && targetAttempt.status === 'locked') {
+      unlockAttemptForContinue(db, targetAttempt, req.user.username);
     }
     alerts.forEach((a) => {
       if (a.studentId === alert.studentId && !a.acknowledged) {
@@ -7741,31 +8031,41 @@ app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), asyn
     );
   } else if (action === 'WARN_STUDENT') {
     if (targetAttempt && targetAttempt.status === 'locked') {
-      const totalQs = (targetAttempt.allocatedQuestions || targetAttempt.allocatedQuestionIds || []).length;
-      const lockedIdx = Number(targetAttempt.lockedQuestionIndex ?? alert.lockedQuestionIndex ?? 0);
-      targetAttempt.status = 'in_progress';
-      targetAttempt.adminDecision = 'ALLOWED';
-      targetAttempt.resumeQuestionIndex = lockedIdx + 1 < totalQs ? lockedIdx + 1 : lockedIdx;
+      unlockAttemptForContinue(db, targetAttempt, req.user.username);
+      targetAttempt.warnedAt = nowIso;
     }
     addNotification(alert.studentId, 'Official Admin Warning', 'The invigilator issued a warning for rule violation. Another violation will cancel your quiz permanently.', 'warning');
   }
 
   await persistDB(db, { snapshotOnly: true });
   addAuditLog(req.user.username, 'PROCTOR_ALERT_ACTION', 'proctor', alertId, { action, studentId: alert.studentId });
-  res.json({ success: true, alert, actionTaken: action });
+  res.json({
+    success: true,
+    alert,
+    actionTaken: action,
+    attemptStatus: targetAttempt ? targetAttempt.status : null,
+    resumeQuestionIndex: targetAttempt ? targetAttempt.resumeQuestionIndex : null,
+  });
 });
 
 // Admin dismisses all pending alerts at once
 app.post('/api/proctor/dismiss-all', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
   const alerts = db.liveProctorAlerts || [];
+  const lockedAttemptIds = new Set((db.attempts || []).filter((a) => a.status === 'locked').map((a) => a.id));
+  let count = 0;
+  let keptLocked = 0;
   alerts.forEach((a) => {
+    if (a.acknowledged) return;
+    // Students still locked keep their alert until the admin allows or cancels
+    if (a.attemptId && lockedAttemptIds.has(a.attemptId)) { keptLocked += 1; return; }
     a.acknowledged = true;
     a.actionTaken = 'DISMISSED';
+    count += 1;
   });
   writeDB(db);
-  addAuditLog(req.user.username, 'PROCTOR_ALERTS_DISMISS_ALL', 'proctor', 'all', { count: alerts.length });
-  res.json({ success: true, count: alerts.length });
+  addAuditLog(req.user.username, 'PROCTOR_ALERTS_DISMISS_ALL', 'proctor', 'all', { count, keptLocked });
+  res.json({ success: true, count, keptLocked });
 });
 
 // Admin clears all malpractice alerts for a specific student ID
@@ -7773,8 +8073,9 @@ app.delete('/api/proctor/alerts/student/:studentId', requireAdmin, (req, res) =>
   const targetId = decodeURIComponent(req.params.studentId || '').trim();
   const db = readDB();
   const existing = db.liveProctorAlerts || [];
+  const lockedAttemptIds = new Set((db.attempts || []).filter((a) => a.status === 'locked').map((a) => a.id));
   const remaining = existing.filter(
-    (a) => String(a.studentId || 'UNKNOWN_STUDENT').trim() !== targetId
+    (a) => String(a.studentId || 'UNKNOWN_STUDENT').trim() !== targetId || (a.attemptId && lockedAttemptIds.has(a.attemptId))
   );
   const removedCount = existing.length - remaining.length;
   db.liveProctorAlerts = remaining;
@@ -7788,6 +8089,11 @@ app.delete('/api/proctor/alerts/:alertId', requireAdmin, (req, res) => {
   const alertId = decodeURIComponent(req.params.alertId || '').trim();
   const db = readDB();
   const existing = db.liveProctorAlerts || [];
+  const lockedAttemptIds = new Set((db.attempts || []).filter((a) => a.status === 'locked').map((a) => a.id));
+  const target = existing.find((a) => a.id === alertId);
+  if (target && target.attemptId && lockedAttemptIds.has(target.attemptId)) {
+    return res.status(409).json({ error: 'This student is locked and waiting. Allow or cancel their quiz first.' });
+  }
   const remaining = existing.filter((a) => a.id !== alertId);
   const removedCount = existing.length - remaining.length;
   db.liveProctorAlerts = remaining;

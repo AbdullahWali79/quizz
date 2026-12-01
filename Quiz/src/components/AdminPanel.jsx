@@ -262,8 +262,17 @@ export default function AdminPanel({
         }
       }
     });
-    return Array.from(map.values()).sort(
-      (a, b) => new Date(b.latestTimestamp) - new Date(a.latestTimestamp)
+    const list = Array.from(map.values());
+    // The alert to act on is the one whose quiz is still locked (if any)
+    list.forEach((entry) => {
+      const waiting = entry.alerts
+        .filter((a) => a.awaitingDecision)
+        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0];
+      entry.awaitingDecision = Boolean(waiting);
+      if (waiting) entry.latestAlert = waiting;
+    });
+    return list.sort(
+      (a, b) => (Number(b.awaitingDecision) - Number(a.awaitingDecision)) || (new Date(b.latestTimestamp) - new Date(a.latestTimestamp))
     );
   }, [liveProctorAlerts]);
 
@@ -790,7 +799,10 @@ export default function AdminPanel({
   const handleActionOnCheatingAlert = async (alertId, action) => {
     proctorMutationVersionRef.current += 1;
     try {
-      await apiAcknowledgeProctorAlert(alertId, action);
+      const result = await apiAcknowledgeProctorAlert(alertId, action);
+      if (result && result.success === false && result.error) {
+        window.alert(result.error);
+      }
       setActiveCheatingAlert(null);
       const updated = await apiGetProctorAlerts();
       if (Array.isArray(updated)) setLiveProctorAlerts(updated);
@@ -2776,6 +2788,12 @@ export default function AdminPanel({
                                   </span>
                                 </div>
 
+                                {violator.awaitingDecision && (
+                                  <div className="mt-2.5 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-[11px] font-black uppercase tracking-wide flex items-center gap-1.5 animate-pulse">
+                                    🔒 Quiz locked — waiting for your decision
+                                  </div>
+                                )}
+
                                 {/* STUDENT NAME & PROGRAM */}
                                 <div className="mt-3">
                                   <strong className={`text-base font-heading font-black block truncate ${
@@ -2821,7 +2839,7 @@ export default function AdminPanel({
                                   type="button"
                                   onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'ALLOW_CONTINUE')}
                                   className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer"
-                                  title="Unlock quiz & allow student to continue next question"
+                                  title="Unlock: the question that was on screen is closed (0 marks), the student continues with the next question and the timer restarts"
                                 >
                                   Allow Next
                                 </button>
@@ -5756,6 +5774,11 @@ export default function AdminPanel({
                 >
                   ✓ Allow & Continue Next Q
                 </button>
+                <p className="sm:col-span-2 text-[11px] text-slate-400 leading-snug">
+                  Allow / Warn: the question that was on screen is closed with 0 marks, the student continues with the next
+                  question, and the timer restarts with the quiz's own seconds per question.
+                  {activeCheatingAlert.awaitingDecision === false && ' (This student is not locked any more.)'}
+                </p>
                 <button
                   type="button"
                   onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'CANCEL_QUIZ')}
