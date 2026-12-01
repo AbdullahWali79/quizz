@@ -268,22 +268,23 @@ body.light-theme:not(.admin-mode) .proctor-modal-container .proctor-info-box {
   color: #f8fafc !important;
 }
 
-/* Custom modern scrollbar */
+/* Subtle modern scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #080d1a;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2563eb;
-  border-radius: 4px;
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b82f6;
+  background: rgba(100, 116, 139, 0.55);
 }
 
 body.light-theme:not(.admin-mode) .student-portal-card {
