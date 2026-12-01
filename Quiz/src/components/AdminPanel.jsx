@@ -687,10 +687,12 @@ export default function AdminPanel({
     }
   }, [competitionData?.rules]);
 
-  // Manage body class for admin isolation
+  // Manage body class for admin isolation & sync auth state when opened via unified login
   useEffect(() => {
     if (isOpen) {
       document.body.classList.add('admin-mode');
+      setIsAuthenticated(getAdminAuth());
+      setAdminProfileState(getAdminProfile());
     } else {
       document.body.classList.remove('admin-mode');
     }
@@ -879,8 +881,10 @@ export default function AdminPanel({
     setAdminProfileState(null);
     setIsAuthenticated(false);
     setAdminAuth(false);
+    setAdminAuthToken('');
     setPasscode('');
     setAuthError('');
+    onClose && onClose();
   };
 
   const handlePasswordChange = async (e) => {

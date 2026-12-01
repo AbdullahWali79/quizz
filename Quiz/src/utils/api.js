@@ -363,6 +363,76 @@ export async function apiAdminLogin(username, passcode) {
   }
 }
 
+export async function apiUnifiedLogin(identifier, password) {
+  const cleanIdent = String(identifier || '').trim();
+  const cleanPass = String(password || '');
+  if (!cleanIdent) return { success: false, error: 'Please enter your Email or Student ID.' };
+  if (!cleanPass) return { success: false, error: 'Please enter your password.' };
+
+  let res = null;
+  let data = {};
+  try {
+    res = await fetch(`${API_BASE}/auth/unified-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: cleanIdent, password: cleanPass }),
+    });
+    data = await safeJson(res);
+  } catch {
+    res = null;
+  }
+
+  if (res && res.ok && data && data.success) {
+    if (data.accountType === 'admin' && data.token) {
+      setLoggedInStudent(null);
+      setStudentAuthToken('');
+      setAdminAuthToken(data.token);
+      setAdminAuth(true);
+      setAdminProfile(data.user || null);
+      return { success: true, accountType: 'admin', user: data.user, data };
+    }
+
+    if (data.accountType === 'student' && data.user) {
+      setAdminAuth(false);
+      setAdminProfile(null);
+      setAdminAuthToken('');
+      if (data.token) setStudentAuthToken(data.token);
+      setLoggedInStudent(data.user);
+      try {
+        saveParticipant(data.user);
+        localStorage.setItem('bob_participants_updated', Date.now().toString());
+        window.dispatchEvent(new CustomEvent('bob_participants_updated', { detail: data.user }));
+      } catch {}
+      return { success: true, accountType: 'student', user: data.user, token: data.token };
+    }
+  }
+
+  if (res && data && data.error) {
+    return { success: false, error: data.error };
+  }
+
+  // Offline / static host fallback only if server could not be reached
+  if (!res) {
+    const lower = cleanIdent.toLowerCase();
+    const storedEmail = (getAdminEmail() || 'admin@comsats.edu.pk').toLowerCase();
+    const storedPass = getAdminPassword() || 'admin123';
+    if ((lower === storedEmail || lower === 'admin') && (cleanPass === storedPass || cleanPass === 'admin123')) {
+      const mockToken = 'local_admin_jwt_' + Date.now();
+      setAdminAuthToken(mockToken);
+      setAdminAuth(true);
+      setAdminProfile({ role: 'admin', adminLevel: 'super', username: cleanIdent });
+      return { success: true, accountType: 'admin', user: { role: 'admin', adminLevel: 'super', username: cleanIdent } };
+    }
+    const studentFallback = await apiStudentLogin(cleanIdent, cleanPass);
+    if (studentFallback.success) {
+      return { ...studentFallback, accountType: 'student' };
+    }
+    return { success: false, error: studentFallback.error || 'Unable to connect to authentication server.' };
+  }
+
+  return { success: false, error: 'Invalid credentials. Please check your email and password.' };
+}
+
 // ==========================================
 // ADMIN ROLES: SUPER ADMIN & SUB-ADMINS
 // ==========================================

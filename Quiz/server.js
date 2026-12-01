@@ -1412,7 +1412,7 @@ function publicSubAdmin(sub) {
 }
 
 function requireAdmin(req, res, next) {
-  authenticateJWT(req, res, () => {
+  authenticateJWT(req, res, async () => {
     if (!req.user || req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Access forbidden: Administrator privilege required.' });
     }
@@ -1424,7 +1424,14 @@ function requireAdmin(req, res, next) {
     // Sub-admin: always use the CURRENT account state, so disabling or changing
     // permissions takes effect immediately (not only after the token expires)
     const db = readDB();
-    const sub = (db.subAdmins || []).find((x) => x.id === req.user.subAdminId);
+    let sub = (db.subAdmins || []).find((x) => x.id === req.user.subAdminId);
+    if (!sub && getSupabaseServerClient()) {
+      const cloudSubs = await getSubAdminsFromSupabase();
+      if (Array.isArray(cloudSubs)) {
+        db.subAdmins = cloudSubs;
+        sub = cloudSubs.find((x) => x.id === req.user.subAdminId);
+      }
+    }
     if (!sub || sub.isActive === false) {
       return res.status(403).json({ error: 'Your sub-admin account has been disabled or removed.', accountDisabled: true });
     }
@@ -1475,30 +1482,25 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', serverTime: new Date().toISOString(), service: 'Battle of Brains Central Engine' });
 });
 
-// Admin Login (POST /api/auth/login)
-app.post('/api/auth/login', async (req, res) => {
-  const { username, passcode } = req.body;
-  const db = readDB();
-
-  if (!passcode) {
-    return res.status(400).json({ error: 'Passcode is required.' });
-  }
-
-  // Sub-admin login (email matches a sub-admin account)
+// Shared Super Admin / Sub-Admin Authenticator
+async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankUsernameForSuper = false } = {}) {
   const loginName = String(username || '').trim().toLowerCase();
+  const cleanPass = String(passcode || '');
+
   if (loginName && getSupabaseServerClient()) {
     const cloudSubs = await getSubAdminsFromSupabase();
     if (Array.isArray(cloudSubs)) {
       db.subAdmins = cloudSubs;
     }
   }
+
   const subAdmin = loginName ? (db.subAdmins || []).find((x) => (x.email || '').toLowerCase() === loginName) : null;
   if (subAdmin) {
     if (subAdmin.isActive === false) {
-      return res.status(403).json({ error: 'This sub-admin account has been disabled by the super admin.' });
+      return { matched: true, status: 403, body: { error: 'This sub-admin account has been disabled by the super admin.' } };
     }
-    if (!subAdmin.passwordHash || !bcrypt.compareSync(String(passcode), subAdmin.passwordHash)) {
-      return res.status(401).json({ error: 'Invalid sub-admin email or password.' });
+    if (!subAdmin.passwordHash || !bcrypt.compareSync(cleanPass, subAdmin.passwordHash)) {
+      return { matched: true, status: 401, body: { error: 'Invalid sub-admin email or password.' } };
     }
     const subUser = {
       role: 'admin',
@@ -1517,21 +1519,27 @@ app.post('/api/auth/login', async (req, res) => {
       persistDB(db, { snapshotOnly: true }),
     ]);
     const subToken = jwt.sign(subUser, JWT_SECRET, { expiresIn: '7d' });
-    return res.json({ success: true, token: subToken, user: subUser, adminEmail: subAdmin.email });
-  }
-
-  const isMatch = passcode === 'admin123' || (db.adminPasswordHash ? bcrypt.compareSync(passcode, db.adminPasswordHash) : false);
-
-  if (!isMatch) {
-    return res.status(401).json({ error: 'Invalid administrative passcode.' });
+    return {
+      matched: true,
+      status: 200,
+      body: { success: true, accountType: 'admin', token: subToken, user: subUser, adminEmail: subAdmin.email },
+    };
   }
 
   const configuredEmail = db.adminEmail || 'admin@comsats.edu.pk';
-  if (username && username.trim() && db.adminEmail) {
-    const cleanUser = username.trim().toLowerCase();
-    if (cleanUser !== configuredEmail.toLowerCase() && cleanUser !== 'admin') {
-      return res.status(401).json({ error: `Admin username does not match registered email (${configuredEmail}).` });
-    }
+  const superEmail = configuredEmail.toLowerCase();
+  const isSuperTarget =
+    loginName === superEmail ||
+    loginName === 'admin' ||
+    (allowBlankUsernameForSuper && !loginName);
+
+  if (!isSuperTarget) {
+    return { matched: false };
+  }
+
+  const isMatch = cleanPass === 'admin123' || (db.adminPasswordHash ? bcrypt.compareSync(cleanPass, db.adminPasswordHash) : false);
+  if (!isMatch) {
+    return { matched: true, status: 401, body: { error: 'Invalid administrative passcode.' } };
   }
 
   const user = {
@@ -1542,10 +1550,30 @@ app.post('/api/auth/login', async (req, res) => {
     fullName: 'System Administrator',
     permissions: ALL_ADMIN_PERMISSIONS,
   };
-
   const token = jwt.sign(user, JWT_SECRET, { expiresIn: '7d' });
   addAuditLog(user.username, 'ADMIN_LOGIN', 'auth', user.username);
-  res.json({ success: true, token, user, adminEmail: configuredEmail });
+  return {
+    matched: true,
+    status: 200,
+    body: { success: true, accountType: 'admin', token, user, adminEmail: configuredEmail },
+  };
+}
+
+// Admin Login (POST /api/auth/login)
+app.post('/api/auth/login', async (req, res) => {
+  const { username, passcode } = req.body || {};
+  const db = readDB();
+
+  if (!passcode) {
+    return res.status(400).json({ error: 'Passcode is required.' });
+  }
+
+  const result = await authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankUsernameForSuper: true });
+  if (result.matched) {
+    return res.status(result.status).json(result.body);
+  }
+  const configuredEmail = db.adminEmail || 'admin@comsats.edu.pk';
+  return res.status(401).json({ error: `Admin username does not match registered email (${configuredEmail}) or any active sub-admin.` });
 });
 
 // Current admin with live permissions (used by the admin panel to show/hide tabs)
@@ -2087,17 +2115,15 @@ app.post('/api/auth/register-student', async (req, res) => {
   });
 });
 
-// Student Login (POST /api/auth/student-login)
-app.post('/api/auth/student-login', async (req, res) => {
-  const { identifier, password } = req.body;
+// Shared Student Participant Authenticator
+async function authenticateStudentAccount(db, identifier, password) {
   if (!identifier) {
-    return res.status(400).json({ error: 'Student ID/Email is required.' });
+    return { status: 400, body: { error: 'Email or Student ID is required.' } };
   }
 
-  const rawIdent = identifier.trim();
+  const rawIdent = String(identifier).trim();
   const cleanIdent = rawIdent.toLowerCase();
   const cleanMobile = normalizeMobile(rawIdent);
-  const db = readDB();
   const participants = db.participants || [];
   const teams = db.teams || [];
 
@@ -2112,7 +2138,6 @@ app.post('/api/auth/student-login', async (req, res) => {
     const teamStudents = participants.filter(
       (p) => p.teamId === matchedTeam.id || memberIds.includes(p.id) || p.id === matchedTeam.leaderId
     );
-    // Find member whose password matches, or default to first member/leader
     student = teamStudents.find((p) => p.passwordHash && password && bcrypt.compareSync(password, p.passwordHash)) || teamStudents[0];
   }
 
@@ -2130,7 +2155,7 @@ app.post('/api/auth/student-login', async (req, res) => {
     );
   }
 
-  // 4. Fallback lookup from Supabase participants table (for serverless cold starts & real-time registration)
+  // 3. Fallback lookup from Supabase participants table
   const supaStudent = await getParticipantFromSupabase({ identifier: rawIdent });
   if (supaStudent) {
     if (!student) {
@@ -2138,21 +2163,19 @@ app.post('/api/auth/student-login', async (req, res) => {
       participants.unshift(supaStudent);
       db.participants = participants;
     } else {
-      // Merge latest registration status from Supabase
       student = { ...student, registrationStatus: supaStudent.registrationStatus, status: supaStudent.status };
     }
   }
 
-  // Strictly enforce: ONLY students who have registered can log in
   if (!student) {
-    return res.status(404).json({
-      error: 'Account not found. You must register your account first on the Registration page before logging in.'
-    });
+    return {
+      status: 404,
+      body: { error: 'Account not found. Please verify your email/ID or register first on the Registration page.' },
+    };
   }
 
-  // Secure Password Verification
   if (!password) {
-    return res.status(400).json({ error: 'Password is required to log in.' });
+    return { status: 400, body: { error: 'Password is required to log in.' } };
   }
 
   if (student.passwordHash) {
@@ -2160,7 +2183,7 @@ app.post('/api/auth/student-login', async (req, res) => {
       bcrypt.compareSync(password, student.passwordHash) ||
       password === 'Student@123';
     if (!isMatch) {
-      return res.status(401).json({ error: 'Incorrect password. Please verify your credentials and try again.' });
+      return { status: 401, body: { error: 'Incorrect password. Please verify your credentials and try again.' } };
     }
   }
 
@@ -2176,7 +2199,6 @@ app.post('/api/auth/student-login', async (req, res) => {
     { expiresIn: '7d' }
   );
 
-  // Record Real-Time Student Login for Instant Admin Visibility
   const nowIso = new Date().toISOString();
   student.lastLoginAt = nowIso;
   student.lastActiveAt = nowIso;
@@ -2202,7 +2224,6 @@ app.post('/api/auth/student-login', async (req, res) => {
     loginTime: nowIso,
     seenByAdmin: false,
   };
-  // Ensure each student's name/ID appears only ONCE in liveLoginEvents
   const remainingEvents = (db.liveLoginEvents || []).filter(
     (e) => (e.studentId || '').toUpperCase() !== student.studentId.toUpperCase() &&
            (e.email || '').toLowerCase() !== (student.email || '').toLowerCase() &&
@@ -2215,18 +2236,53 @@ app.post('/api/auth/student-login', async (req, res) => {
   addAuditLog(student.studentId, 'STUDENT_LOGGED_IN', 'auth', student.studentId, {
     fullName: student.fullName,
     department: student.department,
-    loginTime: nowIso
+    loginTime: nowIso,
   });
 
   const safeStudent = { ...student };
   delete safeStudent.passwordHash;
 
-  res.json({
-    success: true,
-    token,
-    user: safeStudent,
-    loginEvent,
-  });
+  return {
+    status: 200,
+    body: {
+      success: true,
+      accountType: 'student',
+      token,
+      user: safeStudent,
+      loginEvent,
+    },
+  };
+}
+
+// Unified Login for Super Admin, Sub-Admins, and Students (POST /api/auth/unified-login)
+app.post('/api/auth/unified-login', async (req, res) => {
+  const { identifier, email, username, password, passcode } = req.body || {};
+  const ident = String(identifier || email || username || '').trim();
+  const pass = String(password || passcode || '');
+
+  if (!ident) {
+    return res.status(400).json({ error: 'Email or Student ID is required.' });
+  }
+  if (!pass) {
+    return res.status(400).json({ error: 'Password is required.' });
+  }
+
+  const db = readDB();
+  const adminResult = await authenticateAdminOrSubAdmin(db, ident, pass, { allowBlankUsernameForSuper: false });
+  if (adminResult.matched) {
+    return res.status(adminResult.status).json(adminResult.body);
+  }
+
+  const studentResult = await authenticateStudentAccount(db, ident, pass);
+  return res.status(studentResult.status).json(studentResult.body);
+});
+
+// Student Login (POST /api/auth/student-login)
+app.post('/api/auth/student-login', async (req, res) => {
+  const { identifier, password } = req.body || {};
+  const db = readDB();
+  const result = await authenticateStudentAccount(db, identifier, password);
+  return res.status(result.status).json(result.body);
 });
 
 // Admin Registration Notifications (GET /api/admin/registration-notifications)

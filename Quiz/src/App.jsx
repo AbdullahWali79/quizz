@@ -11,6 +11,7 @@ import Registration from './components/Registration';
 import RegisteredParticipants from './components/RegisteredParticipants';
 import StudentPortal from './components/StudentPortal';
 import AdminPanel from './components/AdminPanel';
+import UnifiedLoginModal from './components/UnifiedLoginModal';
 import Contact from './components/Contact';
 import Footer from './components/Footer';
 import { 
@@ -21,10 +22,12 @@ import {
   getStoredParticipants,
   getStoredTheme,
   setStoredTheme,
-  saveStoredQuestions
+  saveStoredQuestions,
+  getAdminAuth,
+  getLoggedInStudent
 } from './utils/storage';
 import { apiGetCompetition, apiGetParticipants, apiGetQuestions } from './utils/api';
-import { ShieldCheck } from 'lucide-react';
+import { LogIn } from 'lucide-react';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -74,8 +77,15 @@ class ErrorBoundary extends React.Component {
 }
 
 export default function App() {
-  const [isAdminOpen, setIsAdminOpen] = useState(() => window.location.hash === '#admin');
-  const [isStudentPortalOpen, setIsStudentPortalOpen] = useState(() => window.location.hash === '#student');
+  const [isAdminOpen, setIsAdminOpen] = useState(() => window.location.hash === '#admin' && getAdminAuth());
+  const [isStudentPortalOpen, setIsStudentPortalOpen] = useState(() => window.location.hash === '#student' && Boolean(getLoggedInStudent()));
+  const [isLoginOpen, setIsLoginOpen] = useState(() => {
+    const h = window.location.hash;
+    if (h === '#login') return true;
+    if (h === '#admin' && !getAdminAuth()) return true;
+    if (h === '#student' && !getLoggedInStudent()) return true;
+    return false;
+  });
   const [practiceRoundMode, setPracticeRoundMode] = useState('round1');
   const [theme, setTheme] = useState(() => getStoredTheme());
 
@@ -123,18 +133,26 @@ export default function App() {
 
   useEffect(() => {
     const handleHashChange = () => {
-      if (window.location.hash === '#admin') {
-        setIsAdminOpen(true);
+      if (window.location.hash === '#login') {
+        setIsLoginOpen(true);
+      } else if (window.location.hash === '#admin') {
+        if (getAdminAuth()) setIsAdminOpen(true);
+        else setIsLoginOpen(true);
       } else if (window.location.hash === '#student') {
-        setIsStudentPortalOpen(true);
+        if (getLoggedInStudent()) setIsStudentPortalOpen(true);
+        else setIsLoginOpen(true);
       }
     };
 
     const handleAdminKey = (e) => {
-      // Secret Admin Keybind: Ctrl+Shift+A or Alt+A opens Admin Panel securely
+      // Shortcut: Ctrl+Shift+A or Alt+A opens Portal / Unified Login
       if ((e.ctrlKey && e.shiftKey && (e.key === 'A' || e.key === 'a')) || (e.altKey && (e.key === 'A' || e.key === 'a'))) {
         e.preventDefault();
-        setIsAdminOpen((prev) => !prev);
+        if (getAdminAuth()) {
+          setIsAdminOpen((prev) => !prev);
+        } else {
+          setIsLoginOpen((prev) => !prev);
+        }
       }
     };
 
@@ -147,12 +165,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isAdminOpen || isStudentPortalOpen) {
+    if (isAdminOpen || isStudentPortalOpen || isLoginOpen) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = '';
     }
-  }, [isAdminOpen, isStudentPortalOpen]);
+  }, [isAdminOpen, isStudentPortalOpen, isLoginOpen]);
 
   useEffect(() => {
     if (theme === 'light') {
@@ -175,8 +193,12 @@ export default function App() {
   };
 
   const handleOpenAdmin = () => {
-    setIsAdminOpen(true);
-    window.location.hash = '#admin';
+    if (getAdminAuth()) {
+      setIsAdminOpen(true);
+      window.location.hash = '#admin';
+    } else {
+      setIsLoginOpen(true);
+    }
   };
 
   const handleCloseAdmin = () => {
@@ -207,14 +229,52 @@ export default function App() {
   };
 
   const handleOpenStudentPortal = () => {
-    setIsStudentPortalOpen(true);
-    window.location.hash = '#student';
+    if (getLoggedInStudent()) {
+      setIsStudentPortalOpen(true);
+      window.location.hash = '#student';
+    } else {
+      setIsLoginOpen(true);
+    }
   };
 
   const handleCloseStudentPortal = () => {
     setIsStudentPortalOpen(false);
     if (window.location.hash === '#student') {
       history.pushState('', document.title, window.location.pathname + window.location.search);
+    }
+  };
+
+  const handleOpenLogin = () => {
+    if (getAdminAuth()) {
+      setIsAdminOpen(true);
+      window.location.hash = '#admin';
+      return;
+    }
+    if (getLoggedInStudent()) {
+      setIsStudentPortalOpen(true);
+      window.location.hash = '#student';
+      return;
+    }
+    setIsLoginOpen(true);
+  };
+
+  const handleCloseLogin = () => {
+    setIsLoginOpen(false);
+    if (window.location.hash === '#login' || window.location.hash === '#admin' || window.location.hash === '#student') {
+      history.pushState('', document.title, window.location.pathname + window.location.search);
+    }
+  };
+
+  const handleUnifiedLoginSuccess = (accountType) => {
+    setIsLoginOpen(false);
+    if (accountType === 'admin') {
+      setIsStudentPortalOpen(false);
+      setIsAdminOpen(true);
+      window.location.hash = '#admin';
+    } else if (accountType === 'student') {
+      setIsAdminOpen(false);
+      setIsStudentPortalOpen(true);
+      window.location.hash = '#student';
     }
   };
 
@@ -234,11 +294,12 @@ export default function App() {
       theme === 'light' ? 'bg-[#f8fafc] text-slate-900' : 'bg-[#080d1a] text-slate-100'
     }`}>
       
-      {/* Navigation Bar matching VSpark with Theme Toggle */}
+      {/* Navigation Bar with Single Unified Login Button */}
       <Navbar 
         onOpenRegister={handleOpenRegister} 
         onOpenAdmin={handleOpenAdmin}
-        onOpenStudentPortal={handleOpenStudentPortal}
+        onOpenStudentPortal={handleOpenLogin}
+        onOpenLogin={handleOpenLogin}
         currentTheme={theme}
         onToggleTheme={handleToggleTheme}
       />
@@ -249,7 +310,8 @@ export default function App() {
         {/* Hero Section */}
         <Hero 
           onOpenRegister={handleOpenRegister} 
-          onOpenStudentPortal={handleOpenStudentPortal}
+          onOpenStudentPortal={handleOpenLogin}
+          onOpenLogin={handleOpenLogin}
           details={details}
           currentTheme={theme}
         />
@@ -292,7 +354,16 @@ export default function App() {
       {/* University Footer */}
       <Footer 
         onOpenAdmin={handleOpenAdmin} 
-        onOpenStudentPortal={handleOpenStudentPortal}
+        onOpenStudentPortal={handleOpenLogin}
+      />
+
+      {/* Single Unified Login Modal (Super Admin, Sub-Admin & Student) */}
+      <UnifiedLoginModal
+        isOpen={isLoginOpen}
+        onClose={handleCloseLogin}
+        onLoginSuccess={handleUnifiedLoginSuccess}
+        onOpenRegister={handleOpenRegister}
+        currentTheme={theme}
       />
 
       {/* Student Contestant Dashboard Modal */}
@@ -324,29 +395,17 @@ export default function App() {
         />
       </ErrorBoundary>
 
-      {/* Floating Shortcut Button (Bottom-Right) - Student Portal Only */}
+      {/* Floating Shortcut Button (Bottom-Right) - Unified Login */}
       <div className="fixed bottom-5 right-5 z-40 flex flex-col gap-2.5 items-end">
         <button
-          onClick={handleOpenStudentPortal}
-          className="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white p-3 rounded-full shadow-2xl border border-emerald-400/40 flex items-center gap-2 text-xs font-heading font-bold hover:scale-105 active:scale-95 transition-all group cursor-pointer"
-          title="Open Contestant Portal"
+          onClick={handleOpenLogin}
+          className="bg-[#2563eb] hover:bg-[#1d4ed8] active:bg-[#1e40af] text-white px-4 py-3 rounded-full shadow-2xl border border-blue-400/40 flex items-center gap-2 text-xs font-heading font-bold hover:scale-105 active:scale-95 transition-all cursor-pointer"
+          title="Login"
         >
-          <span className="w-4 h-4 flex items-center justify-center font-black">🎓</span>
-          <span className="max-w-0 overflow-hidden group-hover:max-w-xs transition-all duration-300 whitespace-nowrap">
-            Student Portal
-          </span>
+          <LogIn className="w-4 h-4" />
+          <span>Login</span>
         </button>
       </div>
-
-      {/* Discreet Secret Admin Corner Trigger (Hidden from normal students) */}
-      <button
-        onClick={handleOpenAdmin}
-        className="fixed bottom-2 left-2 z-30 opacity-15 hover:opacity-100 transition-opacity p-1.5 rounded-lg text-slate-400 hover:text-blue-500 cursor-pointer"
-        title="Admin Portal"
-        aria-label="Staff Administration"
-      >
-        <ShieldCheck className="w-3.5 h-3.5" />
-      </button>
 
     </div>
   );

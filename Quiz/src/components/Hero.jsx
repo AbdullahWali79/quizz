@@ -3,7 +3,7 @@ import {
   ArrowRight,
   Calendar,
   Clock,
-  IdCard,
+  LogIn,
   MapPin,
   ShieldCheck,
   Trophy,
@@ -24,9 +24,11 @@ const TRACK_CHIPS = [
 export default function Hero({
   onOpenRegister,
   onOpenStudentPortal,
+  onOpenLogin,
   details,
   currentTheme = 'dark',
 }) {
+  const handleLoginClick = onOpenLogin || onOpenStudentPortal;
   const title = details?.title || COMPETITION_DETAILS.title;
   const campusBadge = details?.campusBadge || COMPETITION_DETAILS.campusBadge;
   const tagline = details?.tagline || COMPETITION_DETAILS.tagline;
@@ -124,14 +126,14 @@ export default function Hero({
                 <ArrowRight className="w-4 h-4" />
               </a>
 
-              {onOpenStudentPortal && (
+              {handleLoginClick && (
                 <button
                   type="button"
-                  onClick={onOpenStudentPortal}
+                  onClick={handleLoginClick}
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-lg bg-white hover:bg-slate-100 active:bg-slate-200 text-[#0f172a] font-heading font-bold text-sm sm:text-base shadow-lg transition-colors cursor-pointer"
                 >
-                  <IdCard className="w-4 h-4 text-[#2563eb]" />
-                  <span>Student Portal</span>
+                  <LogIn className="w-4 h-4 text-[#2563eb]" />
+                  <span>Login</span>
                 </button>
               )}
 

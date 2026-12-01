@@ -131,10 +131,16 @@ export default function StudentPortal({
   const [teamFormationData, setTeamFormationData] = useState(null);
   const [teamInviteCopied, setTeamInviteCopied] = useState(false);
 
-  // Sync theme
+  // Sync theme and logged-in student session when opened via unified login
   useEffect(() => {
     if (currentTheme) setLocalTheme(currentTheme);
   }, [currentTheme]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setCurrentUser(getLoggedInStudent());
+    }
+  }, [isOpen]);
 
   const handleToggleThemeClick = () => {
     if (onToggleTheme) {
@@ -939,6 +945,7 @@ export default function StudentPortal({
     setActiveQuizAttempt(null);
     setPartnerData({ partner: null, teamMembers: [], incoming: [], outgoing: [] });
     setActiveTab('overview');
+    onClose && onClose();
   };
 
   const handleResetPassword = async (e) => {

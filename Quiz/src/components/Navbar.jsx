@@ -8,16 +8,18 @@ import {
   Sun,
   Moon,
   ShieldCheck,
-  IdCard
+  LogIn
 } from 'lucide-react';
 
 export default function Navbar({ 
   onOpenRegister, 
   onOpenAdmin,
   onOpenStudentPortal,
+  onOpenLogin,
   currentTheme = 'dark',
   onToggleTheme
 }) {
+  const handleLoginClick = onOpenLogin || onOpenStudentPortal;
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeSection, setActiveSection] = useState('hero');
@@ -116,19 +118,19 @@ export default function Navbar({
             })}
           </div>
 
-          {/* Right Actions: Student Portal, Register & Theme Toggle (Admin Access removed from Menu Bar) */}
+          {/* Right Actions: Login, Register & Theme Toggle */}
           <div className="hidden sm:flex items-center gap-2.5 shrink-0">
             <button
-              onClick={onOpenStudentPortal}
-              className={`px-3.5 py-2 text-xs font-heading font-bold transition-all flex items-center gap-1.5 rounded-xl border shadow-sm shrink-0 cursor-pointer ${
+              onClick={handleLoginClick}
+              className={`px-4 py-2 text-xs sm:text-sm font-heading font-bold transition-all flex items-center gap-1.5 rounded-xl border shadow-sm shrink-0 cursor-pointer ${
                 currentTheme === 'light' 
                   ? 'border-blue-300 text-blue-700 bg-blue-50 hover:bg-blue-100 hover:border-blue-400' 
                   : 'border-sky-500/40 text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 hover:border-sky-400'
               }`}
-              title="Open Contestant Dashboard"
+              title="Login to Portal"
             >
-              <IdCard className="w-3.5 h-3.5 text-blue-500" />
-              <span>Student Portal</span>
+              <LogIn className="w-3.5 h-3.5 text-blue-500" />
+              <span>Login</span>
             </button>
 
             <a
@@ -214,12 +216,12 @@ export default function Navbar({
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
-                  onOpenStudentPortal && onOpenStudentPortal();
+                  handleLoginClick && handleLoginClick();
                 }}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-heading font-semibold text-white bg-blue-600/30 border border-blue-500/40"
               >
-                <IdCard className="w-4 h-4 text-blue-400" />
-                <span>Student Contestant Portal</span>
+                <LogIn className="w-4 h-4 text-blue-400" />
+                <span>Login</span>
               </button>
 
               <a
