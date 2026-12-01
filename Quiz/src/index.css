@@ -101,7 +101,11 @@ body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-400 {
   color: #475569 !important;
 }
 
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-white:not(.admin-text) {
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-blue-400 {
+  color: #1d4ed8 !important;
+}
+
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-white:not(.admin-text):not([class*="bg-blue-6"]):not([class*="bg-[#2563eb]"]):not([class*="bg-emerald-6"]):not([class*="bg-rose-6"]):not([class*="bg-indigo-6"]):not([class*="bg-amber-6"]):not([class*="from-blue-6"]):not([class*="from-rose-6"]):not([class*="bg-[#080d1a]"]):not(.bg-blue-600 *):not(.bg-\[\#2563eb\] *):not(.bg-emerald-600 *):not(.bg-rose-600 *):not(.bg-indigo-600 *):not([class*="from-blue-6"] *):not([class*="from-rose-6"] *) {
   color: #0f172a !important;
 }
 

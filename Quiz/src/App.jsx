@@ -156,9 +156,13 @@ export default function App() {
 
   useEffect(() => {
     if (theme === 'light') {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.classList.add('light');
       document.body.classList.add('light-theme');
       document.body.classList.remove('dark-theme');
     } else {
+      document.documentElement.classList.remove('light');
+      document.documentElement.classList.add('dark');
       document.body.classList.add('dark-theme');
       document.body.classList.remove('light-theme');
     }
