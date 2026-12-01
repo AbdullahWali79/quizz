@@ -55,7 +55,7 @@ export function detectAiProvider(apiKey, explicitProvider = '') {
 }
 
 function rankGeminiModels(models = []) {
-  const excluded = /(tts|image|nano-banana|robotics|computer-use|lyria|deep-research|transcribe|antigravity|omni|embedding|gemma)/i;
+  const excluded = /(tts|image|nano-banana|robotics|computer-use|lyria|deep-research|transcribe|antigravity|omni|embedding|gemma|thinking)/i;
   const valid = models
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
     .map((m) => String(m.name || '').replace(/^models\//, ''))
@@ -64,7 +64,7 @@ function rankGeminiModels(models = []) {
   const scoreModel = (id) => {
     let score = 0;
     if (/flash/i.test(id)) score += 1000;
-    if (!/preview|exp/i.test(id)) score += 200;
+    if (!/preview|exp/i.test(id)) score += 250;
     if (/lite/i.test(id)) score -= 20;
     if (/gemini-flash-latest/i.test(id)) score += 850;
     const nums = parseVersionTuple(id);
@@ -83,14 +83,16 @@ function rankSenseNovaModels(models = []) {
       const outs = Array.isArray(m.output_modalities) ? m.output_modalities : null;
       if (outs && !outs.includes('text')) return false;
       const id = String(m.id || '');
-      return id && !/vision|image|audio|tts|embed|-u\d/i.test(id);
+      return id && !/vision|image|audio|tts|embed|reasoner|-r\d|-u\d/i.test(id);
     })
     .map((m) => String(m.id || '').trim());
 
   const scoreModel = (id) => {
     let score = 0;
-    if (/flash|chat|turbo/i.test(id)) score += 500;
+    if (/flash-lite/i.test(id)) score += 700;
+    else if (/flash|turbo|chat/i.test(id)) score += 500;
     if (/sensenova-/i.test(id)) score += 200;
+    if (/pro|max|thinking/i.test(id)) score -= 400;
     const nums = parseVersionTuple(id);
     if (nums[0]) score += nums[0] * 100;
     if (nums[1]) score += nums[1] * 10;
@@ -183,22 +185,27 @@ export async function discoverLatestModelsForKey(provider, apiKey, { forceRefres
           discovered = ranked.length > 0;
         }
       } else if (cleanProvider === 'sensenova' || cleanProvider === 'sambanova' || cleanProvider === 'openai') {
-        const listUrl = cleanProvider === 'sensenova'
-          ? 'https://token.sensenova.ai/v1/models'
+        const listUrls = cleanProvider === 'sensenova'
+          ? ['https://token.sensenova.ai/v1/models', 'https://token.sensenova.cn/v1/models']
           : cleanProvider === 'sambanova'
-            ? 'https://api.sambanova.ai/v1/models'
-            : 'https://api.openai.com/v1/models';
-        const res = await fetch(listUrl, {
-          headers: { Authorization: `Bearer ${cleanKey}` },
-          signal,
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
-          if (cleanProvider === 'sensenova') ranked = rankSenseNovaModels(list);
-          else if (cleanProvider === 'sambanova') ranked = rankSambaNovaModels(list);
-          else ranked = rankOpenAiModels(list);
-          discovered = ranked.length > 0;
+            ? ['https://api.sambanova.ai/v1/models']
+            : ['https://api.openai.com/v1/models'];
+        for (const listUrl of listUrls) {
+          try {
+            const res = await fetch(listUrl, {
+              headers: { Authorization: `Bearer ${cleanKey}` },
+              signal,
+            });
+            if (res.ok) {
+              const data = await res.json();
+              const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+              if (cleanProvider === 'sensenova') ranked = rankSenseNovaModels(list);
+              else if (cleanProvider === 'sambanova') ranked = rankSambaNovaModels(list);
+              else ranked = rankOpenAiModels(list);
+              discovered = ranked.length > 0;
+              if (discovered) break;
+            }
+          } catch {}
         }
       } else if (cleanProvider === 'anthropic') {
         const res = await fetch('https://api.anthropic.com/v1/models', {

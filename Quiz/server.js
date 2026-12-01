@@ -10336,110 +10336,188 @@ function normalizePastedApiKey(raw) {
   return k;
 }
 
-async function callOpenAiCompatibleProvider({ providerKey, endpoint, providerLabel, defaultModel, apiKey, model, systemPrompt, userPrompt, onModelUsed }) {
+function isTimeoutOrNetworkError(err) {
+  if (!err) return false;
+  const name = String(err.name || '');
+  const msg = String(err.message || '');
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /timed?\s*out|aborted due to timeout|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND/i.test(msg)
+  );
+}
+
+async function callOpenAiCompatibleProvider({
+  providerKey,
+  endpoint,
+  alternateEndpoints = [],
+  providerLabel,
+  defaultModel,
+  apiKey,
+  model,
+  systemPrompt,
+  userPrompt,
+  onModelUsed,
+  timeoutMs = 24000,
+  maxTokens = 4096,
+}) {
   const wantAuto = !model || String(model).toLowerCase() === 'auto' || model === 'sensenova-6.7-flash-lite';
   const discovered = wantAuto ? await discoverLatestModelsForKey(providerKey, apiKey) : { models: FALLBACK_MODELS_BY_PROVIDER[providerKey] || [] };
   const initialModels = wantAuto
     ? discovered.models
     : [...new Set([model, ...(discovered.models || []), defaultModel].filter(Boolean))];
-  const modelsToTry = initialModels.length > 0 ? initialModels : [defaultModel];
+  const modelsToTry = (initialModels.length > 0 ? initialModels : [defaultModel]).slice(0, 4);
+  const endpoints = [endpoint, ...alternateEndpoints].filter(Boolean);
 
   let lastErr = `${providerLabel} request failed.`;
+  let lastStatus = 0;
   let refreshedModels = false;
-  for (let i = 0; i < modelsToTry.length; i++) {
-    const candidateModel = modelsToTry[i];
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: candidateModel,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.4,
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
-      const content = data?.choices?.[0]?.message?.content || '';
-      return extractJsonPayload(content);
-    }
-    lastErr = data?.error?.message || data?.message || `${providerLabel} HTTP ${res.status}`;
-    const isModelOrRetryErr = res.status === 404 || res.status === 503 || /model.*not found|not available|deprecated|unknown model/i.test(lastErr);
-    if (!isModelOrRetryErr) {
-      throw new Error(lastErr);
-    }
-    if (!refreshedModels && !wantAuto) {
-      refreshedModels = true;
-      const live = await discoverLatestModelsForKey(providerKey, apiKey, { forceRefresh: true });
-      for (const m of live.models || []) {
-        if (!modelsToTry.includes(m)) modelsToTry.push(m);
+
+  for (const targetUrl of endpoints) {
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const candidateModel = modelsToTry[i];
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.4,
+            max_tokens: maxTokens,
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        lastStatus = res.status;
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
+          const content = data?.choices?.[0]?.message?.content || '';
+          return extractJsonPayload(content);
+        }
+        lastErr = data?.error?.message || data?.message || `${providerLabel} HTTP ${res.status}`;
+        const isModelOrRetryErr = res.status === 404 || res.status === 503 || /model.*not found|not available|deprecated|unknown model/i.test(lastErr);
+        if (!isModelOrRetryErr) {
+          const authErr = new Error(lastErr);
+          authErr.status = res.status;
+          throw authErr;
+        }
+        if (!refreshedModels && !wantAuto) {
+          refreshedModels = true;
+          const live = await discoverLatestModelsForKey(providerKey, apiKey, { forceRefresh: true });
+          for (const m of live.models || []) {
+            if (!modelsToTry.includes(m) && modelsToTry.length < 5) modelsToTry.push(m);
+          }
+        }
+      } catch (err) {
+        if (err && typeof err.status === 'number' && err.status !== 404 && err.status !== 503 && err.status !== 408 && err.status !== 504) {
+          throw err;
+        }
+        if (isTimeoutOrNetworkError(err)) {
+          lastErr = `${providerLabel} (${candidateModel}) timed out or could not connect.`;
+          continue;
+        }
+        throw err;
       }
     }
   }
-  throw new Error(lastErr);
+  const finalErr = new Error(lastErr);
+  if (lastStatus) finalErr.status = lastStatus;
+  throw finalErr;
 }
 
-async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt, onModelUsed }) {
+async function callAdminAiProvider({
+  provider,
+  model,
+  apiKey,
+  systemPrompt,
+  userPrompt,
+  onModelUsed,
+  timeoutMs = 24000,
+  maxTokens = 4096,
+}) {
   const cleanKey = normalizePastedApiKey(apiKey);
   if (!cleanKey) throw new Error('API key is missing.');
-  const cleanProvider = detectAiProviderFromKey(cleanKey, provider);
+  const rawProvInput = String(provider || 'auto').toLowerCase().trim();
+  const cleanProvider = detectAiProviderFromKey(cleanKey, rawProvInput);
   const rawModel = String(model || '').trim();
   const wantAuto = !rawModel || rawModel.toLowerCase() === 'auto' || rawModel === 'gemini-2.5-flash';
 
   if (cleanProvider === 'gemini') {
     const discovered = await discoverLatestModelsForKey('gemini', cleanKey);
     const preferred = !wantAuto ? [rawModel] : [];
-    const candidateModels = [...new Set([...preferred, ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.gemini || [])])];
-    const body = JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+    const candidateModels = [...new Set([...preferred, ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.gemini || [])])].slice(0, 5);
+    const baseContents = [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }];
+    const bodyFast = JSON.stringify({
+      contents: baseContents,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.4,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+    const bodyPlain = JSON.stringify({
+      contents: baseContents,
       generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
     });
 
     const genErrors = [];
     for (const modelId of candidateModels) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': cleanKey,
-        },
-        body,
-        signal: AbortSignal.timeout(30000),
-      });
-      if (res.ok) {
-        if (typeof onModelUsed === 'function') onModelUsed(modelId);
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        return extractJsonPayload(text);
-      }
-      const errData = await res.json().catch(() => ({}));
-      const msg = errData?.error?.message || `Gemini HTTP ${res.status}`;
-      genErrors.push(msg);
-      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429) {
-        break;
+      try {
+        let res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey },
+          body: bodyFast,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res.ok && res.status === 400) {
+          const checkErr = await res.json().catch(() => ({}));
+          const checkMsg = checkErr?.error?.message || '';
+          if (/thinking|thinkingConfig|thinking_config/i.test(checkMsg)) {
+            res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey },
+              body: bodyPlain,
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+          } else {
+            genErrors.push(checkMsg || `Gemini HTTP 400`);
+            break;
+          }
+        }
+        if (res.ok) {
+          if (typeof onModelUsed === 'function') onModelUsed(modelId);
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          return extractJsonPayload(text);
+        }
+        const errData = await res.json().catch(() => ({}));
+        const msg = errData?.error?.message || `Gemini HTTP ${res.status}`;
+        genErrors.push(msg);
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          break;
+        }
+      } catch (err) {
+        genErrors.push(isTimeoutOrNetworkError(err) ? `Gemini (${modelId}) timed out.` : (err?.message || 'Gemini request failed.'));
       }
     }
 
-    // Only check Vertex AI endpoint for AQ.* keys if generativelanguage failed cleanly (never overwrite real 503/429 errors)
     if (cleanKey.startsWith('AQ.') && !genErrors.some((m) => /high demand|503|quota|RESOURCE_EXHAUSTED|429/i.test(m))) {
       const vertexModel = candidateModels[0] || DEFAULT_AI_MODELS.gemini;
       try {
         const res = await fetch(`https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(vertexModel)}:generateContent`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': cleanKey,
-          },
-          body,
-          signal: AbortSignal.timeout(30000),
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey },
+          body: bodyPlain,
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (res.ok) {
           if (typeof onModelUsed === 'function') onModelUsed(vertexModel);
@@ -10457,17 +10535,39 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
   }
 
   if (cleanProvider === 'sensenova') {
-    return callOpenAiCompatibleProvider({
-      providerKey: 'sensenova',
-      endpoint: 'https://token.sensenova.ai/v1/chat/completions',
-      providerLabel: 'SenseNova',
-      defaultModel: DEFAULT_AI_MODELS.sensenova,
-      apiKey: cleanKey,
-      model: rawModel || 'auto',
-      systemPrompt,
-      userPrompt,
-      onModelUsed,
-    });
+    try {
+      return await callOpenAiCompatibleProvider({
+        providerKey: 'sensenova',
+        endpoint: 'https://token.sensenova.ai/v1/chat/completions',
+        alternateEndpoints: ['https://token.sensenova.cn/v1/chat/completions'],
+        providerLabel: 'SenseNova',
+        defaultModel: DEFAULT_AI_MODELS.sensenova,
+        apiKey: cleanKey,
+        model: rawModel || 'auto',
+        systemPrompt,
+        userPrompt,
+        onModelUsed,
+        timeoutMs,
+        maxTokens,
+      });
+    } catch (err) {
+      if ((rawProvInput === 'auto' || !rawProvInput) && err && (err.status === 401 || err.status === 403)) {
+        return callOpenAiCompatibleProvider({
+          providerKey: 'openai',
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          providerLabel: 'OpenAI',
+          defaultModel: DEFAULT_AI_MODELS.openai,
+          apiKey: cleanKey,
+          model: 'auto',
+          systemPrompt,
+          userPrompt,
+          onModelUsed,
+          timeoutMs,
+          maxTokens,
+        });
+      }
+      throw err;
+    }
   }
 
   if (cleanProvider === 'sambanova') {
@@ -10481,52 +10581,84 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
       systemPrompt,
       userPrompt,
       onModelUsed,
+      timeoutMs,
+      maxTokens,
     });
   }
 
   if (cleanProvider === 'openai') {
-    return callOpenAiCompatibleProvider({
-      providerKey: 'openai',
-      endpoint: 'https://api.openai.com/v1/chat/completions',
-      providerLabel: 'OpenAI',
-      defaultModel: DEFAULT_AI_MODELS.openai,
-      apiKey: cleanKey,
-      model: rawModel || 'auto',
-      systemPrompt,
-      userPrompt,
-      onModelUsed,
-    });
+    try {
+      return await callOpenAiCompatibleProvider({
+        providerKey: 'openai',
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        providerLabel: 'OpenAI',
+        defaultModel: DEFAULT_AI_MODELS.openai,
+        apiKey: cleanKey,
+        model: rawModel || 'auto',
+        systemPrompt,
+        userPrompt,
+        onModelUsed,
+        timeoutMs,
+        maxTokens,
+      });
+    } catch (err) {
+      if ((rawProvInput === 'auto' || !rawProvInput) && err && (err.status === 401 || err.status === 403)) {
+        return callOpenAiCompatibleProvider({
+          providerKey: 'sensenova',
+          endpoint: 'https://token.sensenova.ai/v1/chat/completions',
+          alternateEndpoints: ['https://token.sensenova.cn/v1/chat/completions'],
+          providerLabel: 'SenseNova',
+          defaultModel: DEFAULT_AI_MODELS.sensenova,
+          apiKey: cleanKey,
+          model: 'auto',
+          systemPrompt,
+          userPrompt,
+          onModelUsed,
+          timeoutMs,
+          maxTokens,
+        });
+      }
+      throw err;
+    }
   }
 
   if (cleanProvider === 'anthropic') {
     const discovered = wantAuto ? await discoverLatestModelsForKey('anthropic', cleanKey) : { models: [rawModel] };
-    const candidateModels = [...new Set([!wantAuto ? rawModel : '', ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.anthropic || [])].filter(Boolean))];
+    const candidateModels = [...new Set([!wantAuto ? rawModel : '', ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.anthropic || [])].filter(Boolean))].slice(0, 4);
     let lastErr = 'Anthropic request failed.';
     for (const candidateModel of candidateModels) {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': cleanKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model: candidateModel,
-          max_tokens: 4096,
-          system: systemPrompt,
-          messages: [{ role: 'user', content: userPrompt }],
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
-        const content = data?.content?.[0]?.text || '';
-        return extractJsonPayload(content);
-      }
-      lastErr = data?.error?.message || `Anthropic HTTP ${res.status}`;
-      if (res.status !== 404 && res.status !== 529 && res.status !== 503) {
-        throw new Error(lastErr);
+      try {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': cleanKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            max_tokens: maxTokens,
+            system: systemPrompt,
+            messages: [{ role: 'user', content: userPrompt }],
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
+          const content = data?.content?.[0]?.text || '';
+          return extractJsonPayload(content);
+        }
+        lastErr = data?.error?.message || `Anthropic HTTP ${res.status}`;
+        if (res.status !== 404 && res.status !== 529 && res.status !== 503) {
+          throw new Error(lastErr);
+        }
+      } catch (err) {
+        if (isTimeoutOrNetworkError(err)) {
+          lastErr = `Anthropic (${candidateModel}) timed out.`;
+          continue;
+        }
+        throw err;
       }
     }
     throw new Error(lastErr);
@@ -10693,11 +10825,16 @@ app.post('/api/admin/ai/generate-questions', requirePermission('manage_quiz'), a
   const cleanDifficulty = normalizeDifficultyLabel(difficulty);
 
   try {
+    const startedAt = Date.now();
+    let usedModel = cfg.model || 'auto';
     // Pass 1: Generate questions
     const genPayload = await callAdminAiProvider({
       provider: cfg.provider,
       model: cfg.model,
       apiKey,
+      timeoutMs: 25000,
+      maxTokens: Math.min(6000, Math.max(1500, cleanCount * 240)),
+      onModelUsed: (m) => { usedModel = m; },
       systemPrompt: 'You are an expert university examiner. Output strictly valid JSON with no markdown or extra commentary.',
       userPrompt: `Generate exactly ${cleanCount} original multiple-choice questions for "${cleanSubject}" covering topics: [${topicInstruction}] at "${cleanDifficulty}" difficulty.
 Return a JSON array of objects, each with exact keys:
@@ -10740,28 +10877,33 @@ ${ANTI_BIAS_MCQ_RULES}`,
 
     const generated = balanceAndShuffleMcqList(generatedRaw);
 
-    // Pass 2: Independent verification pass (without correctIndex or explanation)
+    // Pass 2: Independent verification pass (only if time budget permits; bounded to avoid gateway timeout)
     let answerByIdx = new Map();
-    try {
-      const verifyPayload = await callAdminAiProvider({
-        provider: cfg.provider,
-        model: cfg.model,
-        apiKey,
-        systemPrompt: 'You are verifying multiple-choice questions independently. Output strictly valid JSON.',
-        userPrompt: `Answer each multiple-choice question below. Return a JSON array of objects [{"idx": number, "answerIndex": 0|1|2|3}].\n\n${JSON.stringify(
-          generated.map((g, idx) => ({ idx, question: g.question, options: g.options }))
-        )}`,
-      });
-      const vList = Array.isArray(verifyPayload)
-        ? verifyPayload
-        : (Array.isArray(verifyPayload?.answers) ? verifyPayload.answers : (Array.isArray(verifyPayload?.results) ? verifyPayload.results : []));
-      for (const v of vList) {
-        if (v && Number.isInteger(Number(v.idx)) && Number.isInteger(Number(v.answerIndex))) {
-          answerByIdx.set(Number(v.idx), Number(v.answerIndex));
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < 28000) {
+      try {
+        const verifyPayload = await callAdminAiProvider({
+          provider: cfg.provider,
+          model: usedModel || cfg.model,
+          apiKey,
+          timeoutMs: Math.max(8000, Math.min(18000, 45000 - elapsedMs)),
+          maxTokens: 1500,
+          systemPrompt: 'You are verifying multiple-choice questions independently. Output strictly valid JSON.',
+          userPrompt: `Answer each multiple-choice question below. Return a JSON array of objects [{"idx": number, "answerIndex": 0|1|2|3}].\n\n${JSON.stringify(
+            generated.map((g, idx) => ({ idx, question: g.question, options: g.options }))
+          )}`,
+        });
+        const vList = Array.isArray(verifyPayload)
+          ? verifyPayload
+          : (Array.isArray(verifyPayload?.answers) ? verifyPayload.answers : (Array.isArray(verifyPayload?.results) ? verifyPayload.results : []));
+        for (const v of vList) {
+          if (v && Number.isInteger(Number(v.idx)) && Number.isInteger(Number(v.answerIndex))) {
+            answerByIdx.set(Number(v.idx), Number(v.answerIndex));
+          }
         }
+      } catch {
+        // If verification call fails or times out, flag questions for manual review
       }
-    } catch {
-      // If verification call fails, flag all generated questions for manual review
     }
 
     const finalQuestions = generated.map((g, idx) => {

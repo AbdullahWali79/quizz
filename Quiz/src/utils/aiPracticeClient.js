@@ -758,48 +758,64 @@ Return ONLY strict valid JSON (no markdown fences):
 
   const tryOpenAiCompatible = async (targetProv) => {
     const endpointMap = {
-      sensenova: { url: 'https://token.sensenova.ai/v1/chat/completions', label: 'SenseNova' },
-      sambanova: { url: 'https://api.sambanova.ai/v1/chat/completions', label: 'SambaNova' },
-      openai: { url: 'https://api.openai.com/v1/chat/completions', label: 'OpenAI' },
+      sensenova: { urls: ['https://token.sensenova.ai/v1/chat/completions', 'https://token.sensenova.cn/v1/chat/completions'], label: 'SenseNova' },
+      sambanova: { urls: ['https://api.sambanova.ai/v1/chat/completions'], label: 'SambaNova' },
+      openai: { urls: ['https://api.openai.com/v1/chat/completions'], label: 'OpenAI' },
     };
     const cfg = endpointMap[targetProv];
     const discovered = await discoverLatestModelsForKey(targetProv, cleanKey);
-    const modelsToTry = discovered.models.length > 0 ? discovered.models : ['sensenova-6.8-flash-lite'];
+    const modelsToTry = (discovered.models.length > 0 ? discovered.models : ['sensenova-6.8-flash-lite']).slice(0, 4);
     let lastStatus = 0;
     let lastMsg = `${cfg.label} request failed.`;
-    for (const modelId of modelsToTry) {
-      const res = await fetch(cfg.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cleanKey}`,
-        },
-        body: JSON.stringify({
-          model: modelId,
-          messages: [
-            { role: 'system', content: 'Return ONLY strict valid JSON with zero markdown fences.' },
-            { role: 'user', content: prompt },
-          ],
-          temperature: 0.5,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        const rawText = data?.choices?.[0]?.message?.content || '';
-        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
-        const objStart = cleaned.indexOf('{');
-        const objEnd = cleaned.lastIndexOf('}');
-        const jsonText = objStart !== -1 && objEnd > objStart ? cleaned.slice(objStart, objEnd + 1) : cleaned;
-        const questions = balanceAndShuffleMcqList(mapQuestions(JSON.parse(jsonText)));
-        if (questions.length > 0) {
-          return { success: true, provider: targetProv, model: modelId, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
+    for (const targetUrl of cfg.urls) {
+      for (const modelId of modelsToTry) {
+        try {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
+          let res;
+          try {
+            res = await fetch(targetUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cleanKey}`,
+              },
+              body: JSON.stringify({
+                model: modelId,
+                messages: [
+                  { role: 'system', content: 'Return ONLY strict valid JSON with zero markdown fences.' },
+                  { role: 'user', content: prompt },
+                ],
+                temperature: 0.5,
+                max_tokens: 4096,
+                stream: false,
+              }),
+              signal: controller ? controller.signal : undefined,
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            const rawText = data?.choices?.[0]?.message?.content || '';
+            const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+            const objStart = cleaned.indexOf('{');
+            const objEnd = cleaned.lastIndexOf('}');
+            const jsonText = objStart !== -1 && objEnd > objStart ? cleaned.slice(objStart, objEnd + 1) : cleaned;
+            const questions = balanceAndShuffleMcqList(mapQuestions(JSON.parse(jsonText)));
+            if (questions.length > 0) {
+              return { success: true, provider: targetProv, model: modelId, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
+            }
+            return { success: false, status: 502, error: 'AI returned an empty question list. Please try again.' };
+          }
+          lastStatus = res.status;
+          lastMsg = data?.error?.message || data?.message || `${cfg.label} HTTP ${res.status}`;
+          if (res.status !== 404 && res.status !== 503 && !/model.*not found|not available|deprecated/i.test(lastMsg)) {
+            return { success: false, status: lastStatus, error: lastMsg };
+          }
+        } catch (err) {
+          lastMsg = err?.name === 'AbortError' ? `${cfg.label} (${modelId}) timed out.` : (err?.message || `${cfg.label} network error`);
         }
-        return { success: false, status: 502, error: 'AI returned an empty question list. Please try again.' };
-      }
-      lastStatus = res.status;
-      lastMsg = data?.error?.message || data?.message || `${cfg.label} HTTP ${res.status}`;
-      if (res.status !== 404 && res.status !== 503 && !/model.*not found|not available|deprecated/i.test(lastMsg)) {
-        break;
       }
     }
     return { success: false, status: lastStatus, error: lastMsg };
