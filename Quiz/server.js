@@ -1950,9 +1950,9 @@ app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
 
   let cloudWarning = null;
   if (process.env.VERCEL && !hasSupabase) {
-    cloudWarning = 'Supabase environment variables (SUPABASE_URL / SUPABASE_KEY) are not configured on Vercel; sub-admin will not persist across serverless instances.';
+    cloudWarning = 'Supabase environment variables (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured on Vercel; sub-admin will not persist across serverless instances.';
   } else if (hasSupabase && !cloudSaved) {
-    cloudWarning = 'Could not save sub-admin to Supabase cloud. Check SUPABASE_KEY and Supabase competition_settings permissions.';
+    cloudWarning = 'Could not save sub-admin to Supabase cloud. Check SUPABASE_SERVICE_ROLE_KEY and Supabase competition_settings permissions.';
   }
 
   res.json({
@@ -3446,8 +3446,12 @@ app.post('/api/participants/bulk-delete', requirePermission('manage_students'), 
   });
 });
 
-// Delete All Participants
-app.delete('/api/participants', requirePermission('manage_students'), async (req, res) => {
+// Delete All Participants (Super Admin only + DELETE ALL confirmation + single-slot backup)
+app.delete('/api/participants', requireSuperAdmin, async (req, res) => {
+  if (req.body?.confirm !== 'DELETE ALL') {
+    return res.status(400).json({ error: 'Confirmation required: type DELETE ALL to delete all students.' });
+  }
+
   const db = readDB();
   const participants = db.participants || [];
   const deletedCount = participants.length;
@@ -3457,13 +3461,23 @@ app.delete('/api/participants', requirePermission('manage_students'), async (req
     if (p?.studentId) allTargetKeys.push(p.studentId);
   }
 
+  // Save a single-slot backup of the deleted students before clearing
+  db.deletedParticipantsBackup = {
+    deletedAt: new Date().toISOString(),
+    deletedBy: req.user?.username || 'SUPER_ADMIN',
+    count: deletedCount,
+    participants: participants.map((p) => ({ ...p })),
+  };
   db.participants = [];
   const supaAllErr = await deleteAllParticipantsFromSupabase();
   const supaIdsErr = allTargetKeys.length > 0 ? await deleteParticipantsFromSupabase(allTargetKeys) : null;
   await persistDB(db);
 
   const supabaseError = supaAllErr || supaIdsErr;
-  addAuditLog(req.user.username, 'ALL_PARTICIPANTS_DELETED', 'participant', `${deletedCount} candidates`);
+  addAuditLog(req.user.username, 'ALL_PARTICIPANTS_DELETED', 'participant', `${deletedCount} candidates`, {
+    backupSaved: true,
+    deletedCount,
+  });
   res.json({
     success: true,
     deletedCount,
@@ -3472,9 +3486,38 @@ app.delete('/api/participants', requirePermission('manage_students'), async (req
   });
 });
 
-// Public / Candidate List (sanitized)
-app.get('/api/participants', (req, res) => {
+// Candidate List: full fields ONLY for admins with manage_students; public callers get minimal fields (no PII)
+app.get('/api/participants', async (req, res) => {
   const db = readDB();
+
+  let hasAdminAccess = false;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded && decoded.role === 'admin') {
+          if (isSuperAdmin(decoded)) {
+            hasAdminAccess = true;
+          } else {
+            let sub = (db.subAdmins || []).find((x) => x.id === decoded.subAdminId);
+            if (!sub && getSupabaseServerClient()) {
+              const cloudSubs = await getSubAdminsFromSupabase();
+              if (Array.isArray(cloudSubs)) {
+                db.subAdmins = cloudSubs;
+                sub = cloudSubs.find((x) => x.id === decoded.subAdminId);
+              }
+            }
+            if (sub && sub.isActive !== false && sanitizePermissions(sub.permissions).includes('manage_students')) {
+              hasAdminAccess = true;
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
   const rawList = db.participants || [];
   const seen = new Set();
   const deduped = [];
@@ -3487,7 +3530,18 @@ app.get('/api/participants', (req, res) => {
     }
   }
 
-  const sanitized = deduped.map((p) => ({
+  if (!hasAdminAccess) {
+    const publicSanitized = deduped.map((p) => ({
+      fullName: p.fullName,
+      campus: p.campus || 'Islamabad Campus',
+      department: p.department || p.degreeProgram || 'Computer Science',
+      semester: p.semester || '4th Semester',
+      registrationStatus: p.registrationStatus || p.status || 'Approved',
+    }));
+    return res.json(publicSanitized);
+  }
+
+  const adminSanitized = deduped.map((p) => ({
     id: p.id,
     fullName: p.fullName,
     studentId: p.studentId,
@@ -3506,7 +3560,7 @@ app.get('/api/participants', (req, res) => {
     partnerStudentId: p.partnerStudentId || null,
     teamId: p.teamId || null,
   }));
-  res.json(sanitized);
+  res.json(adminSanitized);
 });
 
 // ====================================================================
@@ -4397,6 +4451,10 @@ function validateQuizImportRows(rawRows, quiz) {
       rowErrors.push({ row: rowNum, reason: 'Question text is empty.' });
       continue;
     }
+    if (qText.toLowerCase().startsWith('[example')) {
+      rowErrors.push({ row: rowNum, reason: 'Example row — delete it or replace it with a real question' });
+      continue;
+    }
 
     const rawSlots = Array.isArray(q.options) && q.options.length > 0 && q.optionA === undefined
       ? [q.options[0], q.options[1], q.options[2], q.options[3]].map((o) => String(o ?? '').trim())
@@ -4479,7 +4537,13 @@ function validateQuizImportRows(rawRows, quiz) {
 }
 
 async function handleQuizImportQuestions(req, res, { startImmediately }) {
-  const { questions: rawRows, allowCountMismatch = false, extendEndTime = true } = req.body || {};
+  const {
+    questions: rawRows,
+    allowCountMismatch = false,
+    extendEndTime = true,
+    fileQuizId = '',
+    allowQuizIdMismatch = false,
+  } = req.body || {};
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
@@ -4488,6 +4552,16 @@ async function handleQuizImportQuestions(req, res, { startImmediately }) {
   }
   if (hasQuizQuestions(quiz)) {
     return res.status(409).json({ error: 'Questions have already been imported for this quiz.' });
+  }
+
+  const cleanFileQuizId = String(fileQuizId || '').trim();
+  if (cleanFileQuizId && cleanFileQuizId !== quiz.id && !allowQuizIdMismatch) {
+    return res.status(409).json({
+      error: `Quiz ID mismatch: this file was created for "${cleanFileQuizId}", not "${quiz.id}". Confirm override to proceed.`,
+      quizIdMismatch: true,
+      expectedQuizId: quiz.id,
+      fileQuizId: cleanFileQuizId,
+    });
   }
 
   const { validQuestions, rowErrors } = validateQuizImportRows(rawRows, quiz);
@@ -4659,8 +4733,11 @@ app.post('/api/admin/quizzes/bulk-delete', requirePermission('manage_quiz'), asy
   res.json({ success: true, removed, remaining: db.quizzes.length });
 });
 
-// --- Admin: delete ALL quizzes (students' past attempts and results are kept)
-app.delete('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
+// --- Admin: delete ALL quizzes (Super Admin only + DELETE ALL confirmation; students' past attempts and results are kept)
+app.delete('/api/admin/quizzes', requireSuperAdmin, async (req, res) => {
+  if (req.body?.confirm !== 'DELETE ALL') {
+    return res.status(400).json({ error: 'Confirmation required: type DELETE ALL to delete all quizzes.' });
+  }
   const db = readDB();
   const removed = (db.quizzes || []).length;
   const deletedIds = new Set((db.quizzes || []).map((q) => q.id));
@@ -8797,6 +8874,21 @@ const VAULT_DIR = path.join(__dirname, 'server_vault');
 const MASTER_KEY_FILE = path.join(VAULT_DIR, 'doc_master_aes256.key');
 
 function getOrInitServerMasterKey() {
+  const envDocKey = String(process.env.DOC_MASTER_KEY || '').trim();
+  if (envDocKey) {
+    const buf = Buffer.from(envDocKey, 'base64');
+    if (buf.length === 32) {
+      return buf;
+    }
+    console.error('❌ Invalid DOC_MASTER_KEY environment variable: expected 32 base64-encoded bytes.');
+    return null;
+  }
+
+  if (process.env.VERCEL || process.env.NOW_REGION) {
+    console.error('❌ Missing DOC_MASTER_KEY environment variable on Vercel. Document vault encryption is disabled.');
+    return null;
+  }
+
   try {
     if (!fs.existsSync(VAULT_DIR)) {
       fs.mkdirSync(VAULT_DIR, { recursive: true });
@@ -8808,8 +8900,8 @@ function getOrInitServerMasterKey() {
     fs.writeFileSync(MASTER_KEY_FILE, newKey);
     return newKey;
   } catch (err) {
-    console.error('Vault key initialization error:', err);
-    return crypto.createHash('sha256').update('COMSATS_BOB_SERVER_DOC_MASTER_VAULT_2026').digest();
+    console.error('❌ Vault key initialization error (no DOC_MASTER_KEY set):', err.message);
+    return null;
   }
 }
 
@@ -8881,6 +8973,10 @@ app.post('/api/documents/upload', requirePermission('manage_documents'), (req, r
     const sha256Hash = crypto.createHash('sha256').update(rawBuffer).digest('hex');
 
     // Spec 1: Encrypt with AES-256-GCM
+    if (!SERVER_MASTER_ENCRYPTION_KEY) {
+      rawBuffer.fill(0);
+      return res.status(500).json({ error: 'Server is missing DOC_MASTER_KEY for document encryption.' });
+    }
     const iv = crypto.randomBytes(12); // 96-bit random IV
     const cipher = crypto.createCipheriv('aes-256-gcm', SERVER_MASTER_ENCRYPTION_KEY, iv);
     const encryptedBuffer = Buffer.concat([cipher.update(rawBuffer), cipher.final()]);
@@ -8961,6 +9057,9 @@ app.post('/api/documents/:id/verify-integrity', requirePermission('manage_docume
     const doc = (db.encryptedDocuments || []).find(d => d.id === req.params.id);
     if (!doc) return res.status(404).json({ error: 'Document not found' });
 
+    if (!SERVER_MASTER_ENCRYPTION_KEY) {
+      return res.status(500).json({ error: 'Server is missing DOC_MASTER_KEY for document verification.' });
+    }
     const iv = Buffer.from(doc.iv, 'base64');
     const authTag = Buffer.from(doc.authTag, 'base64');
     const encryptedData = Buffer.from(doc.encryptedData, 'base64');
@@ -9055,6 +9154,9 @@ app.post('/api/documents/:id/decrypt', (req, res) => {
     }
 
     // Decrypt file for authorized proctor
+    if (!SERVER_MASTER_ENCRYPTION_KEY) {
+      return res.status(500).json({ error: 'Server is missing DOC_MASTER_KEY for document verification.' });
+    }
     const iv = Buffer.from(doc.iv, 'base64');
     const authTag = Buffer.from(doc.authTag, 'base64');
     const encryptedData = Buffer.from(doc.encryptedData, 'base64');
@@ -9162,15 +9264,20 @@ const DEFAULT_AI_MODELS = {
 const AI_DAILY_QUESTION_LIMIT = 200;
 
 function getAiKeyEncryptionSecret() {
-  if (process.env.AI_KEY_ENCRYPTION_SECRET) {
-    return crypto.createHash('sha256').update(String(process.env.AI_KEY_ENCRYPTION_SECRET)).digest();
+  const raw = String(process.env.AI_KEY_ENCRYPTION_SECRET || '').trim();
+  if (raw.length < 32) {
+    return null;
   }
-  return SERVER_MASTER_ENCRYPTION_KEY;
+  return crypto.createHash('sha256').update(raw).digest();
 }
 
 function encryptAiApiKey(plainKey) {
+  const secret = getAiKeyEncryptionSecret();
+  if (!secret) {
+    throw new Error('Server is missing AI_KEY_ENCRYPTION_SECRET');
+  }
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getAiKeyEncryptionSecret(), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', secret, iv);
   const encrypted = Buffer.concat([cipher.update(String(plainKey), 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return {
@@ -9182,9 +9289,13 @@ function encryptAiApiKey(plainKey) {
 
 function decryptAiApiKey(encryptedObj) {
   if (!encryptedObj || !encryptedObj.iv || !encryptedObj.authTag || !encryptedObj.ciphertext) return '';
+  const secret = getAiKeyEncryptionSecret();
+  if (!secret) {
+    throw new Error('Server is missing AI_KEY_ENCRYPTION_SECRET');
+  }
   const decipher = crypto.createDecipheriv(
     'aes-256-gcm',
-    getAiKeyEncryptionSecret(),
+    secret,
     Buffer.from(encryptedObj.iv, 'base64')
   );
   decipher.setAuthTag(Buffer.from(encryptedObj.authTag, 'base64'));
@@ -9317,6 +9428,9 @@ app.get('/api/admin/ai-provider', requireSuperAdmin, (req, res) => {
 });
 
 app.put('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
+  if (!getAiKeyEncryptionSecret()) {
+    return res.status(400).json({ error: 'Server is missing AI_KEY_ENCRYPTION_SECRET' });
+  }
   const { provider, model, apiKey } = req.body || {};
   const cleanProvider = String(provider || '').toLowerCase().trim();
   if (!VALID_AI_PROVIDERS.includes(cleanProvider)) {
@@ -9407,7 +9521,10 @@ app.post('/api/admin/ai/generate-questions', requirePermission('manage_quiz'), a
   let apiKey = '';
   try {
     apiKey = decryptAiApiKey(cfg.encryptedKey);
-  } catch {
+  } catch (err) {
+    if (err && String(err.message || '').includes('AI_KEY_ENCRYPTION_SECRET')) {
+      return res.status(400).json({ error: 'Server is missing AI_KEY_ENCRYPTION_SECRET' });
+    }
     return res.status(500).json({ error: 'Could not decrypt stored AI API key.' });
   }
   if (!apiKey) {

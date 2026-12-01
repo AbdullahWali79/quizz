@@ -1,10 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
-const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL || '';
-const supabaseKey = import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-
-export const supabase = (supabaseUrl && supabaseKey)
-  ? createClient(supabaseUrl, supabaseKey)
-  : null;
-
+// Direct browser Supabase client access is disabled for security.
+// All data access goes through authenticated Express /api/* endpoints.
+export const supabase = null;
 export default supabase;

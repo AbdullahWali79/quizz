@@ -1158,10 +1158,15 @@ export default function AdminPanel({
 
   const handleDeleteAllParticipants = async () => {
     if (!participants.length) return;
-    if (!window.confirm(`WARNING: Are you sure you want to delete ALL ${participants.length} registered candidates? This cannot be undone.`)) return;
-    try {
-      await apiDeleteAllParticipants();
-    } catch {}
+    const typed = window.prompt(
+      `DANGER: Are you sure you want to delete ALL ${participants.length} registered candidates?\n\nType DELETE ALL to confirm:`
+    );
+    if (typed !== 'DELETE ALL') return;
+    const res = await apiDeleteAllParticipants(participants);
+    if (!res || !res.success) {
+      window.alert(res?.error || 'Failed to delete all candidates. Super Admin permission is required.');
+      return;
+    }
     syncParticipants(deleteParticipants(participants.map((p) => p.id)));
   };
 

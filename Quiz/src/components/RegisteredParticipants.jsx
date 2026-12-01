@@ -14,23 +14,24 @@ import {
   UserCheck
 } from 'lucide-react';
 import { getStoredParticipants, deleteParticipant, exportParticipantsToCSV } from '../utils/storage';
-import { apiGetParticipants, apiDeleteParticipant, getWhatsAppUrl } from '../utils/api';
+import { apiGetParticipants, apiDeleteParticipant, getWhatsAppUrl, getAdminAuthToken } from '../utils/api';
 
 export default function RegisteredParticipants({ isOpen, onClose }) {
   const [participants, setParticipants] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDept, setSelectedDept] = useState('All');
+  const hasAdmin = Boolean(getAdminAuthToken());
 
   useEffect(() => {
     if (isOpen) {
-      setParticipants(getStoredParticipants());
+      setParticipants(hasAdmin ? getStoredParticipants() : []);
       apiGetParticipants().then((serverList) => {
         if (serverList && Array.isArray(serverList)) {
           setParticipants(serverList);
         }
       }).catch(() => {});
     }
-  }, [isOpen]);
+  }, [isOpen, hasAdmin]);
 
   if (!isOpen) return null;
 
@@ -60,15 +61,18 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
     dlAnchorElem.click();
   };
 
-  const departments = ['All', ...new Set(participants.map((p) => p.department))];
+  const departments = ['All', ...new Set(participants.map((p) => p.department).filter(Boolean))];
+  const qLower = searchQuery.toLowerCase();
 
   const filtered = participants.filter((p) => {
-    const matchesSearch = 
-      p.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.studentId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.email.toLowerCase().includes(searchQuery.toLowerCase());
-    
+    const matchesSearch = !qLower ||
+      String(p.fullName || '').toLowerCase().includes(qLower) ||
+      String(p.campus || '').toLowerCase().includes(qLower) ||
+      String(p.department || '').toLowerCase().includes(qLower) ||
+      String(p.studentId || '').toLowerCase().includes(qLower) ||
+      String(p.id || '').toLowerCase().includes(qLower) ||
+      String(p.email || '').toLowerCase().includes(qLower);
+
     const matchesDept = selectedDept === 'All' || p.department === selectedDept;
 
     return matchesSearch && matchesDept;
@@ -98,21 +102,25 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => exportParticipantsToCSV(participants)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-semibold text-slate-200 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 transition-colors"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-              <span>Export CSV</span>
-            </button>
+            {hasAdmin && (
+              <>
+                <button
+                  onClick={() => exportParticipantsToCSV(participants)}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-semibold text-slate-200 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 transition-colors"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  <span>Export CSV</span>
+                </button>
 
-            <button
-              onClick={handleExportJSON}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-semibold text-slate-200 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 transition-colors"
-            >
-              <FileCode className="w-4 h-4 text-blue-400" />
-              <span>JSON</span>
-            </button>
+                <button
+                  onClick={handleExportJSON}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-semibold text-slate-200 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 transition-colors"
+                >
+                  <FileCode className="w-4 h-4 text-blue-400" />
+                  <span>JSON</span>
+                </button>
+              </>
+            )}
 
             <button
               onClick={onClose}
@@ -161,22 +169,31 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
               <p className="text-sm font-heading">No participants found matching your search.</p>
             </div>
           ) : (
-            filtered.map((p) => (
+            filtered.map((p, idx) => (
               <div
-                key={p.id}
+                key={p.id || `${p.fullName}-${idx}`}
                 className="p-4 rounded-xl bg-black/30 border border-white/10 hover:border-blue-500/40 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div>
-                  <div className="flex items-center gap-2.5 mb-1">
-                    <span className="font-mono text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
-                      {p.id}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2.5 mb-1">
+                    {p.id && (
+                      <span className="font-mono text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
+                        {p.id}
+                      </span>
+                    )}
                     <h4 className="font-heading font-bold text-white text-base">
                       {p.fullName}
                     </h4>
-                    <span className="text-xs font-mono text-slate-400">
-                      ({p.studentId})
-                    </span>
+                    {p.studentId && (
+                      <span className="text-xs font-mono text-slate-400">
+                        ({p.studentId})
+                      </span>
+                    )}
+                    {p.registrationStatus && (
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                        {p.registrationStatus}
+                      </span>
+                    )}
                     {p.partnerName && (
                       <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                         <Users className="w-3 h-3" />
@@ -188,34 +205,39 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 mt-1">
                     <span>Department: <strong className="text-slate-200">{p.department}</strong></span>
                     <span>Semester: <strong className="text-slate-200">{p.semester}</strong></span>
-                    <span>Email: <span className="text-slate-300">{p.email}</span></span>
-                    <span>Phone: {(() => {
-                      const phoneVal = p.phone || p.mobile || '';
-                      const waUrl = getWhatsAppUrl(phoneVal);
-                      return waUrl ? (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={`Chat on WhatsApp (${phoneVal})`}
-                          className="text-emerald-400 hover:underline font-mono font-bold"
-                        >
-                          {phoneVal}
-                        </a>
-                      ) : (
-                        <span className="text-slate-300 font-mono">{phoneVal || 'N/A'}</span>
-                      );
-                    })()}</span>
+                    {p.campus && <span>Campus: <strong className="text-slate-200">{p.campus}</strong></span>}
+                    {p.email && <span>Email: <span className="text-slate-300">{p.email}</span></span>}
+                    {(p.phone || p.mobile) && (
+                      <span>Phone: {(() => {
+                        const phoneVal = p.phone || p.mobile || '';
+                        const waUrl = getWhatsAppUrl(phoneVal);
+                        return waUrl ? (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Chat on WhatsApp (${phoneVal})`}
+                            className="text-emerald-400 hover:underline font-mono font-bold"
+                          >
+                            {phoneVal}
+                          </a>
+                        ) : (
+                          <span className="text-slate-300 font-mono">{phoneVal}</span>
+                        );
+                      })()}</span>
+                    )}
                   </div>
                 </div>
 
-                <button
-                  onClick={() => handleDelete(p.id, p.fullName)}
-                  className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 self-end sm:self-center transition-colors"
-                  title="Remove participant"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {hasAdmin && p.id && (
+                  <button
+                    onClick={() => handleDelete(p.id, p.fullName)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 self-end sm:self-center transition-colors"
+                    title="Remove participant"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             ))
           )}

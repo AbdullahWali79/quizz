@@ -38,7 +38,6 @@ import {
   calculateSubjectDistributionLocal,
   parsePKTDateTime
 } from './storage';
-import { supabase } from './supabase';
 
 // Centralized API Client for Battle of Brains 2026
 // Connects frontend components to authoritative Express server
@@ -165,68 +164,6 @@ const isParticipantDeleted = (p, deletedMap = getDeletedParticipantKeys()) => {
     return deletedAt !== undefined && registeredAt <= deletedAt;
   });
 };
-
-// Map a Supabase participants row to the app's participant shape.
-// Columns are authoritative; raw_data (a snapshot taken at registration) only fills gaps.
-const mapSupabaseParticipantRow = (row) => ({
-  ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {}),
-  id: row.id,
-  studentId: row.student_id || row.id,
-  fullName: row.full_name,
-  email: row.email,
-  phone: row.phone,
-  mobile: row.phone,
-  department: row.department,
-  degreeProgram: row.degree_program,
-  semester: row.semester,
-  universityName: row.university_name,
-  campus: row.campus,
-  region: row.region,
-  registrationStatus: row.registration_status,
-  status: row.status,
-  role: row.role,
-  rulesAccepted: row.rules_accepted,
-  registeredAt: row.registered_at,
-  adminNotes: row.admin_notes,
-});
-
-/**
- * Direct client-side sync to Supabase participants table
- * Guarantees student registration reaches cloud database even in static/serverless Vercel hosting
- */
-export async function syncParticipantToSupabaseClient(participant) {
-  if (!supabase || !participant) return null;
-  try {
-    const row = {
-      id: participant.id,
-      student_id: participant.studentId || participant.student_id || participant.id,
-      full_name: participant.fullName || participant.full_name || 'Participant',
-      email: participant.email || null,
-      phone: participant.phone || participant.mobile || null,
-      department: participant.department || 'Computer Science',
-      degree_program: participant.degreeProgram || 'BS Computer Science',
-      semester: participant.semester || '4th Semester',
-      university_name: participant.universityName || 'COMSATS University Islamabad',
-      campus: participant.campus || 'Islamabad Campus',
-      region: participant.region || 'Federal Capital',
-      password_hash: participant.passwordHash || null,
-      registration_status: participant.registrationStatus || participant.status || 'Pending',
-      status: participant.status || participant.registrationStatus || 'Pending',
-      role: participant.role || 'Participant',
-      rules_accepted: participant.rulesAccepted !== false,
-      registered_at: participant.registeredAt || new Date().toISOString(),
-      admin_notes: participant.adminNotes || null,
-      raw_data: participant,
-      updated_at: new Date().toISOString()
-    };
-    const { error } = await supabase.from('participants').upsert(row, { onConflict: 'id' });
-    if (error) {
-      console.warn('⚠️ Supabase client participant sync notice:', error.message);
-    }
-  } catch (err) {
-    console.warn('⚠️ syncParticipantToSupabaseClient exception:', err.message);
-  }
-}
 
 // Admin Token
 export const getAdminAuthToken = () => {
@@ -532,7 +469,6 @@ export async function apiStudentRegister(formData) {
       if (data.token) {
         setStudentAuthToken(data.token);
       }
-      syncParticipantToSupabaseClient(data.participant);
       emitAdminRegistrationNotification(data.participant, data.registrationNotification, 'student_registration');
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
@@ -570,7 +506,6 @@ export async function apiStudentRegister(formData) {
 
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
-    syncParticipantToSupabaseClient(newParticipant);
     emitAdminRegistrationNotification(newParticipant, null, 'student_registration');
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
@@ -766,51 +701,32 @@ export async function apiGetMe() {
   }
 }
 
-async function fetchSupabaseStudentStatusAndSchedule(localStudent) {
+async function fetchServerStudentStatusAndSchedule(localStudent) {
   let latestUser = localStudent;
   let latestSchedule = getStoredSchedule();
 
-  if (supabase) {
-    try {
-      const queries = [
-        supabase.from('competition_settings').select('value').eq('key', 'schedule').maybeSingle()
-      ];
-      if (localStudent) {
-        const cleanSid = String(localStudent.studentId || localStudent.id || '').trim();
-        const cleanEmail = String(localStudent.email || '').trim();
-        const clauses = [];
-        if (cleanSid) clauses.push(`student_id.ilike.${cleanSid}`, `id.ilike.${cleanSid}`);
-        if (cleanEmail) clauses.push(`email.ilike.${cleanEmail}`);
-        if (clauses.length > 0) {
-          queries.push(
-            supabase.from('participants').select('*').or(clauses.join(',')).limit(1).maybeSingle()
-          );
-        }
-      }
+  try {
+    const tasks = [
+      fetch(`${API_BASE}/schedule/status`).then((r) => (r && r.ok ? safeJson(r) : null)).catch(() => null),
+    ];
+    if (hasValidStudentJwt()) {
+      tasks.push(
+        fetch(`${API_BASE}/auth/me`, {
+          headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+        }).then((r) => (r && r.ok ? safeJson(r) : null)).catch(() => null)
+      );
+    }
 
-      const [schedRes, partRes] = await Promise.all(queries);
-      if (schedRes && !schedRes.error && schedRes.data?.value && typeof schedRes.data.value === 'object') {
-        latestSchedule = { ...(latestSchedule || {}), ...schedRes.data.value };
-        try { saveStoredSchedule(latestSchedule); } catch {}
-      }
-      if (partRes && !partRes.error && partRes.data) {
-        const row = partRes.data;
-        const regStatus = row.registration_status || row.status || localStudent?.registrationStatus || 'Pending';
-        latestUser = {
-          ...(localStudent || {}),
-          ...(row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {}),
-          id: row.id || localStudent?.id,
-          studentId: row.student_id || localStudent?.studentId,
-          fullName: row.full_name || localStudent?.fullName,
-          email: row.email || localStudent?.email,
-          registrationStatus: regStatus,
-          status: regStatus === 'Approved' ? 'Verified' : regStatus,
-          adminNotes: row.admin_notes || localStudent?.adminNotes || '',
-        };
-        setLoggedInStudent(latestUser);
-      }
-    } catch {}
-  }
+    const [schedData, meData] = await Promise.all(tasks);
+    if (schedData && schedData.success && schedData.schedule && typeof schedData.schedule === 'object') {
+      latestSchedule = { ...(latestSchedule || {}), ...schedData.schedule };
+      try { saveStoredSchedule(latestSchedule); } catch {}
+    }
+    if (meData && meData.user && meData.role === 'participant') {
+      latestUser = meData.user;
+      setLoggedInStudent(latestUser);
+    }
+  } catch {}
 
   return { latestUser, latestSchedule };
 }
@@ -833,8 +749,7 @@ export async function apiGetStudentMe() {
     }
     const student = getLoggedInStudent();
     if (student) {
-      const { latestUser } = await fetchSupabaseStudentStatusAndSchedule(student);
-      return { user: latestUser || student, role: 'participant' };
+      return { user: student, role: 'participant' };
     }
     return null;
   } catch {
@@ -905,9 +820,12 @@ export async function apiSaveCompetition(data) {
 
 export async function apiGetParticipants() {
   try {
+    const adminToken = getAdminAuthToken();
     let res = null;
     try {
-      res = await fetch(`${API_BASE}/participants`);
+      res = await fetch(`${API_BASE}/participants`, {
+        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
+      });
     } catch {}
     if (res && res.ok) {
       const data = await safeJson(res);
@@ -915,9 +833,11 @@ export async function apiGetParticipants() {
       if (Array.isArray(data)) return data.filter((p) => !isParticipantDeleted(p, deleted));
       if (data && Array.isArray(data.participants)) return data.participants.filter((p) => !isParticipantDeleted(p, deleted));
     }
+    if (!adminToken) return [];
     const localList = getStoredParticipants() || [];
     return localList.filter((p) => !isParticipantDeleted(p));
   } catch {
+    if (!getAdminAuthToken()) return [];
     const localList = getStoredParticipants() || [];
     return localList.filter((p) => !isParticipantDeleted(p));
   }
@@ -931,37 +851,16 @@ export async function apiGetRegistrations(filters = {}) {
   const combined = [];
   const seen = new Set();
   const deleted = getDeletedParticipantKeys();
+  let serverSucceeded = false;
 
-  // 1. Direct authoritative Supabase cloud query
-  if (supabase) {
-    try {
-      const { data: supaRows, error } = await supabase
-        .from('participants')
-        .select('*')
-        .order('registered_at', { ascending: false });
-
-      if (!error && Array.isArray(supaRows) && supaRows.length > 0) {
-        for (const row of supaRows) {
-          const item = mapSupabaseParticipantRow(row);
-          const key = (item.studentId || item.id || item.email || '').toUpperCase().trim();
-          if (key && !seen.has(key)) {
-            seen.add(key);
-            combined.push(item);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('Supabase apiGetRegistrations query notice:', err.message);
-    }
-  }
-
-  // 2. Query Server API
+  // Query Server API (requires admin token)
   try {
     const query = new URLSearchParams(filters).toString();
     const res = await fetch(`${API_BASE}/registrations?${query}`, {
       headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
     });
     if (res && res.ok) {
+      serverSucceeded = true;
       const data = await safeJson(res);
       const list = Array.isArray(data) ? data : (data && Array.isArray(data.participants) ? data.participants : []);
       for (const item of list) {
@@ -975,8 +874,8 @@ export async function apiGetRegistrations(filters = {}) {
     }
   } catch {}
 
-  // 3. Fallback to LocalStorage if both cloud and server are unreachable
-  if (combined.length === 0) {
+  // Fallback to LocalStorage only if the server was unreachable
+  if (!serverSucceeded && combined.length === 0) {
     const local = getStoredParticipants() || [];
     return local.filter((p) => !isParticipantDeleted(p, deleted));
   }
@@ -989,24 +888,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
   const cleanStatus = status === 'Approved' ? 'Approved' : status;
   const verifiedStatus = status === 'Approved' ? 'Verified' : status;
 
-  // 1. Direct Supabase Cloud Update
-  if (supabase) {
-    try {
-      await supabase
-        .from('participants')
-        .update({
-          registration_status: cleanStatus,
-          status: verifiedStatus,
-          admin_notes: notes || null,
-          updated_at: new Date().toISOString()
-        })
-        .or(`id.eq.${rawId},student_id.eq.${rawId}`);
-    } catch (err) {
-      console.warn('⚠️ Supabase direct status update notice:', err.message);
-    }
-  }
-
-  // 2. Call Server API with fallbacks
+  // Call Server API with fallbacks
   const encodedId = encodeURIComponent(rawId);
   try {
     let res = await fetch(`${API_BASE}/registrations/${encodedId}/status`, {
@@ -1095,54 +977,7 @@ export async function apiUpdateParticipant(id, changes) {
   }
   if (cleanChanges.phone && !cleanChanges.mobile) cleanChanges.mobile = cleanChanges.phone;
 
-  // 1. Supabase (what the admin console reads first)
-  let supabaseOk = false;
-  let supabaseError = '';
-  if (supabase) {
-    try {
-      const supaChanges = { updated_at: new Date().toISOString() };
-      if (cleanChanges.fullName) supaChanges.full_name = cleanChanges.fullName;
-      if (cleanChanges.studentId) supaChanges.student_id = cleanChanges.studentId;
-      if ('email' in cleanChanges) supaChanges.email = cleanChanges.email || null;
-      if ('phone' in cleanChanges) supaChanges.phone = cleanChanges.phone || null;
-      if (cleanChanges.department) supaChanges.department = cleanChanges.department;
-      if (cleanChanges.degreeProgram) supaChanges.degree_program = cleanChanges.degreeProgram;
-      if (cleanChanges.semester) supaChanges.semester = cleanChanges.semester;
-      if (cleanChanges.universityName) supaChanges.university_name = cleanChanges.universityName;
-      if (cleanChanges.campus) supaChanges.campus = cleanChanges.campus;
-      if (cleanChanges.region) supaChanges.region = cleanChanges.region;
-      if (cleanChanges.registrationStatus) supaChanges.registration_status = cleanChanges.registrationStatus;
-      if (cleanChanges.status) supaChanges.status = cleanChanges.status;
-      if ('adminNotes' in cleanChanges) supaChanges.admin_notes = cleanChanges.adminNotes || null;
-
-      // Also update the raw_data snapshot, otherwise the old values in it come back on reload
-      const { data: rows, error: selectError } = await supabase
-        .from('participants')
-        .select('id, raw_data')
-        .or(`id.eq.${rawId},student_id.eq.${rawId}`);
-      if (selectError) supabaseError = selectError.message;
-
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const rawData = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
-        const { data: updated, error } = await supabase
-          .from('participants')
-          .update({ ...supaChanges, raw_data: { ...rawData, ...cleanChanges } })
-          .eq('id', row.id)
-          .select('id');
-        if (error) {
-          supabaseError = error.message;
-        } else if (Array.isArray(updated) && updated.length > 0) {
-          supabaseOk = true;
-        } else {
-          supabaseError = 'Supabase did not update the row (check the participants RLS policy).';
-        }
-      }
-    } catch (err) {
-      supabaseError = err.message;
-    }
-  }
-
-  // 2. Express server (in-memory copy, persisted to Supabase)
+  // Express server (in-memory copy, persisted to Supabase via service role)
   let serverOk = false;
   let serverError = '';
   let serverParticipant = null;
@@ -1166,7 +1001,14 @@ export async function apiUpdateParticipant(id, changes) {
     serverError = err.message;
   }
 
-  // 3. Browser cache
+  if (!serverOk) {
+    return {
+      success: false,
+      error: `Could not update participant. ${serverError || 'Participant not found.'}`.trim(),
+    };
+  }
+
+  // Browser cache
   try {
     const local = getStoredParticipants() || [];
     if (local.some((p) => p && (p.id === rawId || p.studentId === rawId))) {
@@ -1177,13 +1019,7 @@ export async function apiUpdateParticipant(id, changes) {
   } catch {}
   notifyParticipantsChanged();
 
-  if (supabaseOk || serverOk) {
-    return { success: true, participant: serverParticipant || { id: rawId, ...cleanChanges } };
-  }
-  return {
-    success: false,
-    error: `Could not update participant. ${supabaseError || serverError || 'Participant not found.'}`.trim(),
-  };
+  return { success: true, participant: serverParticipant || { id: rawId, ...cleanChanges } };
 }
 
 export async function apiAdminResetStudentPassword(id, newPassword) {
@@ -1238,34 +1074,6 @@ export function getWhatsAppUrl(phone, prefillText = '') {
   return prefillText ? `${base}?text=${encodeURIComponent(prefillText)}` : base;
 }
 
-async function deleteParticipantsInSupabaseClient(ids = []) {
-  if (!supabase || ids.length === 0) return { ok: false, error: '' };
-  try {
-    const CHUNK_SIZE = 50;
-    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-      const batch = ids.slice(i, i + CHUNK_SIZE);
-      const list = batch.join(',');
-      const { error } = await supabase
-        .from('participants')
-        .delete()
-        .or(`id.in.(${list}),student_id.in.(${list})`);
-      if (error) return { ok: false, error: error.message };
-
-      // RLS can silently skip a delete, so confirm the rows are really gone
-      const { data: remaining } = await supabase
-        .from('participants')
-        .select('id')
-        .or(`id.in.(${list}),student_id.in.(${list})`);
-      if (Array.isArray(remaining) && remaining.length > 0) {
-        return { ok: false, error: 'Supabase did not delete the row(s) (check the participants RLS policy).' };
-      }
-    }
-    return { ok: true, error: '' };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-}
-
 function removeDeletedParticipantsFromCache(ids = []) {
   markParticipantDeleted(...ids);
   try {
@@ -1286,12 +1094,7 @@ export async function apiDeleteParticipant(id, studentId) {
   if (!rawId && !rawStudentId) return { success: false, error: 'Missing participant id.' };
   const ids = [...new Set([rawId, rawStudentId].filter(Boolean))];
 
-  // 1. Supabase
-  const supaRes = await deleteParticipantsInSupabaseClient(ids);
-  const supabaseOk = supaRes.ok;
-  const supabaseError = supaRes.error;
-
-  // 2. Express server (in-memory copy, persisted to Supabase)
+  // Express server (persisted to Supabase via service role)
   let serverOk = false;
   let serverError = '';
   for (const target of ids) {
@@ -1311,12 +1114,10 @@ export async function apiDeleteParticipant(id, studentId) {
     }
   }
 
-  if (!supabaseOk && !serverOk) {
-    return { success: false, error: `Could not delete participant. ${supabaseError || serverError}`.trim() };
+  if (!serverOk) {
+    return { success: false, error: `Could not delete participant. ${serverError}`.trim() };
   }
 
-  // 3. Remember the deletion so stale copies (seed data, cold server instances) can't bring it back,
-  //    and drop it from the browser cache
   removeDeletedParticipantsFromCache(ids);
 
   return { success: true, message: 'Participant deleted.' };
@@ -1332,10 +1133,6 @@ export async function apiBulkDeleteParticipants(studentsOrIds = []) {
     )).map((x) => String(x || '').trim()).filter(Boolean)
   )];
   if (ids.length === 0) return { success: false, error: 'No participants selected.' };
-
-  const supaRes = await deleteParticipantsInSupabaseClient(ids);
-  const supabaseOk = supaRes.ok;
-  const supabaseError = supaRes.error;
 
   let serverOk = false;
   let serverError = '';
@@ -1359,8 +1156,8 @@ export async function apiBulkDeleteParticipants(studentsOrIds = []) {
     serverError = err.message;
   }
 
-  if (!supabaseOk && !serverOk) {
-    return { success: false, error: `Could not delete selected participants. ${supabaseError || serverError}`.trim() };
+  if (!serverOk) {
+    return { success: false, error: `Could not delete selected participants. ${serverError}`.trim() };
   }
 
   removeDeletedParticipantsFromCache(ids);
@@ -1377,36 +1174,17 @@ export async function apiDeleteAllParticipants(students = []) {
     ...(getStoredParticipants() || []),
   ].flatMap((s) => [s?.id, s?.studentId]).map((x) => String(x || '').trim()).filter(Boolean))];
 
-  let supabaseOk = false;
-  let supabaseError = '';
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('participants')
-        .delete()
-        .neq('id', '');
-      if (error) {
-        supabaseError = error.message;
-      } else {
-        const { data: remaining } = await supabase.from('participants').select('id').limit(1);
-        if (Array.isArray(remaining) && remaining.length > 0) {
-          supabaseError = 'Supabase did not delete all rows (check the participants RLS policy).';
-        } else {
-          supabaseOk = true;
-        }
-      }
-    } catch (err) {
-      supabaseError = err.message;
-    }
-  }
-
   let serverOk = false;
   let serverError = '';
   let serverData = null;
   try {
     const res = await fetch(`${API_BASE}/participants`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ confirm: 'DELETE ALL' }),
     });
     serverData = await safeJson(res);
     if (res.ok && serverData && serverData.success !== false) {
@@ -1418,8 +1196,8 @@ export async function apiDeleteAllParticipants(students = []) {
     serverError = err.message;
   }
 
-  if (!supabaseOk && !serverOk) {
-    return { success: false, error: `Could not delete all participants. ${supabaseError || serverError}`.trim() };
+  if (!serverOk) {
+    return { success: false, error: `Could not delete all participants. ${serverError}`.trim() };
   }
 
   if (knownIds.length > 0) {
@@ -1718,9 +1496,9 @@ export async function apiStartQuizAttempt(roundNumber = 1, quizId = null) {
     }
   }
 
-  // Synchronize latest student approval & live schedule from Supabase before local fallback
+  // Synchronize latest student approval & live schedule from Express API before local fallback
   const localStudent = getLoggedInStudent();
-  const { latestUser, latestSchedule } = await fetchSupabaseStudentStatusAndSchedule(localStudent);
+  const { latestUser, latestSchedule } = await fetchServerStudentStatusAndSchedule(localStudent);
 
   // Competition Access Control Check (PKT Schedule)
   const access = getCompetitionAccessStatusLocal(latestSchedule);
@@ -2100,7 +1878,8 @@ export const apiAdminStopQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURI
 export const apiAdminDeleteQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const apiAdminBulkDeleteQuizzes = (ids) =>
   adminRequest('/admin/quizzes/bulk-delete', { method: 'POST', body: { ids } });
-export const apiAdminDeleteAllQuizzes = () => adminRequest('/admin/quizzes', { method: 'DELETE' });
+export const apiAdminDeleteAllQuizzes = () =>
+  adminRequest('/admin/quizzes', { method: 'DELETE', body: { confirm: 'DELETE ALL' } });
 export const apiAdminImportAndStartQuiz = (id, payload) =>
   adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/import-and-start`, { method: 'POST', body: payload });
 export const apiAdminImportQuizQuestions = (id, payload) =>
@@ -2136,10 +1915,10 @@ export async function apiGetStudentQuizStatus() {
     }
   } catch {}
 
-  // Supabase + local fallback so dashboard still syncs without 401 errors
+  // Server / local fallback so dashboard still syncs smoothly
   const localStudent = getLoggedInStudent();
   if (!localStudent) return null;
-  const { latestUser, latestSchedule } = await fetchSupabaseStudentStatusAndSchedule(localStudent);
+  const { latestUser, latestSchedule } = await fetchServerStudentStatusAndSchedule(localStudent);
   const regStatus = latestUser?.registrationStatus || latestUser?.status || 'Pending';
   const isApproved = regStatus === 'Approved' || latestUser?.status === 'Verified';
   return {
@@ -3070,7 +2849,6 @@ export async function apiRegisterIndividual(formData) {
       }
       saveParticipant(data.participant);
       setLoggedInStudent(data.participant);
-      syncParticipantToSupabaseClient(data.participant);
       emitAdminRegistrationNotification(data.participant, data.registrationNotification, 'individual');
       return { success: true, participant: data.participant, token: data.token, message: data.message };
     }
@@ -3122,7 +2900,6 @@ export async function apiRegisterIndividual(formData) {
     };
     saveParticipant(newParticipant);
     setLoggedInStudent(newParticipant);
-    syncParticipantToSupabaseClient(newParticipant);
     emitAdminRegistrationNotification(newParticipant, null, 'student_registration');
     const mockToken = 'local_jwt_' + Date.now();
     setStudentAuthToken(mockToken);
@@ -3839,47 +3616,12 @@ export async function apiCheckRetakePermission(studentId, roundNumber = 1) {
 // QUIZ SCHEDULE & ACCESS CONTROL CLIENT API
 // ==========================================
 
-async function syncScheduleClientToSupabase(schedule) {
-  if (!supabase || !schedule) return;
-  try {
-    await supabase
-      .from('competition_settings')
-      .upsert({
-        key: 'schedule',
-        value: schedule,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'key' });
-  } catch {}
-}
-
 export async function apiGetScheduleStatus() {
-  // Prefer direct Supabase competition_settings if present, merged with server status
-  let supaSched = null;
-  if (supabase) {
-    try {
-      const { data: sRow, error } = await supabase
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'schedule')
-        .maybeSingle();
-      if (!error && sRow?.value && typeof sRow.value === 'object') {
-        supaSched = sRow.value;
-      }
-    } catch {}
-  }
-
   try {
     const res = await fetch(`${API_BASE}/schedule/status`);
     const data = await safeJson(res);
     if (res.ok && data.success) {
-      let mergedSched = data.schedule || {};
-      if (supaSched) {
-        const supaTime = supaSched.lastUpdated ? new Date(supaSched.lastUpdated).getTime() : 0;
-        const srvTime = mergedSched.lastUpdated ? new Date(mergedSched.lastUpdated).getTime() : 0;
-        if (supaTime >= srvTime) {
-          mergedSched = { ...mergedSched, ...supaSched };
-        }
-      }
+      const mergedSched = data.schedule || {};
       saveStoredSchedule(mergedSched);
       return {
         ...data,
@@ -3888,15 +3630,6 @@ export async function apiGetScheduleStatus() {
       };
     }
   } catch (err) {}
-
-  if (supaSched) {
-    saveStoredSchedule(supaSched);
-    return {
-      success: true,
-      ...getCompetitionAccessStatusLocal(supaSched),
-      subjects: getStoredSubjects() || [],
-    };
-  }
 
   // Fallback to local access status
   return {
@@ -3964,7 +3697,6 @@ export async function apiSaveCompetitionSchedule({ startDate, startTime, endDate
   };
 
   saveStoredSchedule(updatedSchedule);
-  await syncScheduleClientToSupabase(updatedSchedule);
   window.dispatchEvent(new Event('storage'));
 
   return {
@@ -3992,7 +3724,6 @@ export async function apiActivateCompetition() {
         lastUpdated: new Date().toISOString()
       };
       saveStoredSchedule(scheduleToSave);
-      await syncScheduleClientToSupabase(scheduleToSave);
       window.dispatchEvent(new Event('storage'));
       return data;
     }
@@ -4020,7 +3751,6 @@ export async function apiActivateCompetition() {
   }
 
   saveStoredSchedule(schedule);
-  await syncScheduleClientToSupabase(schedule);
   window.dispatchEvent(new Event('storage'));
 
   return {
@@ -4044,7 +3774,6 @@ export async function apiStopCompetition() {
       schedule.status = 'stopped';
       schedule.lastUpdated = new Date().toISOString();
       saveStoredSchedule(schedule);
-      await syncScheduleClientToSupabase(schedule);
       window.dispatchEvent(new Event('storage'));
       return data;
     }
@@ -4054,7 +3783,6 @@ export async function apiStopCompetition() {
   schedule.status = 'stopped';
   schedule.lastUpdated = new Date().toISOString();
   saveStoredSchedule(schedule);
-  await syncScheduleClientToSupabase(schedule);
   window.dispatchEvent(new Event('storage'));
 
   return {

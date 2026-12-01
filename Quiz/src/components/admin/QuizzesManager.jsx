@@ -418,6 +418,7 @@ export default function QuizzesManager({ isDark = true }) {
       report: null,
       parseError: '',
       extendEndTime: true,
+      confirmQuizIdMismatch: false,
       submitting: false,
       serverError: '',
       mismatchInfo: null,
@@ -440,6 +441,7 @@ export default function QuizzesManager({ isDark = true }) {
         fileName: file.name,
         report,
         parseError: '',
+        confirmQuizIdMismatch: false,
         serverError: '',
         mismatchInfo: null,
       } : prev);
@@ -455,7 +457,14 @@ export default function QuizzesManager({ isDark = true }) {
 
   const submitImportDialog = async (allowCountMismatch = false) => {
     if (!importModal?.quiz || !importModal?.report) return;
-    const { quiz, mode, report, extendEndTime } = importModal;
+    const { quiz, mode, report, extendEndTime, confirmQuizIdMismatch } = importModal;
+    if (report.quizIdMismatch && !confirmQuizIdMismatch) {
+      setImportModal((prev) => prev ? {
+        ...prev,
+        serverError: `This file was created for quiz "${report.fileQuizId}". Tick the confirmation checkbox to allow importing into "${quiz.title}".`,
+      } : prev);
+      return;
+    }
     if (report.rejected.length > 0) {
       setImportModal((prev) => prev ? { ...prev, serverError: 'Fix rejected rows in the file before importing.' } : prev);
       return;
@@ -469,6 +478,8 @@ export default function QuizzesManager({ isDark = true }) {
       questions: report.validQuestions,
       allowCountMismatch,
       extendEndTime: mode === 'start' ? Boolean(extendEndTime) : false,
+      fileQuizId: report.fileQuizId || '',
+      allowQuizIdMismatch: Boolean(confirmQuizIdMismatch),
     };
     const res = mode === 'start'
       ? await apiAdminImportAndStartQuiz(quiz.id, payload)
@@ -559,7 +570,13 @@ export default function QuizzesManager({ isDark = true }) {
 
   const handleDeleteAllQuizzes = async () => {
     if (quizzes.length === 0) return;
-    if (!window.confirm(`Delete ALL ${quizzes.length} quizzes? Students will no longer see any of them. Their past attempts and results are kept.`)) return;
+    const typed = window.prompt(
+      `DANGER: This will permanently delete ALL ${quizzes.length} quizzes (students' past attempts/results are kept).\n\nType DELETE ALL to confirm:`
+    );
+    if (typed !== 'DELETE ALL') {
+      if (typed !== null) flash('Confirmation did not match "DELETE ALL". Cancelled.', true);
+      return;
+    }
     setBulkDeleting(true);
     const res = await apiAdminDeleteAllQuizzes();
     setBulkDeleting(false);
@@ -1280,8 +1297,19 @@ export default function QuizzesManager({ isDark = true }) {
               {importModal.report && (
                 <div className="space-y-2.5 text-xs">
                   {importModal.report.quizIdMismatch && (
-                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-500 font-bold">
-                      Warning: This file's meta quizId ("{importModal.report.fileQuizId}") does not match "{importModal.quiz.id}".
+                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-500 space-y-2">
+                      <div className="font-bold">
+                        Import blocked: this file's meta quizId ("{importModal.report.fileQuizId}") does not match "{importModal.quiz.id}".
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(importModal.confirmQuizIdMismatch)}
+                          onChange={(e) => setImportModal((prev) => prev ? { ...prev, confirmQuizIdMismatch: e.target.checked } : prev)}
+                          className="w-4 h-4 accent-amber-500"
+                        />
+                        <span>I understand this file was made for another quiz</span>
+                      </label>
                     </div>
                   )}
                   <div className="flex flex-wrap gap-3 font-bold">
@@ -1338,7 +1366,13 @@ export default function QuizzesManager({ isDark = true }) {
                 </button>
                 <button
                   type="button"
-                  disabled={!importModal.report || importModal.report.rejected.length > 0 || importModal.report.validQuestions.length === 0 || importModal.submitting}
+                  disabled={
+                    !importModal.report ||
+                    importModal.report.rejected.length > 0 ||
+                    importModal.report.validQuestions.length === 0 ||
+                    (importModal.report.quizIdMismatch && !importModal.confirmQuizIdMismatch) ||
+                    importModal.submitting
+                  }
                   onClick={() => submitImportDialog(false)}
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                 >

@@ -1194,6 +1194,10 @@ export const validateQuizQuestionRows = (rawJson, { defaultSubject = '', default
       rejected.push({ row: excelRow, reason: 'Missing question text' });
       return;
     }
+    if (questionText.toLowerCase().startsWith('[example')) {
+      rejected.push({ row: excelRow, reason: 'Example row — delete it or replace it with a real question' });
+      return;
+    }
 
     const rawSlots = [optA, optB, optC, optD].map((v) => String(v || '').trim());
     const nonEmptySlots = rawSlots

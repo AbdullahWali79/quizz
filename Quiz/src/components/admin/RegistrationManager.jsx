@@ -50,7 +50,6 @@ import {
   apiPromoteStudentSemester,
   apiGetOutboxEmails
 } from '../../utils/api';
-import { subscribeToParticipantsRealtime } from '../../utils/supabaseRealtime';
 
 export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
@@ -266,10 +265,6 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       window.addEventListener('bob_student_registered_detected', handleCustomEvent);
       window.addEventListener('bob_participants_updated', handleCustomEvent);
 
-      const unsubscribeRealtime = subscribeToParticipantsRealtime(() => {
-        fetchRegistrations(true);
-      });
-
       const poller = setInterval(() => {
         fetchRegistrations(true);
       }, 3000);
@@ -278,7 +273,6 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
         window.removeEventListener('storage', handleStorageUpdate);
         window.removeEventListener('bob_student_registered_detected', handleCustomEvent);
         window.removeEventListener('bob_participants_updated', handleCustomEvent);
-        if (typeof unsubscribeRealtime === 'function') unsubscribeRealtime();
         clearInterval(poller);
       };
     } else if (activeTab === 'cohorts') {
@@ -446,7 +440,13 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const handleDeleteAllStudents = async () => {
     const source = allRegistrations.length > 0 ? allRegistrations : registrations;
     if (source.length === 0) return;
-    if (!window.confirm(`WARNING: Are you sure you want to delete ALL ${source.length} student registrations? This cannot be undone.`)) return;
+    const typed = window.prompt(
+      `DANGER: This will permanently delete ALL ${source.length} student registrations (a backup of the deleted list is kept on the server).\n\nType DELETE ALL to confirm:`
+    );
+    if (typed !== 'DELETE ALL') {
+      if (typed !== null) setStatusMessage({ text: 'Confirmation did not match "DELETE ALL". Cancelled.', isError: true });
+      return;
+    }
 
     setBulkDeleting(true);
     try {
