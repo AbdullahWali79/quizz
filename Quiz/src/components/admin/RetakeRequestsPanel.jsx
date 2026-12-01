@@ -47,6 +47,9 @@ export default function RetakeRequestsPanel({ isDark = true }) {
         isError: false,
       });
       load(true);
+      try {
+        window.dispatchEvent(new CustomEvent('bob_retake_updated'));
+      } catch {}
     } else {
       setMessage({ text: res.error || 'Action failed.', isError: true });
     }

@@ -525,6 +525,45 @@ export async function getAiProviderConfigFromSupabase() {
 }
 
 /**
+ * Sync student portal menu visibility settings to competition_settings (key: 'student_menu_visibility')
+ */
+export async function syncStudentMenuVisibilityToSupabase(visibility) {
+  const client = getSupabaseServerClient();
+  if (!client || !visibility || typeof visibility !== 'object') return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'student_menu_visibility',
+        value: visibility,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Supabase student menu visibility sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing student menu visibility:', err.message);
+    return false;
+  }
+}
+
+export async function getStudentMenuVisibilityFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'student_menu_visibility')
+      .maybeSingle();
+    if (!error && data && data.value && typeof data.value === 'object') return data.value;
+  } catch {}
+  return null;
+}
+
+/**
  * Sync an individual student participant directly to Supabase participants table
  */
 export async function syncParticipantToSupabase(participant) {
@@ -551,6 +590,63 @@ export async function syncParticipantToSupabase(participant) {
 }
 
 /**
+ * Sync question bank (questions & publishedQuestions) directly to Supabase competition_settings (key: 'question_bank')
+ * Isolated from full-snapshot writes so unrelated serverless instances never revert deleted/imported questions.
+ */
+export async function syncQuestionBankToSupabase(questions, publishedQuestions = []) {
+  const client = getSupabaseServerClient();
+  if (!client || !Array.isArray(questions)) return false;
+  try {
+    const nowIso = new Date().toISOString();
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'question_bank',
+        value: {
+          questions,
+          publishedQuestions: Array.isArray(publishedQuestions) ? publishedQuestions : [],
+        },
+        updated_at: nowIso,
+      }, { onConflict: 'key' });
+    if (error) {
+      lastCloudSyncError = { message: String(error.message || 'Question bank sync failed').slice(0, 300), at: nowIso };
+      console.warn('⚠️ Supabase question_bank sync warning:', error.message);
+      return false;
+    }
+    lastCloudSyncOkAt = nowIso;
+    return true;
+  } catch (err) {
+    lastCloudSyncError = { message: String(err?.message || 'Question bank sync failed').slice(0, 300), at: new Date().toISOString() };
+    console.warn('⚠️ Error syncing question_bank to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Read question bank directly from Supabase competition_settings (key: 'question_bank')
+ */
+export async function getQuestionBankFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'question_bank')
+      .maybeSingle();
+    if (!error && data && data.value && Array.isArray(data.value.questions)) {
+      return {
+        questions: data.value.questions,
+        publishedQuestions: Array.isArray(data.value.publishedQuestions) ? data.value.publishedQuestions : [],
+      };
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load question_bank from Supabase:', err.message);
+  }
+  return null;
+}
+
+/**
  * Load the latest application database snapshot from Supabase
  */
 export async function loadDbFromSupabase() {
@@ -558,7 +654,7 @@ export async function loadDbFromSupabase() {
   if (!client) return null;
 
   try {
-    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }, { data: subjectsData }, { data: quizzesData }] = await Promise.all([
+    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }, { data: subjectsData }, { data: quizzesData }, { data: questionBankData }] = await Promise.all([
       client
         .from('app_state_backup')
         .select('data')
@@ -589,6 +685,11 @@ export async function loadDbFromSupabase() {
         .select('value')
         .eq('key', 'quizzes')
         .maybeSingle(),
+      client
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'question_bank')
+        .maybeSingle(),
     ]);
 
     if (!error && data && data.data && typeof data.data === 'object') {
@@ -608,6 +709,12 @@ export async function loadDbFromSupabase() {
       }
       if (quizzesData && quizzesData.value && Array.isArray(quizzesData.value.list)) {
         restored.quizzes = quizzesData.value.list;
+      }
+      if (questionBankData && questionBankData.value && Array.isArray(questionBankData.value.questions)) {
+        restored.questions = questionBankData.value.questions;
+        restored.publishedQuestions = Array.isArray(questionBankData.value.publishedQuestions)
+          ? questionBankData.value.publishedQuestions
+          : [];
       }
       console.log('✅ Loaded database state snapshot from Supabase cloud!');
       return restored;
@@ -686,6 +793,13 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
       settingsWrites.push(
         Promise.resolve(
           client.from('competition_settings').upsert({ key: 'quizzes', value: { list: db.quizzes }, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
+    }
+    if (db.studentMenuVisibility && typeof db.studentMenuVisibility === 'object') {
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'student_menu_visibility', value: db.studentMenuVisibility, updated_at: nowIso }, { onConflict: 'key' })
         ).catch(() => {})
       );
     }

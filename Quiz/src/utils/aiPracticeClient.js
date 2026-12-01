@@ -686,6 +686,122 @@ export function clientSubmitPracticeAnswer({ questionId, selectedIndex, timeSpen
 }
 
 /**
+ * Generates a custom Subject & Topic AI Practice Quiz directly from the student's personal Gemini API key
+ * (does NOT fall back to old hardcoded static questions).
+ */
+export async function clientGenerateStudentAiPracticeQuiz({
+  apiKey = '',
+  subject = '',
+  topic = '',
+  difficulty = 'Moderate',
+  count = 10,
+} = {}) {
+  let cleanKey = String(apiKey || '').trim();
+  if (cleanKey.startsWith('[') && cleanKey.endsWith(']')) cleanKey = cleanKey.slice(1, -1).trim();
+  if ((cleanKey.startsWith('"') && cleanKey.endsWith('"')) || (cleanKey.startsWith("'") && cleanKey.endsWith("'"))) {
+    cleanKey = cleanKey.slice(1, -1).trim();
+  }
+  if (!cleanKey) {
+    return { success: false, error: 'Please enter your personal Gemini API key first.' };
+  }
+  const cleanSubject = String(subject || '').trim();
+  if (!cleanSubject) {
+    return { success: false, error: 'Please specify a subject to practice.' };
+  }
+  const cleanTopic = String(topic || '').trim();
+  const cleanCount = Math.min(25, Math.max(1, Number(count) || 10));
+
+  const prompt = `You are an expert exam coach. Generate ${cleanCount} unique multiple-choice practice questions for "${cleanSubject}".
+Topic focus: "${cleanTopic || 'Core concepts of ' + cleanSubject}". Difficulty: ${difficulty}.
+Return ONLY strict valid JSON (no markdown fences):
+{
+  "questions": [
+    {
+      "question": "string",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "brief explanation",
+      "topic": "${cleanTopic || cleanSubject}"
+    }
+  ]
+}`;
+
+  const bodyPayload = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json', temperature: 0.5 },
+  });
+
+  const endpoints = [
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+    `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+  ];
+
+  let lastError = 'Could not reach Gemini API.';
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey,
+        },
+        body: bodyPayload,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        const parsed = JSON.parse(cleaned);
+        const rawList = Array.isArray(parsed?.questions) ? parsed.questions : [];
+        const questions = rawList
+          .map((item, idx) => {
+            const opts = Array.isArray(item.options) ? item.options.map((o) => String(o ?? '').trim()).filter(Boolean) : [];
+            const cIdx = Number.isInteger(Number(item.correctIndex)) && Number(item.correctIndex) >= 0 && Number(item.correctIndex) < opts.length
+              ? Number(item.correctIndex)
+              : 0;
+            if (!item.question || opts.length < 2) return null;
+            return {
+              id: `PRQ-${Date.now()}-${idx + 1}`,
+              subject: cleanSubject,
+              topic: String(item.topic || cleanTopic || cleanSubject).trim(),
+              difficulty,
+              question: String(item.question).trim(),
+              options: opts.slice(0, 4),
+              correctIndex: cIdx,
+              explanation: String(item.explanation || '').trim(),
+            };
+          })
+          .filter(Boolean);
+        if (questions.length > 0) {
+          return { success: true, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
+        }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        lastError = errBody?.error?.message || `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastError = err.message || 'Network error';
+    }
+  }
+
+  return { success: false, error: `AI generation failed: ${lastError}` };
+}
+
+export function clientRecordPracticeQuizStats({ totalQuestions = 0, correctCount = 0 } = {}) {
+  const total = Math.max(0, Number(totalQuestions) || 0);
+  const corr = Math.min(total, Math.max(0, Number(correctCount) || 0));
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < total; i++) {
+    addPracticeHistoryRecord({
+      id: generateId('PRQ'),
+      isCorrect: i < corr,
+      attemptedAt: nowIso,
+    });
+  }
+  return clientGetPracticeStats();
+}
+
+/**
  * Computes stats from client history
  */
 export function clientGetPracticeStats() {

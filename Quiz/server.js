@@ -29,6 +29,10 @@ import {
   getQuizzesFromSupabase,
   syncAiProviderConfigToSupabase,
   getAiProviderConfigFromSupabase,
+  syncStudentMenuVisibilityToSupabase,
+  getStudentMenuVisibilityFromSupabase,
+  syncQuestionBankToSupabase,
+  getQuestionBankFromSupabase,
   getSupabaseConfigStatus,
 } from './models/supabaseSync.js';
 import {
@@ -96,6 +100,7 @@ let lastSubAdminWriteAt = 0;   // when this instance last wrote subAdmins (ms)
 let lastAdminCredsWriteAt = 0; // when this instance last wrote super admin credentials (ms)
 let lastSubjectsWriteAt = 0;   // when this instance last wrote subjects (ms)
 let lastQuizzesWriteAt = 0;    // when this instance last wrote quizzes (ms)
+let lastQuestionsWriteAt = 0;  // when this instance last wrote question_bank (ms)
 let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
@@ -145,17 +150,44 @@ function mergeParticipantsFromCloud(localList, cloudList) {
   return merged;
 }
 
+let lastStudentMenusWriteAt = 0;
+
+const DEFAULT_STUDENT_MENU_VISIBILITY = {
+  overview: true,
+  aiPractice: true,
+  team: false, // Team create/join hidden from students by default until Super Admin enables it
+  quiz: true,
+  announcements: true,
+  rules: true,
+  admit: true,
+};
+
+function normalizeStudentMenuVisibility(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    overview: true, // Dashboard Overview is always shown
+    aiPractice: src.aiPractice === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.aiPractice : Boolean(src.aiPractice),
+    team: src.team === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.team : Boolean(src.team),
+    quiz: src.quiz === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.quiz : Boolean(src.quiz),
+    announcements: src.announcements === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.announcements : Boolean(src.announcements),
+    rules: src.rules === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.rules : Boolean(src.rules),
+    admit: src.admit === undefined ? DEFAULT_STUDENT_MENU_VISIBILITY.admit : Boolean(src.admit),
+  };
+}
+
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) return;
   try {
-    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds, cloudSubjects, cloudQuizzes, cloudAiCfg] = await Promise.all([
+    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds, cloudSubjects, cloudQuizzes, cloudQuestionBank, cloudAiCfg, cloudStudentMenus] = await Promise.all([
       getSnapshotUpdatedAt(),
       loadParticipantsFromSupabase(),
       getSubAdminsFromSupabase(),
       getAdminCredentialsFromSupabase(),
       getSubjectsFromSupabase(),
       getQuizzesFromSupabase(),
+      getQuestionBankFromSupabase(),
       getAiProviderConfigFromSupabase(),
+      getStudentMenuVisibilityFromSupabase(),
     ]);
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase();
@@ -165,6 +197,9 @@ async function doRefreshFromSupabase() {
         const preservedHash = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminPasswordHash : null;
         const preservedSubjects = Date.now() - lastSubjectsWriteAt < 5000 ? cachedDB?.subjects : null;
         const preservedQuizzes = Date.now() - lastQuizzesWriteAt < 5000 ? cachedDB?.quizzes : null;
+        const preservedQuestions = Date.now() - lastQuestionsWriteAt < 5000 ? cachedDB?.questions : null;
+        const preservedPublished = Date.now() - lastQuestionsWriteAt < 5000 ? cachedDB?.publishedQuestions : null;
+        const preservedMenus = Date.now() - lastStudentMenusWriteAt < 5000 ? cachedDB?.studentMenuVisibility : null;
         cachedDB = normalizeDB(snapshot);
         if (Array.isArray(preservedSubAdmins)) {
           cachedDB.subAdmins = preservedSubAdmins;
@@ -173,6 +208,9 @@ async function doRefreshFromSupabase() {
         if (preservedHash) cachedDB.adminPasswordHash = preservedHash;
         if (Array.isArray(preservedSubjects)) cachedDB.subjects = preservedSubjects;
         if (Array.isArray(preservedQuizzes)) cachedDB.quizzes = preservedQuizzes;
+        if (Array.isArray(preservedQuestions)) cachedDB.questions = preservedQuestions;
+        if (Array.isArray(preservedPublished)) cachedDB.publishedQuestions = preservedPublished;
+        if (preservedMenus) cachedDB.studentMenuVisibility = preservedMenus;
         lastSnapshotSeenAt = remoteAt;
       }
     }
@@ -193,8 +231,17 @@ async function doRefreshFromSupabase() {
     if (Array.isArray(cloudQuizzes) && Date.now() - lastQuizzesWriteAt >= 2000) {
       db.quizzes = cloudQuizzes;
     }
+    if (cloudQuestionBank && Array.isArray(cloudQuestionBank.questions) && Date.now() - lastQuestionsWriteAt >= 2000) {
+      db.questions = cloudQuestionBank.questions.map(normalizeQuestion).filter(Boolean);
+      db.publishedQuestions = Array.isArray(cloudQuestionBank.publishedQuestions)
+        ? cloudQuestionBank.publishedQuestions
+        : [];
+    }
     if (cloudAiCfg !== undefined) {
       db.aiProviderConfig = cloudAiCfg;
+    }
+    if (cloudStudentMenus && Date.now() - lastStudentMenusWriteAt >= 2000) {
+      db.studentMenuVisibility = normalizeStudentMenuVisibility(cloudStudentMenus);
     }
   } catch (err) {
     console.warn('⚠️ Supabase refresh error:', err.message);
@@ -1559,6 +1606,14 @@ async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false
   try {
     await syncDbToSupabase(data, updatedAtIso, { snapshotOnly });
   } catch {}
+}
+
+async function persistQuestionBank(db) {
+  lastQuestionsWriteAt = Date.now();
+  await Promise.all([
+    syncQuestionBankToSupabase(db.questions || [], db.publishedQuestions || []),
+    persistDB(db),
+  ]);
 }
 
 // Helper: Add Audit Log
@@ -3045,6 +3100,32 @@ app.get('/api/competition', (req, res) => {
     subjects: db.subjects || DEFAULT_SUBJECTS,
     rounds: db.rounds || DEFAULT_ROUNDS,
     rules: db.rules || DEFAULT_RULES,
+    studentMenuVisibility: normalizeStudentMenuVisibility(db.studentMenuVisibility),
+  });
+});
+
+// Admin: Read & Update Student Portal Menu Visibility (updates allowed ONLY for Super Admin)
+app.get('/api/admin/student-menus', requireAdmin, (req, res) => {
+  const db = readDB();
+  res.json({
+    success: true,
+    visibility: normalizeStudentMenuVisibility(db.studentMenuVisibility),
+  });
+});
+
+app.put('/api/admin/student-menus', requireSuperAdmin, async (req, res) => {
+  const db = readDB();
+  const nextVisibility = normalizeStudentMenuVisibility(req.body?.visibility || req.body);
+  db.studentMenuVisibility = nextVisibility;
+  lastStudentMenusWriteAt = Date.now();
+  await Promise.all([
+    syncStudentMenuVisibilityToSupabase(nextVisibility),
+    persistDB(db),
+  ]);
+  addAuditLog(req.user?.username || 'SUPER_ADMIN', 'STUDENT_MENUS_UPDATED', 'settings', 'student_menus', nextVisibility);
+  res.json({
+    success: true,
+    visibility: nextVisibility,
   });
 });
 
@@ -3690,9 +3771,9 @@ app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) =>
   });
 
   db.questions = [newQ, ...(db.questions || [])];
-  await persistDB(db);
+  addAuditLog(req.user.username, 'QUESTION_CREATED', 'question', newQ.id, { question: newQ.question }, { persist: false });
+  await persistQuestionBank(db);
 
-  addAuditLog(req.user.username, 'QUESTION_CREATED', 'question', newQ.id, { question: newQ.question });
   res.status(201).json({ success: true, question: newQ });
 });
 
@@ -3753,9 +3834,9 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res)
 
   questions[index] = merged;
   db.questions = questions;
-  await persistDB(db);
+  addAuditLog(req.user.username, 'QUESTION_UPDATED', 'question', id, { newVersion: questions[index].version }, { persist: false });
+  await persistQuestionBank(db);
 
-  addAuditLog(req.user.username, 'QUESTION_UPDATED', 'question', id, { newVersion: questions[index].version });
   res.json({ success: true, question: questions[index] });
 });
 
@@ -3772,16 +3853,16 @@ app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) 
     ) || { id: cleanSubj, name: cleanSubj };
     db.questions = (db.questions || []).filter((q) => !questionMatchesSubject(q, matchedSubjObj));
     const removed = before - db.questions.length;
-    await persistDB(db);
-    addAuditLog(req.user.username, 'QUESTIONS_SUBJECT_CLEARED', 'question_bank', subject, { removed });
+    addAuditLog(req.user.username, 'QUESTIONS_SUBJECT_CLEARED', 'question_bank', subject, { removed }, { persist: false });
+    await persistQuestionBank(db);
     return res.json({ success: true, removed, remaining: db.questions.length, message: `Removed ${removed} questions for "${subject}".` });
   }
 
   db.questions = [];
   db.publishedQuestions = [];
-  await persistDB(db);
+  addAuditLog(req.user.username, 'QUESTIONS_CLEARED_ALL', 'question_bank', 'all', { removed: before }, { persist: false });
+  await persistQuestionBank(db);
 
-  addAuditLog(req.user.username, 'QUESTIONS_CLEARED_ALL', 'question_bank', 'all', { removed: before });
   res.json({ success: true, removed: before, remaining: 0, message: 'All questions removed from bank.' });
 });
 
@@ -3803,13 +3884,13 @@ app.post('/api/questions/bulk-delete', requirePermission('manage_quiz'), async (
   const removed = before - db.questions.length;
   const remaining = db.questions.length;
 
-  await persistDB(db);
-
   addAuditLog(req.user.username, 'QUESTIONS_BULK_DELETED', 'question_bank', `${removed} items`, {
     requestedCount: idSet.size,
     removed,
     remaining,
-  });
+  }, { persist: false });
+  await persistQuestionBank(db);
+
   res.json({ success: true, removed, remaining, message: `Removed ${removed} question(s) from bank.` });
 });
 
@@ -3820,9 +3901,9 @@ app.delete('/api/questions/:id', requirePermission('manage_quiz'), async (req, r
   const before = (db.questions || []).length;
   db.questions = (db.questions || []).filter((q) => q.id !== id);
   const removed = before - db.questions.length;
-  await persistDB(db);
+  addAuditLog(req.user.username, 'QUESTION_DELETED', 'question', id, {}, { persist: false });
+  await persistQuestionBank(db);
 
-  addAuditLog(req.user.username, 'QUESTION_DELETED', 'question', id);
   res.json({ success: true, removed, remaining: db.questions.length, message: `Question ${id} removed from bank.` });
 });
 
@@ -3900,9 +3981,9 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
     const existingFiltered = (db.questions || []).filter((item) => !updateIdSet.has(item.id));
     db.questions = [...imported, ...existingFiltered];
   }
-  await persistDB(db);
+  addAuditLog(req.user.username, 'QUESTIONS_BULK_IMPORTED', 'question_bank', `${imported.length} items`, {}, { persist: false });
+  await persistQuestionBank(db);
 
-  addAuditLog(req.user.username, 'QUESTIONS_BULK_IMPORTED', 'question_bank', `${imported.length} items`);
   res.json({
     success: true,
     count: imported.length,
@@ -4013,9 +4094,11 @@ app.post('/api/schedule/activate', requirePermission('manage_quiz'), async (req,
   db.schedule.isPublished = true;
   db.schedule.publishedQuestionCount = db.publishedQuestions.length;
 
-  await persistDB(db);
-  await syncScheduleToSupabase(db.schedule);
-  addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_ACTIVATED', 'access_control', null);
+  addAuditLog(req.user?.username || 'ADMIN', 'COMPETITION_ACTIVATED', 'access_control', null, {}, { persist: false });
+  await Promise.all([
+    persistQuestionBank(db),
+    syncScheduleToSupabase(db.schedule),
+  ]);
 
   const access = getCompetitionAccessStatus(db);
   res.json({
@@ -4094,15 +4177,16 @@ app.post('/api/quiz/publish-bank', requirePermission('manage_quiz'), async (req,
     db.rounds[0].questionsCount = count;
   }
 
-  await persistDB(db);
-  await syncScheduleToSupabase(db.schedule);
-
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_PUBLISHED', 'quiz_engine', db.schedule.currentQuizId, {
     quizId: db.schedule.currentQuizId,
     previousQuizId,
     totalQuestions: count,
     distribution: distResult.targetDistribution,
-  });
+  }, { persist: false });
+  await Promise.all([
+    persistQuestionBank(db),
+    syncScheduleToSupabase(db.schedule),
+  ]);
 
   res.json({
     success: true,
@@ -4695,12 +4779,11 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
   }
 
   db.questions = [...toAdd, ...bank];
-  await persistDB(db);
-
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_QUESTIONS_COPIED_TO_BANK', 'quiz_engine', quiz.id, {
     copiedCount: toAdd.length,
     skippedDuplicates,
-  });
+  }, { persist: false });
+  await persistQuestionBank(db);
 
   res.json({
     success: true,
@@ -4802,7 +4885,12 @@ app.get('/api/student/quizzes', requireParticipant, async (req, res) => {
     ? (db.quizzes || [])
     : (db.quizzes || []).filter((q) => isQuizAssignedTo(q, studentId, participant));
   const quizzes = sortQuizzesForDisplay(visible.map((q) => studentQuizView(db, q, studentId, now)));
-  res.json({ success: true, quizzes, serverTime: now });
+  res.json({
+    success: true,
+    quizzes,
+    serverTime: now,
+    studentMenuVisibility: normalizeStudentMenuVisibility(db.studentMenuVisibility),
+  });
 });
 
 // --- Student: ask the admin for a retake of a quiz they attempted or missed
@@ -5955,15 +6043,25 @@ app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
     hasCompletedRound1: !!completedAttempt,
     currentQuizId,
     hasRetakePermission,
-    attempts: attempts.map((a) => ({
-      id: a.id,
-      quizId: a.quizId || null,
-      roundNumber: a.roundNumber,
-      status: a.status,
-      score: a.score,
-      startedAt: a.startedAt,
-      finishedAt: a.finishedAt,
-    })),
+    studentMenuVisibility: normalizeStudentMenuVisibility(db.studentMenuVisibility),
+    attempts: attempts.map((a) => {
+      const qId = attemptQuizId(a);
+      const qObj = (db.quizzes || []).find((q) => q.id === qId);
+      const totalQ = (a.allocatedQuestionIds || a.allocatedQuestions || []).length || qObj?.questionCount || (a.answers || []).length || 0;
+      const correctCount = (a.answers || []).filter((ans) => ans && ans.isCorrect).length;
+      return {
+        id: a.id,
+        quizId: qId,
+        quizTitle: a.quizTitle || qObj?.title || 'Competition Quiz',
+        roundNumber: a.roundNumber,
+        status: a.status,
+        score: a.score,
+        totalQuestions: totalQ,
+        correctCount,
+        startedAt: a.startedAt,
+        finishedAt: a.finishedAt,
+      };
+    }),
   });
 });
 
@@ -6060,15 +6158,40 @@ app.post('/api/ai-practice/submit', allowPracticeParticipant, (req, res) => {
   });
 });
 
+function buildStudentPracticeStatsSummary(studentId, db) {
+  const engineStats = getStudentPracticeStats({ studentId, db });
+  const key = String(studentId || '').trim().toUpperCase() || 'STUDENT';
+  const rec = (db.aiPracticeRecords && db.aiPracticeRecords[key]) || { totalAttempted: 0, correctCount: 0, currentStreak: 0, sessions: [] };
+  const totalAttempted = (Number(engineStats.totalAttempted) || 0) + (Number(rec.totalAttempted) || 0);
+  const correctCount = (Number(engineStats.totalCorrect) || 0) + (Number(rec.correctCount) || 0);
+  const accuracyPercentage = totalAttempted > 0 ? Math.round((correctCount / totalAttempted) * 100) : 0;
+  const currentStreak = Math.max(Number(engineStats.streak) || 0, Number(rec.currentStreak) || 0);
+  const practicePoints = correctCount * 10;
+  return {
+    ...engineStats,
+    totalAttempted,
+    correctCount,
+    totalCorrect: correctCount,
+    accuracyPercentage,
+    accuracy: accuracyPercentage,
+    currentStreak,
+    streak: currentStreak,
+    practicePoints,
+    xpTotal: practicePoints,
+    sessions: Array.isArray(rec.sessions) ? rec.sessions : [],
+  };
+}
+
 // 3. Get Student Practice Statistics & Mastery Summary
 app.get('/api/ai-practice/stats', allowPracticeParticipant, (req, res) => {
   try {
     const studentId = req.user?.studentId || req.user?.id || req.headers['x-student-id'] || req.query.studentId || 'STUDENT';
     const db = readDB();
-    const stats = getStudentPracticeStats({ studentId, db });
+    const stats = buildStudentPracticeStatsSummary(studentId, db);
     res.json({
       success: true,
-      stats
+      stats,
+      sessions: stats.sessions
     });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch practice statistics: ' + err.message });
@@ -6082,6 +6205,10 @@ app.post('/api/ai-practice/reset-history', allowPracticeParticipant, (req, res) 
       const studentId = req.user?.studentId || req.user?.id || req.headers['x-student-id'] || req.body?.studentId || 'STUDENT';
       const db = readDB();
       const result = resetStudentPracticeHistory({ studentId, db });
+      const key = String(studentId).trim().toUpperCase() || 'STUDENT';
+      if (db.aiPracticeRecords && db.aiPracticeRecords[key]) {
+        delete db.aiPracticeRecords[key];
+      }
       writeDB(db);
       res.json(result);
     } catch (err) {
@@ -6105,6 +6232,140 @@ app.get('/api/ai-practice/concepts', allowPracticeParticipant, (req, res) => {
   }
 });
 
+// 6. Generate Custom Subject/Topic AI Practice Quiz using Student's Own API Key (never stores key or saves to admin bank)
+app.post('/api/ai-practice/generate-quiz', requireParticipant, async (req, res) => {
+  const { apiKey, provider, model, subject, topic, difficulty = 'Moderate', count = 10 } = req.body || {};
+  const cleanKey = normalizePastedApiKey(apiKey || req.headers['x-gemini-api-key'] || '');
+  if (!cleanKey) {
+    return res.status(400).json({ error: 'Please enter your personal Gemini (AIza... / AQ....) or OpenAI (sk-...) API key first.' });
+  }
+  const cleanSubject = String(subject || '').trim();
+  if (!cleanSubject) {
+    return res.status(400).json({ error: 'Please enter or select a Subject for practice.' });
+  }
+  const cleanTopic = String(topic || '').trim();
+  const cleanCount = Math.min(25, Math.max(1, Number(count) || 10));
+  const cleanDifficulty = normalizeDifficultyLabel(difficulty);
+  const detectedProvider = provider
+    ? String(provider).toLowerCase().trim()
+    : cleanKey.startsWith('sk-ant-')
+      ? 'anthropic'
+      : cleanKey.startsWith('sk-')
+        ? 'openai'
+        : 'gemini';
+  if (!VALID_AI_PROVIDERS.includes(detectedProvider)) {
+    return res.status(400).json({ error: `Unsupported AI provider: ${detectedProvider}` });
+  }
+  const effectiveModel = String(model || DEFAULT_AI_MODELS[detectedProvider] || '').trim();
+
+  const systemPrompt = 'You are an expert Computer Science & Academic exam coach. Generate accurate, unambiguous university-level multiple-choice practice questions and return ONLY strict valid JSON with zero markdown fences.';
+  const userPrompt = `Create ${cleanCount} unique multiple-choice practice questions for a student preparing for "${cleanSubject}".
+Topic focus: "${cleanTopic || 'Core concepts of ' + cleanSubject}"
+Difficulty: ${cleanDifficulty}
+Rules:
+1. Every question must have 4 plausible, distinct options and exactly ONE indisputably correct option.
+2. Provide a concise, helpful explanation for the right answer.
+3. Return strict JSON in this exact structure:
+{
+  "questions": [
+    {
+      "question": "Question text",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "Why the correct option is right",
+      "topic": "${cleanTopic || cleanSubject}"
+    }
+  ]
+}`;
+
+  try {
+    const parsed = await callAdminAiProvider({
+      provider: detectedProvider,
+      model: effectiveModel,
+      apiKey: cleanKey,
+      systemPrompt,
+      userPrompt,
+    });
+    const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : []);
+    const normalized = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i] || {};
+      const qText = String(item.question || '').trim();
+      const opts = Array.isArray(item.options) ? item.options.map((o) => String(o ?? '').trim()).filter(Boolean) : [];
+      let cIdx = Number(item.correctIndex);
+      if (!Number.isInteger(cIdx) || cIdx < 0 || cIdx >= opts.length) cIdx = 0;
+      if (!qText || opts.length < 2) continue;
+      normalized.push({
+        id: `PRQ-${Date.now()}-${i + 1}-${crypto.randomBytes(2).toString('hex')}`,
+        subject: cleanSubject,
+        topic: String(item.topic || cleanTopic || cleanSubject).trim(),
+        difficulty: cleanDifficulty,
+        question: qText,
+        options: opts.slice(0, 4),
+        correctIndex: cIdx,
+        explanation: String(item.explanation || '').trim(),
+      });
+    }
+    if (normalized.length === 0) {
+      return res.status(502).json({ error: 'AI returned no valid practice questions. Try adjusting the topic and retry.' });
+    }
+    res.json({
+      success: true,
+      provider: detectedProvider,
+      subject: cleanSubject,
+      topic: cleanTopic,
+      difficulty: cleanDifficulty,
+      questions: normalized.slice(0, cleanCount),
+    });
+  } catch (err) {
+    res.status(400).json({ error: `AI generation failed: ${err.message}` });
+  }
+});
+
+// 7. Record Completed Custom Practice Quiz Score into Student Practice Stats
+app.post('/api/ai-practice/record-result', allowPracticeParticipant, (req, res) => {
+  return withDBLock(async () => {
+    try {
+      const studentId = req.user?.studentId || req.user?.id || req.headers['x-student-id'] || req.body?.studentId || 'STUDENT';
+      const { subject = '', topic = '', difficulty = 'Moderate', totalQuestions = 0, correctCount = 0 } = req.body || {};
+      const totalQ = Math.max(0, Number(totalQuestions) || 0);
+      const corr = Math.min(totalQ, Math.max(0, Number(correctCount) || 0));
+      const db = readDB();
+      if (!db.aiPracticeRecords || typeof db.aiPracticeRecords !== 'object') db.aiPracticeRecords = {};
+      const key = String(studentId).trim().toUpperCase() || 'STUDENT';
+      const prev = db.aiPracticeRecords[key] || { totalAttempted: 0, correctCount: 0, currentStreak: 0, sessions: [] };
+      const updated = {
+        totalAttempted: (Number(prev.totalAttempted) || 0) + totalQ,
+        correctCount: (Number(prev.correctCount) || 0) + corr,
+        currentStreak: corr === totalQ && totalQ > 0 ? (Number(prev.currentStreak) || 0) + corr : corr,
+        sessions: [
+          {
+            id: `PRS-${Date.now()}`,
+            subject: String(subject || '').trim(),
+            topic: String(topic || '').trim(),
+            difficulty,
+            totalQuestions: totalQ,
+            correctCount: corr,
+            percentage: totalQ > 0 ? Math.round((corr / totalQ) * 100) : 0,
+            completedAt: new Date().toISOString(),
+          },
+          ...(Array.isArray(prev.sessions) ? prev.sessions : []),
+        ].slice(0, 50),
+      };
+      db.aiPracticeRecords[key] = updated;
+      writeDB(db);
+      const stats = buildStudentPracticeStatsSummary(studentId, db);
+      res.json({
+        success: true,
+        stats,
+        sessions: updated.sessions,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+});
+
 // ====================================================================
 // ADMIN-CONTROLLED RETAKE PERMISSION ENGINE (STRICT ONE-ATTEMPT SYSTEM)
 // ====================================================================
@@ -6116,6 +6377,7 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), async (r
   }
   const db = readDB();
   const permissions = db.retakePermissions || [];
+  const retakeRequests = db.retakeRequests || [];
   const participants = db.participants || [];
   const attempts = db.attempts || [];
   const results = db.results || [];
@@ -6125,6 +6387,12 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), async (r
     const pAttempts = attempts.filter((a) => sameStudentId(a.studentId, p.studentId));
     const pResults = results.filter((r) => sameStudentId(r.studentId, p.studentId));
     const pPerms = permissions.filter((perm) => sameStudentId(perm.studentId, p.studentId));
+    const pRequests = retakeRequests
+      .filter((r) => sameStudentId(r.studentId, p.studentId))
+      .sort((a, b) => new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0));
+    const pendingRetakeRequests = pRequests.filter((r) => r.status === 'PENDING');
+    const latestRetakeRequest = pRequests[0] || null;
+    const latestPerm = pPerms[0] || null;
 
     const roundStatus = {};
     for (let r = 1; r <= 4; r++) {
@@ -6153,6 +6421,13 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), async (r
       registrationStatus: p.registrationStatus,
       rounds: roundStatus,
       totalAttempts: pAttempts.length,
+      pendingRetakeRequests,
+      pendingRetakeCount: pendingRetakeRequests.length,
+      latestRetakeRequest,
+      hasRejectedRetake: Boolean(
+        (latestRetakeRequest && latestRetakeRequest.status === 'REJECTED') ||
+        (latestPerm && latestPerm.status === 'REJECTED')
+      ),
     };
   });
 
@@ -6317,6 +6592,105 @@ app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, 
     success: true,
     message: `Retake access for ${perm.studentName} (Round 0${perm.roundNumber}) has been revoked.`,
     permission: perm,
+  });
+});
+
+// 3b. Reject a candidate's retake request / decline retake access (Admin Protected)
+app.post('/api/retake/reject', requirePermission('manage_retakes'), async (req, res) => {
+  const { studentId, roundNumber = 1, reason, quizId, requestId } = req.body || {};
+  if (!studentId) {
+    return res.status(400).json({ error: 'Student ID is required.' });
+  }
+
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
+  const db = readDB();
+  const participant = (db.participants || []).find((p) => sameStudentId(p.studentId, studentId));
+  if (!participant) {
+    return res.status(404).json({ error: `Student with ID ${studentId} not found.` });
+  }
+
+  const canonicalSid = participant.studentId;
+  const roundNum = Math.min(4, Math.max(1, Number(roundNumber) || 1));
+  const nowIso = new Date().toISOString();
+  const adminActor = req.user?.username || 'ADMINISTRATOR';
+  const cleanReason = String(reason || 'Retake request declined by administrator').trim().slice(0, 500);
+  const targetQuiz = quizId ? (db.quizzes || []).find((q) => q.id === quizId) : null;
+
+  let rejectedRequestCount = 0;
+  let lastRejectedQuizTitle = targetQuiz?.title || null;
+  if (Array.isArray(db.retakeRequests)) {
+    db.retakeRequests = db.retakeRequests.map((r) => {
+      const matchesTarget = requestId
+        ? r.id === requestId
+        : (sameStudentId(r.studentId, canonicalSid) && (!quizId || r.quizId === quizId));
+      if (r.status === 'PENDING' && matchesTarget) {
+        rejectedRequestCount += 1;
+        if (!lastRejectedQuizTitle && r.quizTitle) lastRejectedQuizTitle = r.quizTitle;
+        return {
+          ...r,
+          status: 'REJECTED',
+          decidedAt: nowIso,
+          decidedBy: adminActor,
+          adminNote: cleanReason,
+        };
+      }
+      return r;
+    });
+  }
+
+  // Revoke any currently active granted permission for the same target if present
+  db.retakePermissions = Array.isArray(db.retakePermissions) ? db.retakePermissions : [];
+  for (const perm of db.retakePermissions) {
+    if (
+      perm.status === 'GRANTED' &&
+      sameStudentId(perm.studentId, canonicalSid) &&
+      Number(perm.roundNumber) === roundNum &&
+      (!quizId || permissionQuizId(perm) === quizId)
+    ) {
+      perm.status = 'REVOKED';
+      perm.revokedAt = nowIso;
+      perm.revokedBy = adminActor;
+    }
+  }
+
+  const rejectionRecord = {
+    id: `PERM-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+    studentId: canonicalSid,
+    studentName: participant.fullName,
+    quizId: quizId || null,
+    quizTitle: lastRejectedQuizTitle || null,
+    roundNumber: roundNum,
+    status: 'REJECTED',
+    rejectedBy: adminActor,
+    rejectedAt: nowIso,
+    grantedBy: adminActor,
+    grantedAt: nowIso,
+    reason: cleanReason,
+  };
+  db.retakePermissions.unshift(rejectionRecord);
+
+  await persistDB(db);
+
+  addNotification(
+    canonicalSid,
+    'Retake Request Declined',
+    `${lastRejectedQuizTitle ? `Your retake request for "${lastRejectedQuizTitle}" was declined.` : 'Your quiz retake request was declined.'} Reason: ${cleanReason}`,
+    'warning'
+  );
+  addAuditLog(adminActor, 'RETAKE_REQUEST_REJECTED', 'admin_action', rejectionRecord.id, {
+    studentId: canonicalSid,
+    quizId: quizId || null,
+    rejectedRequestCount,
+    reason: cleanReason,
+  });
+
+  res.json({
+    success: true,
+    message: `Retake request rejected for ${participant.fullName}. Candidate remains locked.`,
+    rejectedRequestCount,
+    permission: rejectionRecord,
   });
 });
 
@@ -9468,7 +9842,7 @@ app.put('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
     return res.status(400).json({ error: `Provider must be one of: ${VALID_AI_PROVIDERS.join(', ')}` });
   }
   const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider]).trim().slice(0, 120);
-  const cleanKey = String(apiKey || '').trim();
+  const cleanKey = normalizePastedApiKey(apiKey);
 
   const db = readDB();
   const existing = db.aiProviderConfig || null;
@@ -9514,7 +9888,7 @@ app.post('/api/admin/ai-provider/test', requireSuperAdmin, async (req, res) => {
     const cfg = db.aiProviderConfig || {};
     const provider = String(body.provider || cfg.provider || 'gemini').toLowerCase().trim();
     const model = String(body.model || cfg.model || DEFAULT_AI_MODELS[provider] || '').trim();
-    const rawKey = String(body.apiKey || '').trim() || decryptAiApiKey(cfg.encryptedKey);
+    const rawKey = normalizePastedApiKey(body.apiKey) || decryptAiApiKey(cfg.encryptedKey);
     if (!rawKey) {
       return res.status(400).json({ error: 'No API key configured or provided to test.' });
     }

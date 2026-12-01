@@ -58,6 +58,8 @@ import {
   apiStudentLogin, 
   apiStudentResetPassword, 
   apiGetStudentQuizStatus, 
+  apiGetStudentQuizzes,
+  apiGetCompetition,
   apiStartQuizAttempt, 
   apiSubmitQuizAnswer, 
   apiSkipQuizQuestion, 
@@ -93,10 +95,11 @@ import {
   apiGetAIPracticeStats,
   apiResetAIPracticeHistory,
   apiGetAIPracticeConcepts,
+  apiGenerateStudentPracticeQuiz,
+  apiRecordStudentPracticeResult,
   getStudentGeminiApiKey,
   setStudentGeminiApiKey
 } from '../utils/api';
-import { clientGeneratePracticeQuestion, clientGenerateGeminiPracticeQuestion } from '../utils/aiPracticeClient';
 import { 
   getLoggedInStudent, 
   setLoggedInStudent, 
@@ -187,6 +190,18 @@ export default function StudentPortal({
 
   // Dashboard Data States
   const [studentStatus, setStudentStatus] = useState(null);
+  const [dashboardQuizzes, setDashboardQuizzes] = useState([]);
+  const [announcedSubjects, setAnnouncedSubjects] = useState([]);
+  const [resultsGroupBy, setResultsGroupBy] = useState('quiz'); // 'quiz' | 'week' | 'month'
+  const [studentMenuVisibility, setStudentMenuVisibility] = useState({
+    overview: true,
+    aiPractice: true,
+    team: false,
+    quiz: true,
+    announcements: true,
+    rules: true,
+    admit: true,
+  });
   const [announcements, setAnnouncements] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [myLeaderboardRank, setMyLeaderboardRank] = useState(null);
@@ -284,15 +299,13 @@ export default function StudentPortal({
     } catch {}
   };
 
-  // AI Practice Arena States (Dynamic AI Question Generation)
-  const [practiceQuestion, setPracticeQuestion] = useState(null);
+  // AI Practice Arena States (BYOK Custom Subject & Topic Quiz Generator)
+  const [practiceSubjectInput, setPracticeSubjectInput] = useState('');
+  const [practiceTopicInput, setPracticeTopicInput] = useState('');
+  const [practiceDifficultyInput, setPracticeDifficultyInput] = useState('Moderate');
+  const [practiceCountInput, setPracticeCountInput] = useState(10);
   const [practiceLoading, setPracticeLoading] = useState(false);
-  const [practiceSelectedOption, setPracticeSelectedOption] = useState(null);
-  const [practiceSubmitting, setPracticeSubmitting] = useState(false);
-  const [practiceResult, setPracticeResult] = useState(null);
-  const [practiceSubjectFilter, setPracticeSubjectFilter] = useState('');
-  const [practiceDifficultyFilter, setPracticeDifficultyFilter] = useState('');
-  const [practiceTypeFilter, setPracticeTypeFilter] = useState('');
+  const [practiceQuizSession, setPracticeQuizSession] = useState(null);
   const [practiceStats, setPracticeStats] = useState({
     totalAttempted: 0,
     correctCount: 0,
@@ -300,9 +313,7 @@ export default function StudentPortal({
     currentStreak: 0,
     practicePoints: 0
   });
-  const [practiceConcepts, setPracticeConcepts] = useState({ subjects: [], adminReferenceReady: false });
   const [practiceError, setPracticeError] = useState('');
-  const [practiceTimeStart, setPracticeTimeStart] = useState(Date.now());
   const [studentGeminiKey, setStudentGeminiKey] = useState('');
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [showGeminiKey, setShowGeminiKey] = useState(false);
@@ -319,21 +330,21 @@ export default function StudentPortal({
     e?.preventDefault();
     const cleaned = String(geminiKeyInput || '').trim();
     if (!cleaned) {
-      setGeminiKeyFeedback('Please paste your Google Gemini API key first (starts with AIza... or AQ....).');
+      setGeminiKeyFeedback('Please paste your personal Gemini (AIza... / AQ....) or OpenAI (sk-...) API key first.');
       return;
     }
     setStudentGeminiApiKey(currentUser?.studentId || '', cleaned);
     setStudentGeminiKey(cleaned);
-    setGeminiKeyFeedback('');
+    setGeminiKeyFeedback('Personal API key saved in your browser. Enter any Subject & Topic below (or pick an announced quiz topic) and click Generate Practice Quiz!');
     setShowGeminiGuide(false);
-    loadNextPracticeQuestion(undefined, undefined, undefined, cleaned, true);
   };
 
   const handleClearGeminiKey = () => {
     setStudentGeminiApiKey(currentUser?.studentId || '', '');
     setStudentGeminiKey('');
     setGeminiKeyInput('');
-    setGeminiKeyFeedback('Removed personal Gemini API key. Switched back to Built-in CS Engine.');
+    setPracticeQuizSession(null);
+    setGeminiKeyFeedback('Personal API key removed. Enter your key whenever you want to generate AI practice quizzes.');
   };
 
   const loadPracticeStats = async () => {
@@ -345,140 +356,114 @@ export default function StudentPortal({
     } catch {}
   };
 
-  const loadPracticeConcepts = async () => {
-    try {
-      const res = await apiGetAIPracticeConcepts();
-      if (res && res.success) {
-        setPracticeConcepts({
-          subjects: res.subjects || [],
-          adminReferenceReady: !!res.adminReferenceReady
-        });
-      }
-    } catch {}
-  };
+  const handleGeneratePracticeQuiz = async (e, overrideOpts = {}) => {
+    if (e?.preventDefault) e.preventDefault();
+    const subject = String(overrideOpts.subject ?? practiceSubjectInput).trim();
+    const topic = String(overrideOpts.topic ?? practiceTopicInput).trim();
+    const difficulty = overrideOpts.difficulty ?? practiceDifficultyInput;
+    const count = overrideOpts.count ?? practiceCountInput;
 
-  const loadNextPracticeQuestion = async (overrideSubject, overrideDifficulty, overrideType, overrideGeminiKey, forceFresh = false) => {
+    if (!studentGeminiKey) {
+      setPracticeError('Please save your personal Gemini or OpenAI API key first to generate practice questions.');
+      return;
+    }
+    if (!subject) {
+      setPracticeError('Please type a Subject or click one of the announced quiz topics.');
+      return;
+    }
+
     setPracticeLoading(true);
     setPracticeError('');
     setGeminiKeyFeedback('');
-    setPracticeResult(null);
-    setPracticeSelectedOption(null);
     try {
-      const subjectId = overrideSubject !== undefined ? overrideSubject : practiceSubjectFilter;
-      const difficulty = overrideDifficulty !== undefined ? overrideDifficulty : practiceDifficultyFilter;
-      const questionType = overrideType !== undefined ? overrideType : practiceTypeFilter;
-      const effectiveKey = overrideGeminiKey !== undefined ? overrideGeminiKey : studentGeminiKey;
-
-      const res = await apiGetNextAIPracticeQuestion({
-        subjectId: subjectId || undefined,
-        difficulty: difficulty || undefined,
-        questionType: questionType || undefined,
-        geminiApiKey: effectiveKey || undefined,
-        forceFresh
+      const res = await apiGenerateStudentPracticeQuiz({
+        apiKey: studentGeminiKey,
+        subject,
+        topic,
+        difficulty,
+        count,
       });
-
-      if (res?.aiWarning) {
-        setGeminiKeyFeedback(res.aiWarning);
-      }
-
-      if (res && (res.question || (res.success && res.question))) {
-        setPracticeQuestion(res.question);
-        setPracticeTimeStart(Date.now());
-        if (res.stats) setPracticeStats(res.stats);
+      if (res && res.success && Array.isArray(res.questions) && res.questions.length > 0) {
+        setPracticeQuizSession({
+          subject: res.subject || subject,
+          topic: res.topic || topic,
+          difficulty: res.difficulty || difficulty,
+          questions: res.questions,
+          currentIndex: 0,
+          answers: {},
+          checked: {},
+          finished: false,
+        });
       } else {
-        const fallback = effectiveKey
-          ? await clientGenerateGeminiPracticeQuestion({
-              subjectId: subjectId || undefined,
-              difficulty: difficulty || undefined,
-              questionType: questionType || undefined,
-              geminiApiKey: effectiveKey
-            })
-          : clientGeneratePracticeQuestion({
-              subjectId: subjectId || undefined,
-              difficulty: difficulty || undefined,
-              questionType: questionType || undefined
-            });
-        if (fallback?.aiWarning) setGeminiKeyFeedback(fallback.aiWarning);
-        if (fallback && fallback.question) {
-          setPracticeQuestion(fallback.question);
-          setPracticeTimeStart(Date.now());
-          if (fallback.stats) setPracticeStats(fallback.stats);
-        } else {
-          setPracticeError(res?.error || 'Could not generate a practice question at this time. Please retry.');
-        }
+        setPracticeError(res?.error || 'Could not generate practice questions. Check your API key and try again.');
       }
     } catch (err) {
-      try {
-        const effectiveKey = overrideGeminiKey !== undefined ? overrideGeminiKey : studentGeminiKey;
-        const fallback = effectiveKey
-          ? await clientGenerateGeminiPracticeQuestion({
-              subjectId: overrideSubject !== undefined ? overrideSubject : practiceSubjectFilter,
-              difficulty: overrideDifficulty !== undefined ? overrideDifficulty : practiceDifficultyFilter,
-              questionType: overrideType !== undefined ? overrideType : practiceTypeFilter,
-              geminiApiKey: effectiveKey
-            })
-          : clientGeneratePracticeQuestion({
-              subjectId: overrideSubject !== undefined ? overrideSubject : practiceSubjectFilter,
-              difficulty: overrideDifficulty !== undefined ? overrideDifficulty : practiceDifficultyFilter,
-              questionType: overrideType !== undefined ? overrideType : practiceTypeFilter
-            });
-        if (fallback?.aiWarning) setGeminiKeyFeedback(fallback.aiWarning);
-        if (fallback && fallback.question) {
-          setPracticeQuestion(fallback.question);
-          setPracticeTimeStart(Date.now());
-          if (fallback.stats) setPracticeStats(fallback.stats);
-          return;
-        }
-      } catch {}
-      setPracticeError(err?.message || 'Error generating dynamic AI question.');
+      setPracticeError(err?.message || 'Error generating AI practice quiz.');
     } finally {
       setPracticeLoading(false);
     }
   };
 
-  const handleSelectPracticeOption = (idx) => {
-    if (practiceResult) return;
-    setPracticeSelectedOption(idx);
+  const handleSelectPracticeQuizOption = (optIdx) => {
+    setPracticeQuizSession((prev) => {
+      if (!prev || prev.finished) return prev;
+      const idx = prev.currentIndex;
+      if (prev.checked[idx]) return prev;
+      return {
+        ...prev,
+        answers: { ...prev.answers, [idx]: optIdx },
+      };
+    });
   };
 
-  const handleSubmitPracticeAnswer = async () => {
-    if (!practiceQuestion || practiceSelectedOption === null || practiceSubmitting || practiceResult) return;
-    setPracticeSubmitting(true);
-    try {
-      const timeSpent = Math.max(1, Math.round((Date.now() - practiceTimeStart) / 1000));
-      const res = await apiSubmitAIPracticeAnswer({
-        questionId: practiceQuestion.id,
-        selectedIndex: practiceSelectedOption,
-        timeSpentSeconds: timeSpent
-      });
-
-      if (res && res.success) {
-        setPracticeResult(res);
-        if (res.stats) setPracticeStats(res.stats);
-        if (res.isCorrect) {
-          try { playCorrectChime(); } catch {}
-        }
-      } else {
-        setPracticeError(res?.error || 'Failed to submit practice answer.');
+  const handleCheckPracticeQuizAnswer = () => {
+    setPracticeQuizSession((prev) => {
+      if (!prev || prev.finished) return prev;
+      const idx = prev.currentIndex;
+      if (prev.answers[idx] === undefined) return prev;
+      const q = prev.questions[idx];
+      if (q && Number(prev.answers[idx]) === Number(q.correctIndex)) {
+        try { playCorrectChime(); } catch {}
       }
-    } catch (err) {
-      setPracticeError(err?.message || 'Error evaluating practice answer.');
-    } finally {
-      setPracticeSubmitting(false);
-    }
+      return {
+        ...prev,
+        checked: { ...prev.checked, [idx]: true },
+      };
+    });
+  };
+
+  const handleFinishPracticeQuiz = async () => {
+    if (!practiceQuizSession || practiceQuizSession.finished) return;
+    const { questions, answers, subject, topic, difficulty } = practiceQuizSession;
+    const totalQuestions = questions.length;
+    let correctCount = 0;
+    const checkedAll = {};
+    questions.forEach((q, idx) => {
+      checkedAll[idx] = true;
+      if (answers[idx] !== undefined && Number(answers[idx]) === Number(q.correctIndex)) {
+        correctCount += 1;
+      }
+    });
+    setPracticeQuizSession((prev) => prev ? { ...prev, checked: checkedAll, finished: true } : prev);
+    try {
+      const rec = await apiRecordStudentPracticeResult({
+        subject,
+        topic,
+        difficulty,
+        totalQuestions,
+        correctCount,
+      });
+      if (rec && rec.stats) setPracticeStats(rec.stats);
+    } catch {}
   };
 
   const handleResetPracticeHistory = async () => {
-    if (!window.confirm('Reset your practice question history? This will allow previously practiced questions to reappear in your dynamic pool.')) return;
+    if (!window.confirm('Reset your practice statistics?')) return;
     try {
-      setPracticeLoading(true);
       await apiResetAIPracticeHistory();
+      setPracticeQuizSession(null);
       await loadPracticeStats();
-      await loadNextPracticeQuestion();
     } catch {}
-    finally {
-      setPracticeLoading(false);
-    }
   };
 
   // Anti-Cheating & Browser Lock States
@@ -1095,14 +1080,30 @@ export default function StudentPortal({
     const activeStudent = currentUser || getLoggedInStudent();
     if (!activeStudent) return;
     try {
-      const [statusData, annList, notifList, lbData, scheduleRes, meRes] = await Promise.all([
+      const [statusData, quizzesRes, compData, annList, notifList, lbData, scheduleRes, meRes] = await Promise.all([
         apiGetStudentQuizStatus(),
+        apiGetStudentQuizzes(),
+        apiGetCompetition(),
         apiGetAnnouncements(),
         apiGetNotifications(),
         apiGetLeaderboard(),
         apiGetScheduleStatus(),
         apiGetStudentMe(),
       ]);
+
+      const nextVis =
+        statusData?.studentMenuVisibility ||
+        quizzesRes?.studentMenuVisibility ||
+        compData?.studentMenuVisibility;
+      if (nextVis && typeof nextVis === 'object') {
+        setStudentMenuVisibility((prev) => ({ ...prev, ...nextVis, overview: true }));
+      }
+      if (quizzesRes && quizzesRes.success && Array.isArray(quizzesRes.quizzes)) {
+        setDashboardQuizzes(quizzesRes.quizzes);
+      }
+      if (compData && Array.isArray(compData.subjects)) {
+        setAnnouncedSubjects(compData.subjects);
+      }
 
       // Determine authoritative approval status across all sync channels
       // When server endpoints return data, server status is authoritative over local storage
@@ -1280,29 +1281,32 @@ export default function StudentPortal({
     }
   };
 
-  // Poll partner data and notifications every 10 seconds when in dashboard
+  // Poll partner data (only when Team menu is enabled) and notifications every 10 seconds when in dashboard
   useEffect(() => {
     if (!isOpen || !currentUser || activeQuizAttempt) return;
 
-    loadPartnerData();
+    if (studentMenuVisibility.team) loadPartnerData();
     const interval = setInterval(() => {
-      loadPartnerData();
+      if (studentMenuVisibility.team) loadPartnerData();
       apiGetNotifications().then((nList) => {
         if (nList) setNotifications(nList);
       }).catch(() => {});
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [isOpen, Boolean(currentUser), Boolean(activeQuizAttempt)]);
+  }, [isOpen, Boolean(currentUser), Boolean(activeQuizAttempt), Boolean(studentMenuVisibility.team)]);
 
-  // Auto-fetch practice stats, concepts & initial question when visiting AI Practice tab
+  // Redirect away from any tab hidden by Super Admin
+  useEffect(() => {
+    if (activeTab !== 'overview' && studentMenuVisibility[activeTab] === false) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, studentMenuVisibility]);
+
+  // Load practice stats when visiting AI Practice tab (no old static questions loaded)
   useEffect(() => {
     if (activeTab === 'aiPractice' && currentUser) {
       loadPracticeStats();
-      loadPracticeConcepts();
-      if (!practiceQuestion && !practiceLoading) {
-        loadNextPracticeQuestion();
-      }
     }
   }, [activeTab, currentUser]);
 
@@ -2163,7 +2167,7 @@ export default function StudentPortal({
     { id: 'announcements', label: 'Announcements', icon: Bell, badge: announcements.length ? `${announcements.length}` : null },
     { id: 'rules', label: 'Rules & Conduct', icon: BookOpen, badge: null },
     { id: 'admit', label: 'My Admit Pass', icon: Printer, badge: null },
-  ];
+  ].filter((tab) => tab.id === 'overview' || studentMenuVisibility[tab.id] !== false);
 
   /* =========================================================================
      SCREEN 1: FULL SCREEN SKY-BLUE MASCOT DEDICATED STUDENT LOGIN
@@ -2630,798 +2634,851 @@ export default function StudentPortal({
         }`}>
 
           {/* ======================================================== */}
-          {/* TAB 1: DASHBOARD OVERVIEW */}
+          {/* TAB 1: COMPACT DASHBOARD OVERVIEW                        */}
           {/* ======================================================== */}
-          {activeTab === 'overview' && (
-            <div className="space-y-4 max-w-6xl mx-auto">
-              
-              {/* Solid Compact Summary Header */}
-              <div className={`rounded-xl p-4 sm:p-5 border ${
-                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}>
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div>
-                    <div className={`text-[10px] font-mono font-bold uppercase tracking-wider mb-1 ${
-                      isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}>
-                      COMSATS Computing Championship 2026
-                    </div>
-                    <h2 className={`text-xl sm:text-2xl font-heading font-black ${
-                      isDark ? 'text-white' : 'text-slate-900'
-                    }`}>
-                      {currentUser.fullName}
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-2 mt-1">
-                      <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                        ID: <span className={`font-mono font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>{currentUser.studentId}</span> • {currentUser.degreeProgram || currentUser.department} ({currentUser.semester || '4th Semester'})
-                      </p>
-                      {(() => {
-                        const isStudentApproved = 
-                          currentUser?.registrationStatus === 'Approved' ||
-                          currentUser?.status === 'Verified' ||
-                          studentStatus?.isApproved ||
-                          studentStatus?.registrationStatus === 'Approved' ||
-                          studentStatus?.studentApproval?.isApproved;
-                        const isStudentRejected = !isStudentApproved && (
-                          currentUser?.registrationStatus === 'Rejected' ||
-                          studentStatus?.registrationStatus === 'Rejected' ||
-                          studentStatus?.studentApproval?.status === 'Rejected'
-                        );
-                        return isStudentApproved ? (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Approved</span>
-                          </span>
-                        ) : isStudentRejected ? (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white inline-flex items-center gap-1">
-                            <AlertCircle className="w-3 h-3" />
-                            <span>Rejected</span>
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-600 text-white inline-flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            <span>Pending Approval</span>
-                          </span>
-                        );
-                      })()}
-                    </div>
-                  </div>
+          {activeTab === 'overview' && (() => {
+            const isStudentApproved =
+              currentUser?.registrationStatus === 'Approved' ||
+              currentUser?.status === 'Verified' ||
+              studentStatus?.isApproved ||
+              studentStatus?.registrationStatus === 'Approved' ||
+              studentStatus?.studentApproval?.isApproved;
+            const isStudentRejected = !isStudentApproved && (
+              currentUser?.registrationStatus === 'Rejected' ||
+              studentStatus?.registrationStatus === 'Rejected' ||
+              studentStatus?.studentApproval?.status === 'Rejected'
+            );
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => setActiveTab('quiz')}
-                      className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>Open Quiz Arena</span>
-                    </button>
-                    <button
-                      onClick={() => setActiveTab('aiPractice')}
-                      className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-heading font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>AI Practice</span>
-                    </button>
-                    <button
-                      onClick={() => setActiveTab('team')}
-                      className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-heading font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Team ({enrolledCount})</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+            const runningQuizzes = dashboardQuizzes.filter((q) => q.state === 'LIVE');
+            const upcomingQuizzes = dashboardQuizzes.filter((q) => q.state === 'UPCOMING' || q.state === 'AWAITING_QUESTIONS');
+            const previousQuizzes = dashboardQuizzes.filter((q) => q.state === 'ENDED' || (q.attemptsCount > 0 && q.state !== 'LIVE'));
 
-              {/* Compact Metrics Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-900">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Registration Status</div>
-                  <div className="text-sm font-heading font-black text-emerald-700 flex items-center gap-1.5 mt-1">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Verified Active</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 font-mono mt-0.5">Ref: {currentUser.id}</div>
-                </div>
+            // Build normalized finished results list from server attempts + fallback to quiz summaries
+            const rawAttempts = Array.isArray(studentStatus?.attempts) ? studentStatus.attempts : [];
+            const finishedAttempts = rawAttempts
+              .filter((a) => ['completed', 'timed_out', 'terminated'].includes(a.status))
+              .map((a) => {
+                const ts = a.finishedAt || a.startedAt;
+                const d = ts ? new Date(ts) : new Date();
+                const score = Number(a.score) || 0;
+                const total = Number(a.totalQuestions) || 0;
+                const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+                return {
+                  id: a.id,
+                  quizId: a.quizId,
+                  quizTitle: a.quizTitle || 'Competition Quiz',
+                  score,
+                  totalQuestions: total,
+                  pct,
+                  date: d,
+                  status: a.status,
+                };
+              })
+              .sort((a, b) => b.date - a.date);
 
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-900">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Team Enrollment</div>
-                  <div className="text-sm font-heading font-black text-blue-700 flex items-center gap-1.5 mt-1">
-                    <Users className="w-4 h-4" />
-                    <span>{currentTeamTotal} of 4 Enrolled</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {currentMembersList.length > 0 ? `${currentMembersList.length} teammate(s)` : 'Teammate slots open'}
-                  </div>
-                </div>
+            const resultRows = finishedAttempts.length > 0
+              ? finishedAttempts
+              : dashboardQuizzes
+                  .filter((q) => (q.attemptsCount || 0) > 0)
+                  .map((q) => {
+                    const score = Number(q.lastScore ?? q.bestScore) || 0;
+                    const total = Number(q.questionCount) || 0;
+                    const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+                    return {
+                      id: q.id,
+                      quizId: q.id,
+                      quizTitle: q.title,
+                      score,
+                      totalQuestions: total,
+                      pct,
+                      date: q.endAt ? new Date(q.endAt) : new Date(),
+                      status: 'completed',
+                    };
+                  });
 
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-900">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Tournament Points</div>
-                  <div className="text-lg font-heading font-black text-slate-900 mt-0.5">
-                    {studentStatus?.totalScore || 0} <span className="text-xs text-slate-500 font-normal">pts</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500">Official Leaderboard Tally</div>
-                </div>
+            // Weekly grouping helper (Monday-start week key)
+            const getWeekGroup = (d) => {
+              const dt = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+              const day = dt.getDay();
+              const diff = (day === 0 ? -6 : 1) - day;
+              dt.setDate(dt.getDate() + diff);
+              const end = new Date(dt);
+              end.setDate(dt.getDate() + 6);
+              const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+              const label = `${dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+              return { key, label, sortMs: dt.getTime() };
+            };
 
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-900">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Official Admit Pass</div>
-                  <button
-                    onClick={() => setShowPassModal(true)}
-                    className="mt-1.5 text-xs font-heading font-bold text-blue-600 hover:text-blue-700 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>View / Print Pass</span>
-                  </button>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Exam Hall Clearance</div>
-                </div>
-              </div>
+            const weeklyGroups = Array.from(
+              resultRows.reduce((map, row) => {
+                const wk = getWeekGroup(row.date);
+                const cur = map.get(wk.key) || { ...wk, items: [], totalScore: 0, totalQ: 0 };
+                cur.items.push(row);
+                cur.totalScore += row.score;
+                cur.totalQ += row.totalQuestions;
+                map.set(wk.key, cur);
+                return map;
+              }, new Map()).values()
+            ).sort((a, b) => b.sortMs - a.sortMs);
 
-              {/* EXAMINATION MARKS & CURRICULUM CARD */}
-              <div className="rounded-xl p-4 sm:p-5 bg-white border border-slate-200 space-y-4 text-slate-900">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-blue-600">
-                      <Award className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="font-heading font-black text-base sm:text-lg text-slate-900">Examination Marks &amp; Performance</h3>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                          LIVE
+            const monthlyGroups = Array.from(
+              resultRows.reduce((map, row) => {
+                const key = `${row.date.getFullYear()}-${String(row.date.getMonth() + 1).padStart(2, '0')}`;
+                const label = row.date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+                const cur = map.get(key) || { key, label, sortMs: new Date(row.date.getFullYear(), row.date.getMonth(), 1).getTime(), items: [], totalScore: 0, totalQ: 0 };
+                cur.items.push(row);
+                cur.totalScore += row.score;
+                cur.totalQ += row.totalQuestions;
+                map.set(key, cur);
+                return map;
+              }, new Map()).values()
+            ).sort((a, b) => b.sortMs - a.sortMs);
+
+            const cardCls = isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900';
+            const subCardCls = isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200';
+            const mutedCls = isDark ? 'text-slate-400' : 'text-slate-500';
+
+            return (
+              <div className="space-y-3.5 max-w-5xl mx-auto">
+
+                {/* Compact Student Summary Strip */}
+                <div className={`rounded-xl px-4 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${cardCls}`}>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base sm:text-lg font-heading font-black truncate">{currentUser.fullName}</h2>
+                      <span className={`text-[11px] font-mono px-2 py-0.5 rounded font-bold ${isDark ? 'bg-slate-800 text-slate-200' : 'bg-slate-100 text-slate-700'}`}>
+                        {currentUser.studentId}
+                      </span>
+                      {isStudentApproved ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" /> Approved
                         </span>
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        Verified score for <span className="font-mono text-slate-800 font-bold">{currentUser.studentId}</span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <div className="text-right">
-                      <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Marks</div>
-                      <div className="text-2xl font-heading font-black text-slate-900">
-                        {studentStatus?.totalScore ?? 0} <span className="text-xs font-normal text-slate-500">/ 200 pts</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Single Combined Championship: 7 Core Computer Science Subjects */}
-                <div>
-                  <div className="text-[11px] font-heading font-bold text-slate-600 uppercase tracking-wider mb-2.5 flex items-center justify-between">
-                    <span>Championship Curriculum: 7 Core Computer Science Subjects</span>
-                    <span className="text-[11px] font-mono text-slate-500">Combined Round</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                    {[
-                      { id: 'pf', name: 'Programming Fundamentals', desc: 'Variables, loops & functions' },
-                      { id: 'oop', name: 'Object Oriented Programming', desc: 'Inheritance, polymorphism, classes' },
-                      { id: 'dsa', name: 'Data Structures & Algorithms', desc: 'Arrays, trees, graphs, Big-O' },
-                      { id: 'dbms', name: 'Database Systems', desc: 'SQL, ER models & transactions' },
-                      { id: 'cn', name: 'Computer Networks', desc: 'OSI layers, protocols, IP routing' },
-                      { id: 'se', name: 'Software Engineering', desc: 'SDLC, Agile, quality & testing' },
-                      { id: 'os', name: 'Operating Systems', desc: 'Concurrency, memory & scheduling' }
-                    ].map((subj, idx) => (
-                      <div key={subj.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                        <div className="flex items-center justify-between gap-1 text-xs mb-0.5">
-                          <span className="font-heading font-bold text-slate-900 truncate">{subj.name}</span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white text-slate-600 border border-slate-200 font-bold shrink-0">
-                            #{idx + 1}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500">{subj.desc}</p>
-                      </div>
-                    ))}
-
-                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-col justify-between">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-heading font-bold text-emerald-900">Grand Score</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold">
-                          +1 Pt
+                      ) : isStudentRejected ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white inline-flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" /> Rejected
                         </span>
-                      </div>
-                      <div className="text-lg font-heading font-black text-emerald-700 mt-1">
-                        {studentStatus?.totalScore ?? 0} pts
-                      </div>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-600 text-white inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> Pending Approval
+                        </span>
+                      )}
                     </div>
+                    <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
+                      {currentUser.degreeProgram || currentUser.department} • {currentUser.semester || '4th Semester'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold ${subCardCls}`}>
+                      Score: <span className="text-emerald-500">{studentStatus?.totalScore ?? 0} pts</span>
+                    </div>
+                    {studentMenuVisibility.quiz !== false && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('quiz')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>Quiz Arena</span>
+                      </button>
+                    )}
+                    {studentMenuVisibility.admit !== false && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPassModal(true)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700' : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'}`}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Admit Pass</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
 
-              {/* Tournament Schedule Card */}
-              <div className="p-4 sm:p-5 rounded-xl bg-white border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 text-slate-900">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-blue-600 shrink-0">
-                    <Calendar className="w-5 h-5" />
+                {/* Running / Upcoming / Previous Quizzes (Compact 3-Column Grid) */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                  {/* Running Quizzes */}
+                  <div className={`rounded-xl p-3.5 border space-y-2.5 ${cardCls}`}>
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-heading font-black text-xs uppercase tracking-wider flex items-center gap-1.5 text-emerald-500">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                        <span>Running Quizzes ({runningQuizzes.length})</span>
+                      </h3>
+                    </div>
+                    {runningQuizzes.length === 0 ? (
+                      <p className={`text-xs py-2 ${mutedCls}`}>No quiz is running right now.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {runningQuizzes.slice(0, 4).map((q) => (
+                          <div key={q.id} className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${subCardCls}`}>
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs truncate">{q.title}</div>
+                              <div className={`text-[10px] font-mono ${mutedCls}`}>
+                                {q.questionCount} Qs • {q.timePerQuestionSeconds}s/Q
+                              </div>
+                            </div>
+                            {q.canStart && studentMenuVisibility.quiz !== false ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuizError('');
+                                  setActiveTab('quiz');
+                                  openQuizRules(1, q.id);
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                              >
+                                {q.myStatus === 'IN_PROGRESS' ? 'Resume' : 'Start'}
+                              </button>
+                            ) : (
+                              <span className={`text-[10px] font-mono px-2 py-0.5 rounded shrink-0 ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}>
+                                {q.myStatus === 'ATTEMPTED' ? 'Submitted' : q.myStatus}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <h4 className="font-heading font-bold text-slate-900 text-sm sm:text-base">Grand Championship: COMSATS Islamabad</h4>
-                    <p className="text-xs text-slate-500 mt-0.5">Venue: Main University Auditorium &amp; CS Computing Complex</p>
+
+                  {/* Upcoming Quizzes */}
+                  <div className={`rounded-xl p-3.5 border space-y-2.5 ${cardCls}`}>
+                    <h3 className="font-heading font-black text-xs uppercase tracking-wider flex items-center gap-1.5 text-amber-500">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Upcoming Quizzes ({upcomingQuizzes.length})</span>
+                    </h3>
+                    {upcomingQuizzes.length === 0 ? (
+                      <p className={`text-xs py-2 ${mutedCls}`}>No upcoming quizzes scheduled.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {upcomingQuizzes.slice(0, 4).map((q) => (
+                          <div key={q.id} className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${subCardCls}`}>
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs truncate">{q.title}</div>
+                              <div className={`text-[10px] font-mono truncate ${mutedCls}`}>
+                                {q.startAt ? new Date(q.startAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Scheduled'} • {q.questionCount} Qs
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-500 border border-amber-500/30 shrink-0">
+                              {q.state === 'AWAITING_QUESTIONS' ? 'Starting shortly' : 'Upcoming'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Previous Quizzes */}
+                  <div className={`rounded-xl p-3.5 border space-y-2.5 ${cardCls}`}>
+                    <h3 className="font-heading font-black text-xs uppercase tracking-wider flex items-center gap-1.5 text-blue-500">
+                      <Award className="w-3.5 h-3.5" />
+                      <span>Previous Quizzes ({previousQuizzes.length})</span>
+                    </h3>
+                    {previousQuizzes.length === 0 ? (
+                      <p className={`text-xs py-2 ${mutedCls}`}>No previous quizzes yet.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {previousQuizzes.slice(0, 4).map((q) => (
+                          <div key={q.id} className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${subCardCls}`}>
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs truncate">{q.title}</div>
+                              <div className={`text-[10px] font-mono ${mutedCls}`}>
+                                {q.attemptsCount > 0
+                                  ? `Score: ${q.lastScore ?? 0} / ${q.questionCount} pts`
+                                  : 'Ended • Not attempted'}
+                              </div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 ${
+                              q.attemptsCount > 0 ? 'bg-blue-500/15 text-blue-500' : isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-200 text-slate-600'
+                            }`}>
+                              {q.attemptsCount > 0 ? `${q.lastScore ?? 0} pts` : 'Missed'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
-                <span className="text-xs font-mono px-2.5 py-1 rounded bg-blue-50 text-blue-700 border border-blue-200 font-bold self-start md:self-auto">
-                  Stage 01: Screening MCQs
-                </span>
-              </div>
 
-              {/* Compact AI Practice Quick Access */}
-              <div className={`rounded-xl p-4 sm:p-5 border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
-                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}>
-                <div className="flex items-start sm:items-center gap-3">
-                  <div className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
-                    isDark ? 'bg-slate-800 border-slate-700 text-blue-400' : 'bg-blue-50 border-blue-200 text-blue-700'
-                  }`}>
-                    <Sparkles className="w-5 h-5" />
-                  </div>
-                  <div>
+                {/* Compact Results Card: By Quiz / By Week / By Month */}
+                <div className={`rounded-xl p-4 border space-y-3 ${cardCls}`}>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200 dark:border-slate-800">
                     <div className="flex items-center gap-2">
-                      <h4 className={`font-heading font-black text-base ${isDark ? 'text-white' : 'text-slate-900'}`}>AI Practice Questions</h4>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-600 text-white">
-                        BYOK + BUILT-IN
+                      <Award className="w-4 h-4 text-blue-500" />
+                      <h3 className="font-heading font-black text-sm">My Results</h3>
+                      <span className={`text-[11px] font-mono ${mutedCls}`}>
+                        ({resultRows.length} completed)
                       </span>
                     </div>
-                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      Practice non-repeating CS questions with your own free Gemini API key or built-in engine.
-                    </p>
-                    <div className={`flex flex-wrap items-center gap-4 mt-1.5 text-[11px] font-mono ${
-                      isDark ? 'text-slate-400' : 'text-slate-600'
-                    }`}>
-                      <span>Attempted: <strong className={isDark ? 'text-white' : 'text-slate-900'}>{practiceStats?.totalAttempted || 0}</strong></span>
-                      <span>Accuracy: <strong className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>{practiceStats?.accuracyPercentage || 0}%</strong></span>
-                      <span>XP: <strong className={isDark ? 'text-amber-400' : 'text-amber-700'}>{practiceStats?.practicePoints || 0} pts</strong></span>
+
+                    <div className={`inline-flex p-0.5 rounded-lg border text-[11px] font-bold self-start sm:self-auto ${subCardCls}`}>
+                      {[
+                        { id: 'quiz', label: 'By Quiz' },
+                        { id: 'week', label: 'By Week' },
+                        { id: 'month', label: 'By Month' },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setResultsGroupBy(tab.id)}
+                          className={`px-3 py-1 rounded-md transition-colors cursor-pointer ${
+                            resultsGroupBy === tab.id
+                              ? 'bg-blue-600 text-white'
+                              : isDark ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
+
+                  {resultRows.length === 0 ? (
+                    <p className={`text-xs py-4 text-center ${mutedCls}`}>
+                      No finished quiz results yet. Complete a live quiz to view results by quiz, week, and month.
+                    </p>
+                  ) : resultsGroupBy === 'quiz' ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className={`border-b text-[10px] uppercase tracking-wider ${isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'}`}>
+                            <th className="py-2 pr-3">Quiz</th>
+                            <th className="py-2 px-3">Date</th>
+                            <th className="py-2 px-3 text-right">Marks</th>
+                            <th className="py-2 pl-3 text-right">%</th>
+                          </tr>
+                        </thead>
+                        <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+                          {resultRows.map((row) => (
+                            <tr key={row.id}>
+                              <td className="py-2 pr-3 font-bold">{row.quizTitle}</td>
+                              <td className={`py-2 px-3 font-mono text-[11px] ${mutedCls}`}>
+                                {row.date.toLocaleDateString()}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono font-bold text-emerald-500">
+                                {row.score}{row.totalQuestions > 0 ? ` / ${row.totalQuestions}` : ' pts'}
+                              </td>
+                              <td className="py-2 pl-3 text-right font-mono font-bold">
+                                {row.totalQuestions > 0 ? `${row.pct}%` : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {(resultsGroupBy === 'week' ? weeklyGroups : monthlyGroups).map((grp) => {
+                        const avgPct = grp.totalQ > 0 ? Math.round((grp.totalScore / grp.totalQ) * 100) : 0;
+                        return (
+                          <div key={grp.key} className={`p-3 rounded-lg border space-y-2 ${subCardCls}`}>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-heading font-bold text-xs">{grp.label}</span>
+                              <div className="flex items-center gap-3 text-[11px] font-mono font-bold">
+                                <span className={mutedCls}>{grp.items.length} quiz(zes)</span>
+                                <span className="text-emerald-500">{grp.totalScore}{grp.totalQ > 0 ? ` / ${grp.totalQ}` : ' pts'}</span>
+                                <span>{grp.totalQ > 0 ? `${avgPct}%` : '—'}</span>
+                              </div>
+                            </div>
+                            <div className="space-y-1">
+                              {grp.items.map((item) => (
+                                <div key={item.id} className={`flex items-center justify-between text-[11px] pt-1 border-t ${isDark ? 'border-slate-800/80' : 'border-slate-200/80'}`}>
+                                  <span className="truncate pr-2">{item.quizTitle}</span>
+                                  <span className="font-mono font-bold shrink-0">
+                                    {item.score}{item.totalQuestions > 0 ? `/${item.totalQuestions}` : ' pts'} ({item.totalQuestions > 0 ? `${item.pct}%` : '—'})
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('aiPractice')}
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-heading font-bold text-xs flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Open AI Practice</span>
-                </button>
               </div>
-
-            </div>
-          )}
+            );
+          })()}
 
           {/* ======================================================== */}
-          {/* TAB: AI PRACTICE QUESTIONS (DYNAMIC AI GENERATION)      */}
+          {/* TAB: AI PRACTICE QUESTIONS (BYOK CUSTOM QUIZ GENERATOR) */}
           {/* ======================================================== */}
-          {activeTab === 'aiPractice' && (
-            <div className="space-y-4 max-w-6xl mx-auto">
-              
-              {/* Compact Solid Header & Stats Bar */}
-              <div className={`rounded-xl p-4 sm:p-5 border space-y-4 ${
-                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-              }`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className={`text-[10px] font-mono font-bold uppercase tracking-wider mb-0.5 ${
-                      isDark ? 'text-blue-400' : 'text-blue-700'
-                    }`}>
-                      Adaptive Practice Engine
-                    </div>
-                    <h2 className={`text-lg sm:text-xl font-heading font-black ${
-                      isDark ? 'text-white' : 'text-slate-900'
-                    }`}>
-                      AI Practice Questions
-                    </h2>
-                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      Non-repeating Computer Science MCQs with instant explanations.
-                    </p>
-                  </div>
+          {activeTab === 'aiPractice' && (() => {
+            const announcedQuizTopics = (dashboardQuizzes || [])
+              .filter((q) => q.state !== 'ENDED')
+              .map((q) => ({
+                id: q.id,
+                label: q.title,
+                subject: q.subjectFilter && q.subjectFilter !== 'All Subjects' ? q.subjectFilter : (q.topics?.[0] || q.title),
+                topic: Array.isArray(q.topics) && q.topics.length > 0 ? q.topics.join(', ') : (q.questionSet || ''),
+                difficulty: q.difficultyFilter && q.difficultyFilter !== 'All Levels' ? q.difficultyFilter : 'Moderate',
+                state: q.state,
+              }));
 
-                  <button
-                    type="button"
-                    onClick={handleResetPracticeHistory}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer border self-start sm:self-auto shrink-0 ${
-                      isDark
-                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
-                    }`}
-                    title="Reset your practice history"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset History</span>
-                  </button>
-                </div>
+            const cardCls = isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900';
+            const subCls = isDark ? 'bg-slate-950/70 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-800';
+            const inputCls = isDark ? 'bg-slate-950 border-slate-700 text-white placeholder-slate-500' : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400';
+            const mutedCls = isDark ? 'text-slate-400' : 'text-slate-500';
 
-                <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t text-xs ${
-                  isDark ? 'border-slate-800' : 'border-slate-200'
-                }`}>
-                  <div className={`p-2.5 rounded-lg border ${
-                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
-                      isDark ? 'text-slate-400' : 'text-slate-600'
-                    }`}>Attempted</span>
-                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{practiceStats.totalAttempted}</strong>
-                    <span className={`text-[10px] ml-1.5 font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>({practiceStats.correctCount} correct)</span>
-                  </div>
+            const currentQ = practiceQuizSession?.questions?.[practiceQuizSession.currentIndex] || null;
+            const currentIdx = practiceQuizSession?.currentIndex || 0;
+            const currentSelected = practiceQuizSession ? practiceQuizSession.answers[currentIdx] : undefined;
+            const currentChecked = practiceQuizSession ? Boolean(practiceQuizSession.checked[currentIdx]) : false;
 
-                  <div className={`p-2.5 rounded-lg border ${
-                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
-                      isDark ? 'text-slate-400' : 'text-slate-600'
-                    }`}>Accuracy</span>
-                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>{practiceStats.accuracyPercentage}%</strong>
-                  </div>
+            const sessionScore = practiceQuizSession
+              ? practiceQuizSession.questions.reduce(
+                  (acc, q, i) => acc + (practiceQuizSession.answers[i] !== undefined && Number(practiceQuizSession.answers[i]) === Number(q.correctIndex) ? 1 : 0),
+                  0
+                )
+              : 0;
 
-                  <div className={`p-2.5 rounded-lg border ${
-                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
-                      isDark ? 'text-slate-400' : 'text-slate-600'
-                    }`}>Current Streak</span>
-                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{practiceStats.currentStreak}</strong>
-                  </div>
+            return (
+              <div className="space-y-4 max-w-5xl mx-auto">
 
-                  <div className={`p-2.5 rounded-lg border ${
-                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
-                  }`}>
-                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
-                      isDark ? 'text-slate-400' : 'text-slate-600'
-                    }`}>Practice XP</span>
-                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>{practiceStats.practicePoints} pts</strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Free Student Gemini API Key (BYOK) & Step-by-Step Setup Guide */}
-              <div className="p-4 sm:p-5 rounded-2xl bg-white border-2 border-purple-200 shadow-sm space-y-3 text-slate-900">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-purple-100 border border-purple-200 flex items-center justify-center shrink-0">
-                      <KeyRound className="w-4 h-4 text-purple-700" />
-                    </div>
+                {/* Header & Stats */}
+                <div className={`rounded-xl p-4 sm:p-5 border space-y-3 ${cardCls}`}>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-sm font-heading font-black text-slate-900">
-                          Google Gemini API Key (Free Personal Key)
-                        </h3>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
-                          studentGeminiKey
-                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                            : 'bg-slate-100 text-slate-700 border-slate-300'
-                        }`}>
-                          {studentGeminiKey ? 'LIVE GEMINI CONNECTED' : 'BUILT-IN ENGINE ACTIVE'}
-                        </span>
+                      <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-purple-500">
+                        BYOK Personal AI Quiz Practice
                       </div>
-                      <p className="text-[11px] text-slate-600">
-                        Paste your own free Google Gemini API key (<code className="text-purple-700 font-semibold">AIza...</code> or <code className="text-purple-700 font-semibold">AQ....</code>) to generate live custom AI questions. Saved privately in your browser only.
+                      <h2 className="text-lg sm:text-xl font-heading font-black">AI Practice Quiz Generator</h2>
+                      <p className={`text-xs mt-0.5 ${mutedCls}`}>
+                        Add your own API key to generate practice quizzes on any custom Subject &amp; Topic or announced exam topics, and check your score instantly.
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={handleResetPracticeHistory}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border self-start sm:self-auto cursor-pointer ${subCls}`}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Stats</span>
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowGeminiGuide((v) => !v)}
-                    className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-800 text-xs font-bold cursor-pointer transition-colors"
-                  >
-                    {showGeminiGuide ? 'Hide Key Guide' : 'How to Get Free API Key?'}
-                  </button>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                    <div className={`p-2.5 rounded-lg border ${subCls}`}>
+                      <span className={`text-[10px] font-bold uppercase block ${mutedCls}`}>Practiced</span>
+                      <strong className="text-base font-mono font-black">{practiceStats.totalAttempted} Qs</strong>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${subCls}`}>
+                      <span className={`text-[10px] font-bold uppercase block ${mutedCls}`}>Correct</span>
+                      <strong className="text-base font-mono font-black text-emerald-500">{practiceStats.correctCount}</strong>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${subCls}`}>
+                      <span className={`text-[10px] font-bold uppercase block ${mutedCls}`}>Accuracy</span>
+                      <strong className="text-base font-mono font-black text-blue-500">{practiceStats.accuracyPercentage}%</strong>
+                    </div>
+                    <div className={`p-2.5 rounded-lg border ${subCls}`}>
+                      <span className={`text-[10px] font-bold uppercase block ${mutedCls}`}>Practice XP</span>
+                      <strong className="text-base font-mono font-black text-amber-500">{practiceStats.practicePoints} pts</strong>
+                    </div>
+                  </div>
                 </div>
 
-                {showGeminiGuide && (
-                  <div className="p-4 rounded-xl bg-purple-50/70 border border-purple-200 text-xs text-slate-800 space-y-2 animate-fadeIn">
-                    <div className="font-heading font-black text-purple-900 text-xs uppercase tracking-wider">
-                      Step-by-Step Guide: Free Gemini API Key Kaise Lein Aur Yahan Lagayein
+                {/* Personal API Key Card */}
+                <div className={`rounded-xl p-4 sm:p-5 border space-y-3 ${cardCls}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center shrink-0 text-purple-500">
+                        <KeyRound className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-heading font-black">Your Personal AI API Key</h3>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                            studentGeminiKey
+                              ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/40'
+                              : 'bg-amber-500/15 text-amber-500 border-amber-500/40'
+                          }`}>
+                            {studentGeminiKey ? 'KEY READY' : 'API KEY REQUIRED'}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] ${mutedCls}`}>
+                          Supports Google Gemini (<code className="font-mono">AIza...</code> / <code className="font-mono">AQ....</code>) or OpenAI (<code className="font-mono">sk-...</code>). Saved privately in your browser.
+                        </p>
+                      </div>
                     </div>
-                    <ol className="list-decimal pl-5 space-y-1.5 leading-relaxed">
-                      <li>
-                        Open{' '}
-                        <a
-                          href="https://aistudio.google.com/apikey"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-purple-700 font-bold underline inline-flex items-center gap-1 hover:text-purple-900"
-                        >
-                          <span>Google AI Studio (aistudio.google.com/apikey)</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>{' '}
-                        and sign in with your free Gmail / Google account (no credit card required).
-                      </li>
-                      <li>
-                        Click <strong>&ldquo;Create API key&rdquo;</strong> (select <em>Create API key in new project</em> if prompted). For Vertex AI Express users, copy your generated <code className="bg-white px-1 rounded border border-purple-200">AQ....</code> key.
-                      </li>
-                      <li>
-                        Copy the generated key (<code className="bg-white px-1 rounded border border-purple-200">AIzaSy...</code> or <code className="bg-white px-1 rounded border border-purple-200">AQ....</code>). Never share your key publicly.
-                      </li>
-                      <li>
-                        Paste that key into the <strong>Gemini API Key</strong> box below and click <strong>Save &amp; Generate Live Question</strong>!
-                      </li>
-                    </ol>
-                  </div>
-                )}
 
-                <form onSubmit={handleSaveGeminiKey} className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      type={showGeminiKey ? 'text' : 'password'}
-                      value={geminiKeyInput}
-                      onChange={(e) => setGeminiKeyInput(e.target.value)}
-                      placeholder="Paste your free Gemini API key here (AIza... or AQ....)"
-                      autoComplete="off"
-                      className="w-full py-2.5 pl-3 pr-10 rounded-xl border-2 border-slate-200 bg-slate-50 text-slate-900 font-mono text-xs focus:outline-none focus:border-purple-500"
-                    />
                     <button
                       type="button"
-                      onClick={() => setShowGeminiKey((v) => !v)}
-                      title={showGeminiKey ? 'Hide API Key' : 'Show API Key'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      onClick={() => setShowGeminiGuide((v) => !v)}
+                      className="px-3 py-1.5 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-purple-500 text-xs font-bold cursor-pointer"
                     >
-                      {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showGeminiGuide ? 'Hide Guide' : 'How to Get Free Key?'}
                     </button>
                   </div>
 
-                  <button
-                    type="submit"
-                    className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-heading font-bold text-xs shadow-sm cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Save &amp; Generate Live Question</span>
-                  </button>
-
-                  {studentGeminiKey && (
-                    <button
-                      type="button"
-                      onClick={handleClearGeminiKey}
-                      className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-700 hover:text-rose-700 font-heading font-bold text-xs cursor-pointer shrink-0"
-                    >
-                      Remove Key
-                    </button>
+                  {showGeminiGuide && (
+                    <div className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${subCls}`}>
+                      <div className="font-bold text-purple-500">Get a Free Google Gemini API Key:</div>
+                      <ol className="list-decimal pl-5 space-y-1">
+                        <li>
+                          Open{' '}
+                          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
+                            aistudio.google.com/apikey
+                          </a>{' '}
+                          and sign in with Google.
+                        </li>
+                        <li>Click <strong>Create API key</strong> and copy your <code className="font-mono">AIza...</code> or <code className="font-mono">AQ....</code> key.</li>
+                        <li>Paste it below and click <strong>Save API Key</strong>.</li>
+                      </ol>
+                    </div>
                   )}
+
+                  <form onSubmit={handleSaveGeminiKey} className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type={showGeminiKey ? 'text' : 'password'}
+                        value={geminiKeyInput}
+                        onChange={(e) => setGeminiKeyInput(e.target.value)}
+                        placeholder="Paste your Gemini (AIza... / AQ....) or OpenAI (sk-...) key..."
+                        autoComplete="off"
+                        className={`w-full py-2.5 pl-3 pr-10 rounded-xl border font-mono text-xs focus:outline-none ${inputCls}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowGeminiKey((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-heading font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      Save API Key
+                    </button>
+                    {studentGeminiKey && (
+                      <button
+                        type="button"
+                        onClick={handleClearGeminiKey}
+                        className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0 ${subCls}`}
+                      >
+                        Remove Key
+                      </button>
+                    )}
+                  </form>
+
+                  {geminiKeyFeedback && (
+                    <div className="px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-500 text-xs font-medium">
+                      {geminiKeyFeedback}
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom & Announced Topic Quiz Generator */}
+                <form onSubmit={handleGeneratePracticeQuiz} className={`rounded-xl p-4 sm:p-5 border space-y-4 ${cardCls}`}>
+                  <div>
+                    <h3 className="font-heading font-black text-sm">Choose Subject &amp; Topic to Practice</h3>
+                    <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
+                      Type any Subject &amp; Topic freely, or click an announced quiz / syllabus topic below to auto-fill.
+                    </p>
+                  </div>
+
+                  {/* Quick Presets: Announced Quizzes & Competition Subjects */}
+                  {(announcedQuizTopics.length > 0 || announcedSubjects.length > 0) && (
+                    <div className="space-y-2">
+                      {announcedQuizTopics.length > 0 && (
+                        <div>
+                          <span className={`text-[10px] font-bold uppercase tracking-wider block mb-1.5 ${mutedCls}`}>
+                            Announced Quizzes (Click to Auto-Fill)
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {announcedQuizTopics.map((qz) => (
+                              <button
+                                key={qz.id}
+                                type="button"
+                                onClick={() => {
+                                  setPracticeSubjectInput(qz.subject);
+                                  setPracticeTopicInput(qz.topic);
+                                  setPracticeDifficultyInput(qz.difficulty);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-500 text-xs font-bold cursor-pointer"
+                              >
+                                {qz.label}{qz.topic ? ` (${qz.topic})` : ''}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {announcedSubjects.length > 0 && (
+                        <div>
+                          <span className={`text-[10px] font-bold uppercase tracking-wider block mb-1.5 ${mutedCls}`}>
+                            Competition Subjects &amp; Topics
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {announcedSubjects.map((s) => (
+                              <button
+                                key={s.id || s.name}
+                                type="button"
+                                onClick={() => {
+                                  setPracticeSubjectInput(s.name);
+                                  const tList = Array.isArray(s.topics) ? s.topics.join(', ') : '';
+                                  if (tList) setPracticeTopicInput(tList);
+                                  if (s.difficulty) setPracticeDifficultyInput(s.difficulty);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-blue-500 text-xs font-bold cursor-pointer"
+                              >
+                                {s.name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className={`text-[10px] font-bold uppercase block mb-1 ${mutedCls}`}>Subject *</label>
+                      <input
+                        type="text"
+                        value={practiceSubjectInput}
+                        onChange={(e) => setPracticeSubjectInput(e.target.value)}
+                        placeholder="e.g. Operating Systems"
+                        className={`w-full px-3 py-2 rounded-lg border text-xs focus:outline-none ${inputCls}`}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className={`text-[10px] font-bold uppercase block mb-1 ${mutedCls}`}>Topic / Focus</label>
+                      <input
+                        type="text"
+                        value={practiceTopicInput}
+                        onChange={(e) => setPracticeTopicInput(e.target.value)}
+                        placeholder="e.g. Deadlocks, Paging"
+                        className={`w-full px-3 py-2 rounded-lg border text-xs focus:outline-none ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`text-[10px] font-bold uppercase block mb-1 ${mutedCls}`}>Difficulty</label>
+                      <select
+                        value={practiceDifficultyInput}
+                        onChange={(e) => setPracticeDifficultyInput(e.target.value)}
+                        className={`w-full px-3 py-2 rounded-lg border text-xs font-bold focus:outline-none ${inputCls}`}
+                      >
+                        <option value="Easy">Easy</option>
+                        <option value="Moderate">Moderate</option>
+                        <option value="Hard">Hard</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className={`text-[10px] font-bold uppercase block mb-1 ${mutedCls}`}>Questions</label>
+                      <select
+                        value={practiceCountInput}
+                        onChange={(e) => setPracticeCountInput(Number(e.target.value))}
+                        className={`w-full px-3 py-2 rounded-lg border text-xs font-bold focus:outline-none ${inputCls}`}
+                      >
+                        <option value={5}>5 Questions</option>
+                        <option value={10}>10 Questions</option>
+                        <option value={15}>15 Questions</option>
+                        <option value={20}>20 Questions</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {practiceError && (
+                    <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{practiceError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end">
+                    <button
+                      type="submit"
+                      disabled={practiceLoading || !studentGeminiKey}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-heading font-black text-xs flex items-center gap-2 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>{practiceLoading ? 'Generating Quiz with AI…' : 'Generate AI Practice Quiz'}</span>
+                    </button>
+                  </div>
                 </form>
 
-                {geminiKeyFeedback && (
-                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>{geminiKeyFeedback}</span>
+                {/* Active Generated Practice Session or Completed Score View */}
+                {practiceQuizSession && !practiceQuizSession.finished && currentQ && (
+                  <div className={`rounded-xl p-4 sm:p-5 border space-y-4 ${cardCls}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-500 font-bold">
+                          {practiceQuizSession.subject}
+                        </span>
+                        {currentQ.topic && (
+                          <span className={`px-2.5 py-0.5 rounded-full border font-mono text-[11px] ${subCls}`}>
+                            {currentQ.topic}
+                          </span>
+                        )}
+                        <span className="px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-500 font-bold">
+                          Q{currentIdx + 1} / {practiceQuizSession.questions.length}
+                        </span>
+                      </div>
+                      <span className="text-xs font-mono font-bold text-emerald-500">
+                        Score so far: {sessionScore} / {Object.keys(practiceQuizSession.checked).length}
+                      </span>
+                    </div>
+
+                    <div className="text-base sm:text-lg font-heading font-bold leading-relaxed">
+                      {currentQ.question}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {currentQ.options.map((opt, oIdx) => {
+                        const isSel = currentSelected === oIdx;
+                        const isRight = currentChecked && Number(currentQ.correctIndex) === oIdx;
+                        const isWrong = currentChecked && isSel && !isRight;
+                        let cls = subCls;
+                        if (isRight) cls = 'bg-emerald-500/15 border-emerald-500 text-emerald-500 font-bold';
+                        else if (isWrong) cls = 'bg-rose-500/15 border-rose-500 text-rose-500 font-bold';
+                        else if (isSel) cls = 'bg-blue-500/15 border-blue-500 ring-1 ring-blue-500';
+                        return (
+                          <button
+                            key={oIdx}
+                            type="button"
+                            onClick={() => handleSelectPracticeQuizOption(oIdx)}
+                            className={`w-full text-left p-3.5 rounded-xl border flex items-center gap-3 transition-colors cursor-pointer ${cls}`}
+                          >
+                            <span className="w-7 h-7 rounded-lg bg-slate-500/15 font-mono font-bold text-xs flex items-center justify-center shrink-0">
+                              {String.fromCharCode(65 + oIdx)}
+                            </span>
+                            <span className="text-xs sm:text-sm font-medium">{opt}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {currentChecked && (
+                      <div className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                        Number(currentSelected) === Number(currentQ.correctIndex)
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                          : 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+                      }`}>
+                        <div className="font-bold">
+                          {Number(currentSelected) === Number(currentQ.correctIndex)
+                            ? 'Correct!'
+                            : `Incorrect — Right answer: Option ${String.fromCharCode(65 + Number(currentQ.correctIndex))}`}
+                        </div>
+                        {currentQ.explanation && <p className={isDark ? 'text-slate-200' : 'text-slate-700'}>{currentQ.explanation}</p>}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        disabled={currentIdx === 0}
+                        onClick={() => setPracticeQuizSession((prev) => prev ? { ...prev, currentIndex: prev.currentIndex - 1 } : prev)}
+                        className={`px-3.5 py-2 rounded-lg border text-xs font-bold disabled:opacity-40 cursor-pointer ${subCls}`}
+                      >
+                        Previous
+                      </button>
+                      <div className="flex items-center gap-2">
+                        {!currentChecked && (
+                          <button
+                            type="button"
+                            disabled={currentSelected === undefined}
+                            onClick={handleCheckPracticeQuizAnswer}
+                            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Check Answer
+                          </button>
+                        )}
+                        {currentIdx < practiceQuizSession.questions.length - 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => setPracticeQuizSession((prev) => prev ? { ...prev, currentIndex: prev.currentIndex + 1 } : prev)}
+                            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1"
+                          >
+                            <span>Next Question</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleFinishPracticeQuiz}
+                            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Finish &amp; View Score
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
-              </div>
 
-              {/* Subject & Difficulty Filter Bar */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-3 text-slate-900">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  {/* Subject Selector */}
-                  <div className="flex-1">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">
-                      Subject Discipline
-                    </label>
-                    <select
-                      value={practiceSubjectFilter}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPracticeSubjectFilter(val);
-                        loadNextPracticeQuestion(val, undefined, undefined);
-                      }}
-                      className="w-full py-2 px-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 font-medium text-xs focus:outline-none focus:border-blue-600 cursor-pointer"
-                    >
-                      <option value="">All 7 CS Disciplines (Mixed)</option>
-                      {practiceConcepts.subjects && practiceConcepts.subjects.length > 0 ? (
-                        practiceConcepts.subjects.map((s) => (
-                          <option key={s.id} value={s.id}>{s.name} ({s.topicsCount || 4} topics)</option>
-                        ))
-                      ) : (
-                        <>
-                          <option value="pf">Programming Fundamentals (C / C++ / Python)</option>
-                          <option value="oop">Object Oriented Programming (OOP)</option>
-                          <option value="dsa">Data Structures & Algorithms</option>
-                          <option value="dbms">Database Systems & SQL</option>
-                          <option value="cn">Computer Networks & OSI/TCP</option>
-                          <option value="se">Software Engineering & SDLC</option>
-                          <option value="os">Operating Systems & Concurrency</option>
-                        </>
-                      )}
-                    </select>
-                  </div>
-
-                  {/* Difficulty Filters */}
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Difficulty Level
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      {[
-                        { id: '', label: 'All' },
-                        { id: 'easy', label: 'Easy' },
-                        { id: 'medium', label: 'Medium' },
-                        { id: 'hard', label: 'Hard' }
-                      ].map((d) => (
-                        <button
-                          key={d.id}
-                          type="button"
-                          onClick={() => {
-                            setPracticeDifficultyFilter(d.id);
-                            loadNextPracticeQuestion(undefined, d.id, undefined);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold transition-colors cursor-pointer ${
-                            practiceDifficultyFilter === d.id
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Question Type Filters */}
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Question Type
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      {[
-                        { id: '', label: 'All' },
-                        { id: 'mcq', label: 'MCQs' },
-                        { id: 'conceptual', label: 'Conceptual' },
-                        { id: 'problem-solving', label: 'Problem Solving' }
-                      ].map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setPracticeTypeFilter(t.id);
-                            loadNextPracticeQuestion(undefined, undefined, t.id);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold transition-colors cursor-pointer ${
-                            practiceTypeFilter === t.id
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {t.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Main Dynamic Practice Question Card */}
-              <div className="p-4 sm:p-5 rounded-xl bg-white border border-slate-200 space-y-4 text-slate-900 relative">
-                {practiceLoading ? (
-                  <div className="py-16 text-center space-y-4">
-                    <div className="w-12 h-12 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto" />
-                    <div>
-                      <div className="font-heading font-black text-slate-800 text-base">Generating Dynamic AI Practice Question...</div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        Synthesizing question from admin learning concepts without repeating previously attempted questions.
-                      </p>
-                    </div>
-                  </div>
-                ) : practiceError && !practiceQuestion ? (
-                  <div className="p-6 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-3">
-                    <AlertCircle className="w-8 h-8 text-rose-600 mx-auto" />
-                    <p className="text-sm font-bold text-rose-800">{practiceError}</p>
-                    <button
-                      type="button"
-                      onClick={() => loadNextPracticeQuestion()}
-                      className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-heading font-bold text-xs cursor-pointer shadow-md"
-                    >
-                      Retry Generation
-                    </button>
-                  </div>
-                ) : practiceQuestion ? (
-                  <div className="space-y-6">
-                    {/* Question Header: Topic, Subject, Difficulty, Type */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                          {practiceQuestion.subjectName}
-                        </span>
-                        <span className="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                          Topic: {practiceQuestion.topic}
-                        </span>
-                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold uppercase tracking-wide border ${
-                          practiceQuestion.difficulty === 'hard'
-                            ? 'bg-rose-100 text-rose-800 border-rose-200'
-                            : practiceQuestion.difficulty === 'medium'
-                            ? 'bg-amber-100 text-amber-800 border-amber-200'
-                            : 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                        }`}>
-                          {practiceQuestion.difficulty}
-                        </span>
-                        <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold uppercase tracking-wide bg-blue-100 text-blue-800 border border-blue-200">
-                          {practiceQuestion.questionType || 'MCQ'}
-                        </span>
+                {practiceQuizSession && practiceQuizSession.finished && (
+                  <div className={`rounded-xl p-5 border space-y-4 ${cardCls}`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                      <div>
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-500 font-bold">Practice Completed</div>
+                        <h3 className="text-lg font-heading font-black">
+                          {practiceQuizSession.subject}{practiceQuizSession.topic ? ` — ${practiceQuizSession.topic}` : ''}
+                        </h3>
                       </div>
-
-                      <div className="text-xs font-mono text-slate-500 flex items-center gap-1.5">
-                        <Sparkles className={`w-3.5 h-3.5 ${practiceQuestion.sourceEngine === 'gemini-live' ? 'text-emerald-600' : 'text-purple-600'}`} />
-                        <span className={practiceQuestion.sourceEngine === 'gemini-live' ? 'text-emerald-700 font-bold' : ''}>
-                          {practiceQuestion.sourceEngine === 'gemini-live' ? 'Gemini Live AI' : 'AI Dynamic'} #{practiceQuestion.id?.slice(-6)}
-                        </span>
+                      <div className="text-left sm:text-right">
+                        <div className="text-2xl font-heading font-black text-emerald-500">
+                          {sessionScore} / {practiceQuizSession.questions.length}
+                        </div>
+                        <div className={`text-xs font-mono ${mutedCls}`}>
+                          {Math.round((sessionScore / practiceQuizSession.questions.length) * 100)}% Score
+                        </div>
                       </div>
                     </div>
 
-                    {/* Question Statement */}
-                    <div className="text-base sm:text-lg font-heading font-bold text-slate-900 leading-relaxed">
-                      {practiceQuestion.question}
-                    </div>
-
-                    {/* Answer Options */}
-                    <div className="space-y-3">
-                      {Array.isArray(practiceQuestion.options) && practiceQuestion.options.map((opt, idx) => {
-                        const isSelected = practiceSelectedOption === idx;
-                        const isSubmitted = !!practiceResult;
-                        const isCorrectOption = isSubmitted && practiceResult.correctIndex === idx;
-                        const isWrongChoice = isSubmitted && isSelected && !practiceResult.isCorrect;
-
-                        let cardStyle = 'border-slate-200 bg-white hover:border-purple-300 hover:bg-purple-50/40 text-slate-800';
-                        if (isSelected && !isSubmitted) {
-                          cardStyle = 'border-purple-600 bg-purple-50/80 text-purple-950 ring-2 ring-purple-600/20';
-                        }
-                        if (isCorrectOption) {
-                          cardStyle = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-bold ring-2 ring-emerald-500/30';
-                        } else if (isWrongChoice) {
-                          cardStyle = 'border-rose-500 bg-rose-50 text-rose-950 ring-2 ring-rose-500/30';
-                        } else if (isSubmitted) {
-                          cardStyle = 'border-slate-200 bg-slate-50/60 text-slate-400 opacity-60';
-                        }
-
+                    <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                      {practiceQuizSession.questions.map((q, idx) => {
+                        const picked = practiceQuizSession.answers[idx];
+                        const isRight = picked !== undefined && Number(picked) === Number(q.correctIndex);
                         return (
-                          <div
-                            key={idx}
-                            onClick={() => handleSelectPracticeOption(idx)}
-                            className={`p-4 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 ${cardStyle} ${
-                              isSubmitted ? 'cursor-default' : 'cursor-pointer hover:shadow-xs'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3">
-                              <span className={`w-8 h-8 rounded-xl flex items-center justify-center font-mono font-bold text-xs ${
-                                isCorrectOption
-                                  ? 'bg-emerald-600 text-white'
-                                  : isWrongChoice
-                                  ? 'bg-rose-600 text-white'
-                                  : isSelected
-                                  ? 'bg-purple-600 text-white'
-                                  : 'bg-slate-100 text-slate-700'
+                          <div key={q.id} className={`p-3 rounded-xl border text-xs space-y-1 ${subCls}`}>
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-bold">Q{idx + 1}. {q.question}</span>
+                              <span className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 ${
+                                isRight ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
                               }`}>
-                                {String.fromCharCode(65 + idx)}
-                              </span>
-                              <span className="text-xs sm:text-sm font-medium leading-relaxed">
-                                {opt}
+                                {isRight ? 'Correct' : picked === undefined ? 'Skipped' : 'Wrong'}
                               </span>
                             </div>
-
-                            {isCorrectOption && (
-                              <span className="flex items-center gap-1 text-xs font-mono font-bold text-emerald-700 shrink-0">
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                <span>Correct</span>
-                              </span>
-                            )}
-                            {isWrongChoice && (
-                              <span className="flex items-center gap-1 text-xs font-mono font-bold text-rose-700 shrink-0">
-                                <AlertCircle className="w-4 h-4 text-rose-600" />
-                                <span>Your Answer</span>
-                              </span>
-                            )}
+                            <div className={mutedCls}>
+                              Correct: <strong>{String.fromCharCode(65 + Number(q.correctIndex))}. {q.options[q.correctIndex]}</strong>
+                            </div>
+                            {q.explanation && <p className="text-[11px] opacity-90">{q.explanation}</p>}
                           </div>
                         );
                       })}
                     </div>
 
-                    {/* Result Feedback & AI Explanation Section */}
-                    {practiceResult && (
-                      <div className="space-y-4 pt-4 border-t border-slate-200 animate-fadeIn">
-                        {/* Result Alert */}
-                        <div className={`p-4 rounded-2xl border-2 flex items-center gap-3 ${
-                          practiceResult.isCorrect
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : 'bg-rose-50 border-rose-300 text-rose-900'
-                        }`}>
-                          {practiceResult.isCorrect ? (
-                            <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
-                          ) : (
-                            <AlertCircle className="w-6 h-6 text-rose-600 shrink-0" />
-                          )}
-                          <div className="flex-1">
-                            <strong className="block font-heading font-black text-sm">
-                              {practiceResult.isCorrect ? 'Excellent! That is correct!' : 'Incorrect Answer'}
-                            </strong>
-                            <p className="text-xs font-medium mt-0.5">
-                              {practiceResult.isCorrect 
-                                ? '+10 Practice XP awarded! Keep up your streak!' 
-                                : `The correct answer is Option ${String.fromCharCode(65 + practiceResult.correctIndex)}: ${practiceResult.correctAnswer}`}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Step-by-Step AI Explanation */}
-                        {practiceResult.explanation && (
-                          <div className="p-5 rounded-2xl bg-indigo-50/70 border-2 border-indigo-200 space-y-2">
-                            <div className="flex items-center gap-2 text-indigo-900 font-heading font-bold text-xs uppercase tracking-wider">
-                              <Sparkles className="w-4 h-4 text-indigo-600" />
-                              <span>AI Concept Explanation & Learning Objective</span>
-                            </div>
-                            <p className="text-xs sm:text-sm text-indigo-950 leading-relaxed font-medium">
-                              {practiceResult.explanation}
-                            </p>
-                            {practiceResult.learningObjective && (
-                              <div className="pt-2 text-[11px] font-mono text-indigo-700">
-                                💡 <strong>Core Objective:</strong> {practiceResult.learningObjective}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Action Buttons: Submit / Check Answer & Next Practice Question */}
-                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-200">
-                      <div className="text-xs text-slate-500">
-                        {practiceResult ? (
-                          <span>Ready for the next concept challenge?</span>
-                        ) : practiceSelectedOption === null ? (
-                          <span>Select an option above to submit your answer.</span>
-                        ) : (
-                          <span>Option {String.fromCharCode(65 + practiceSelectedOption)} selected. Click Submit to verify.</span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-3 w-full sm:w-auto">
-                        {!practiceResult ? (
-                          <button
-                            type="button"
-                            onClick={handleSubmitPracticeAnswer}
-                            disabled={practiceSelectedOption === null || practiceSubmitting}
-                            className={`w-full sm:w-auto px-6 py-3 rounded-xl font-heading font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
-                              practiceSelectedOption !== null && !practiceSubmitting
-                                ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
-                                : 'bg-slate-200 text-slate-600 cursor-not-allowed'
-                            }`}
-                          >
-                            {practiceSubmitting ? (
-                              <>
-                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                                <span>Verifying...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Check className="w-4 h-4" />
-                                <span>Submit Answer</span>
-                              </>
-                            )}
-                          </button>
-                        ) : null}
-
-                        <button
-                          type="button"
-                          onClick={() => loadNextPracticeQuestion()}
-                          disabled={practiceLoading}
-                          className="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                        >
-                          <span>Next Practice Question</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </button>
-                      </div>
+                    <div className="flex flex-wrap justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => handleGeneratePracticeQuiz(null)}
+                        disabled={practiceLoading}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Generate New Set on This Topic
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPracticeQuizSession(null)}
+                        className={`px-4 py-2 rounded-xl border text-xs font-bold cursor-pointer ${subCls}`}
+                      >
+                        Choose Another Topic
+                      </button>
                     </div>
-
                   </div>
-                ) : null}
-              </div>
+                )}
 
-              {/* Security & Pedagogical Notice */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
-                🔒 <strong>Admin Question Bank Protected:</strong> All practice questions are dynamically synthesized by AI based on curriculum learning concepts and never expose original admin questions or confidential solution templates.
               </div>
-
-            </div>
-          )}
+            );
+          })()}
 
           {/* ======================================================== */}
           {/* TAB 2: MY GROUP & TEAM (EXACTLY MATCHING USER SCREENSHOT) */}
           {/* ======================================================== */}
-          {activeTab === 'team' && (() => {
+          {activeTab === 'team' && studentMenuVisibility.team !== false && (() => {
             // Resolve official team data from API state, localStorage, or currentUser profile
             const storedTeamsList = typeof getStoredTeams === 'function' ? getStoredTeams() : [];
             const matchedStoredTeam = currentUser ? storedTeamsList.find(t => 

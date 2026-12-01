@@ -131,6 +131,8 @@ import {
   apiAdminSaveAiProvider,
   apiAdminRemoveAiProvider,
   apiAdminTestAiProvider,
+  apiAdminGetStudentMenus,
+  apiAdminSaveStudentMenus,
 } from '../utils/api';
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import RegistrationManager from './admin/RegistrationManager';
@@ -184,6 +186,7 @@ export default function AdminPanel({
     general: ['manage_settings'],
     rules: ['manage_settings'],
     aiProvider: 'super',
+    studentMenus: 'super',
     subadmins: 'super',
     security: 'super',
   };
@@ -585,8 +588,14 @@ export default function AdminPanel({
   const [semesterFilter, setSemesterFilter] = useState('All');
   const [studentError, setStudentError] = useState('');
 
-  // Question Bank & Excel Sheet Manager states
-  const [questions, setQuestions] = useState(() => getStoredQuestions());
+  // Question Bank & Excel Sheet Manager states (never auto-seed DEFAULT_QUESTIONS if empty)
+  const [questions, setQuestions] = useState(() => {
+    try {
+      return localStorage.getItem('bob_quiz_questions') !== null ? getStoredQuestions() : [];
+    } catch {
+      return [];
+    }
+  });
   const [questionSearch, setQuestionSearch] = useState('');
   const [questionSubjectFilter, setQuestionSubjectFilter] = useState('All');
   const [questionSetFilter, setQuestionSetFilter] = useState('All');
@@ -646,6 +655,36 @@ export default function AdminPanel({
       setAiProviderLoading(false);
     }).catch(() => {
       if (!cancelled) setAiProviderLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [isOpen, isAuthenticated, isSuperAdmin, activeTab]);
+
+  // Settings -> Student Menus Visibility (Super Admin only)
+  const [studentMenusForm, setStudentMenusForm] = useState({
+    overview: true,
+    aiPractice: true,
+    team: false,
+    quiz: true,
+    announcements: true,
+    rules: true,
+    admit: true,
+  });
+  const [studentMenusLoading, setStudentMenusLoading] = useState(false);
+  const [studentMenusBusy, setStudentMenusBusy] = useState(false);
+  const [studentMenusMsg, setStudentMenusMsg] = useState({ text: '', isError: false });
+
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !isSuperAdmin || activeTab !== 'studentMenus') return;
+    let cancelled = false;
+    setStudentMenusLoading(true);
+    apiAdminGetStudentMenus().then((res) => {
+      if (cancelled) return;
+      if (res.success && res.visibility) {
+        setStudentMenusForm((prev) => ({ ...prev, ...res.visibility, overview: true }));
+      }
+      setStudentMenusLoading(false);
+    }).catch(() => {
+      if (!cancelled) setStudentMenusLoading(false);
     });
     return () => { cancelled = true; };
   }, [isOpen, isAuthenticated, isSuperAdmin, activeTab]);
@@ -714,7 +753,11 @@ export default function AdminPanel({
   useEffect(() => {
     if (isOpen) {
       setParticipants(getStoredParticipants());
-      setQuestions(getStoredQuestions());
+      try {
+        setQuestions(localStorage.getItem('bob_quiz_questions') !== null ? getStoredQuestions() : []);
+      } catch {
+        setQuestions([]);
+      }
       setIsAuthenticated(getAdminAuth());
       // Central server sync for real-time candidate data
       apiGetParticipants().then((serverList) => {
@@ -727,7 +770,7 @@ export default function AdminPanel({
       }).catch(() => {});
 
       // Central server sync for Question Bank
-      apiGetQuestions().then((serverQuestions) => {
+      apiGetQuestions({}, { strict: true }).then((serverQuestions) => {
         if (Array.isArray(serverQuestions)) {
           setQuestions(serverQuestions);
           saveStoredQuestions(serverQuestions);
@@ -1406,7 +1449,7 @@ export default function AdminPanel({
   };
 
   const reloadQuestionsFromServer = async () => {
-    const fresh = await apiGetQuestions();
+    const fresh = await apiGetQuestions({}, { strict: true });
     if (Array.isArray(fresh)) {
       setQuestions(fresh);
       saveStoredQuestions(fresh);
@@ -1541,6 +1584,18 @@ export default function AdminPanel({
     if (!window.confirm(`Warning: Remove ALL ${subjects.length} subjects? You can add new custom subjects anytime.`)) return;
     const res = await persistSubjectsList([], 'All subjects cleared. Add your new subjects below.');
     if (!res?.success) return;
+    if (questions.length > 0 && window.confirm(`Also delete all ${questions.length} question(s) in the Question Bank so none remain as UNREGISTERED?`)) {
+      const delRes = await apiDeleteQuestions();
+      if (delRes && delRes.success) {
+        setSelectedQuestionIds([]);
+        await reloadQuestionsFromServer();
+      } else {
+        setSubjectActionMsg({
+          text: delRes?.error || 'Subjects cleared, but failed to delete Question Bank questions.',
+          isError: true,
+        });
+      }
+    }
     setQuestionSubjectFilter('All');
   };
 
@@ -2247,6 +2302,7 @@ export default function AdminPanel({
     { id: 'general', group: 'Security & Settings', label: 'General & Campus', icon: Building2, badge: null },
     { id: 'rules', group: 'Security & Settings', label: 'Rules & Penalties', icon: Scale, badge: null },
     { id: 'aiProvider', group: 'Security & Settings', label: 'AI Provider', icon: Sparkles, badge: null },
+    { id: 'studentMenus', group: 'Security & Settings', label: 'Student Menus', icon: LayoutDashboard, badge: null },
     { id: 'subadmins', group: 'Security & Settings', label: 'Sub-Admins', icon: UserCog, badge: null },
     { id: 'security', group: 'Security & Settings', label: 'Security & Passcode', icon: KeyRound, badge: null },
   ].filter((tab) => isTabAllowed(tab.id));
@@ -5673,6 +5729,117 @@ export default function AdminPanel({
                     )}
                   </div>
                 </form>
+              </div>
+            </div>
+          )}
+
+
+          {/* =========================================================================
+              SETTINGS -> STUDENT MENUS (SUPER ADMIN ONLY)
+              ========================================================================= */}
+          {activeTab === 'studentMenus' && isSuperAdmin && (
+            <div className="space-y-6 animate-fadeIn max-w-3xl">
+              <div>
+                <h2 className="text-2xl font-heading font-black flex items-center gap-2">
+                  <LayoutDashboard className="w-6 h-6 text-blue-500" />
+                  <span>Settings → Student Menus</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Control which sidebar navigation menus are visible inside the Student Portal. Only the Super Admin can change these settings.
+                </p>
+              </div>
+
+              {studentMenusMsg.text && (
+                <div className={`p-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                  studentMenusMsg.isError ? 'bg-rose-500/10 border-rose-500/40 text-rose-500' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-500'
+                }`}>
+                  {studentMenusMsg.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
+                  <span>{studentMenusMsg.text}</span>
+                </div>
+              )}
+
+              <div className={`p-5 sm:p-6 rounded-2xl border space-y-4 ${cardTheme}`}>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-500 uppercase tracking-wider">Student Portal Navigation Items</span>
+                  {studentMenusLoading && <span className="text-blue-500 font-bold">Loading...</span>}
+                </div>
+
+                <div className="space-y-2.5">
+                  {[
+                    { key: 'overview', label: 'Dashboard Overview', desc: 'Main compact student dashboard with Running / Upcoming / Previous quizzes and Results.', locked: true },
+                    { key: 'quiz', label: 'Quiz Arena (Exam)', desc: 'Full live exam portal where students start and submit assigned quizzes.' },
+                    { key: 'aiPractice', label: 'AI Practice Questions', desc: 'Self-study Computer Science MCQ practice arena.' },
+                    { key: 'team', label: 'My Group & Team (Create / Join Team)', desc: 'Team formation & invite codes (hidden from students by default until enabled).' },
+                    { key: 'announcements', label: 'Announcements', desc: 'Competition notices and news updates from admin.' },
+                    { key: 'rules', label: 'Rules & Conduct', desc: 'Competition rules, tie-breakers, and disqualification policy.' },
+                    { key: 'admit', label: 'My Admit Pass', desc: 'Printable official admit pass / hall ticket.' },
+                  ].map((item) => {
+                    const enabled = item.locked ? true : Boolean(studentMenusForm[item.key]);
+                    return (
+                      <div
+                        key={item.key}
+                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                          isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className={`text-sm font-heading font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                              {item.label}
+                            </span>
+                            {item.locked && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-500/20 text-slate-400">Always On</span>
+                            )}
+                            {!item.locked && (
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                enabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
+                              }`}>
+                                {enabled ? 'Visible' : 'Hidden'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">{item.desc}</p>
+                        </div>
+
+                        <label className="inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            disabled={Boolean(item.locked) || studentMenusBusy}
+                            checked={enabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setStudentMenusForm((prev) => ({ ...prev, [item.key]: checked }));
+                            }}
+                            className="w-4 h-4 accent-blue-600 cursor-pointer disabled:opacity-50"
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2 flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    disabled={studentMenusBusy || studentMenusLoading}
+                    onClick={async () => {
+                      setStudentMenusBusy(true);
+                      setStudentMenusMsg({ text: '', isError: false });
+                      const res = await apiAdminSaveStudentMenus(studentMenusForm);
+                      setStudentMenusBusy(false);
+                      if (res.success && res.visibility) {
+                        setStudentMenusForm({ ...res.visibility, overview: true });
+                        setStudentMenusMsg({ text: 'Student menu visibility updated. Student portals will reflect this automatically.', isError: false });
+                      } else {
+                        setStudentMenusMsg({ text: res.error || 'Failed to update student menu settings.', isError: true });
+                      }
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-heading font-black flex items-center gap-2 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{studentMenusBusy ? 'Saving...' : 'Save Student Menu Settings'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

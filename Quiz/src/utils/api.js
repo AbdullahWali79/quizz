@@ -1221,16 +1221,16 @@ export async function apiSaveQuestions(questions, options = {}) {
 // QUESTION BANK
 // ==========================================
 
-export async function apiGetQuestions(params = {}) {
+export async function apiGetQuestions(params = {}, { strict = false } = {}) {
   try {
     const adminToken = getAdminAuthToken();
-    if (!adminToken) return [];
+    if (!adminToken) return strict ? null : [];
     const query = new URLSearchParams(params).toString();
     const headers = { Authorization: `Bearer ${adminToken}` };
 
     const res = await fetch(`${API_BASE}/questions?${query}`, { headers });
     if (res && (res.status === 401 || res.status === 403)) {
-      return [];
+      return strict ? null : [];
     }
     if (res && res.ok) {
       const data = await safeJson(res);
@@ -1269,7 +1269,7 @@ export async function apiGetQuestions(params = {}) {
       }
     }
   } catch {}
-  return getStoredQuestions() || [];
+  return strict ? null : (getStoredQuestions() || []);
 }
 
 export async function apiCreateQuestion(questionData) {
@@ -1899,9 +1899,23 @@ export const apiAdminTestAiProvider = (payload = {}) =>
   adminRequest('/admin/ai-provider/test', { method: 'POST', body: payload });
 export const apiAdminGenerateAiQuestions = (payload) =>
   adminRequest('/admin/ai/generate-questions', { method: 'POST', body: payload });
+export const apiAdminGetStudentMenus = () => adminRequest('/admin/student-menus');
+export const apiAdminSaveStudentMenus = (visibility) =>
+  adminRequest('/admin/student-menus', { method: 'PUT', body: { visibility } });
 export const apiAdminListRetakeRequests = () => adminRequest('/admin/retake-requests');
 export const apiAdminDecideRetakeRequest = (id, approve, note = '') =>
   adminRequest(`/admin/retake-requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { note } });
+export const apiRejectRetakeAccess = (studentId, roundNumber = 1, reason = '', quizId = null, requestId = null) =>
+  adminRequest('/retake/reject', {
+    method: 'POST',
+    body: {
+      studentId,
+      roundNumber: Number(roundNumber) || 1,
+      reason,
+      quizId: quizId || undefined,
+      requestId: requestId || undefined,
+    },
+  });
 
 export async function apiGetStudentQuizStatus() {
   try {
@@ -4072,6 +4086,8 @@ export async function apiStudentLogout(studentId) {
 import { 
   clientGeneratePracticeQuestion,
   clientGenerateGeminiPracticeQuestion,
+  clientGenerateStudentAiPracticeQuiz,
+  clientRecordPracticeQuizStats,
   clientSubmitPracticeAnswer,
   clientGetPracticeStats,
   clientResetPracticeHistory,
@@ -4264,4 +4280,84 @@ export async function apiGetAIPracticeConcepts() {
       topicsCount: d.topics.length
     }))
   };
+}
+
+// Generate a custom Subject/Topic AI Practice Quiz using the student's personal API key
+export async function apiGenerateStudentPracticeQuiz({
+  apiKey = '',
+  subject = '',
+  topic = '',
+  difficulty = 'Moderate',
+  count = 10,
+} = {}) {
+  const loggedStudent = typeof getLoggedInStudent === 'function' ? getLoggedInStudent() : null;
+  const studentId = loggedStudent?.studentId || loggedStudent?.id || 'STUDENT';
+  const effectiveKey = String(apiKey || getStudentGeminiApiKey(studentId) || '').trim();
+  if (!effectiveKey) {
+    return { success: false, error: 'Please enter your personal Gemini or OpenAI API key first.' };
+  }
+
+  try {
+    const token = getStudentAuthToken();
+    const res = await fetch(`${API_BASE}/ai-practice/generate-quiz`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        apiKey: effectiveKey,
+        subject,
+        topic,
+        difficulty,
+        count: Number(count) || 10,
+      }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success && Array.isArray(data.questions)) {
+      return data;
+    }
+    if (res.status >= 400 && res.status < 500 && data?.error) {
+      return { success: false, error: data.error };
+    }
+  } catch {
+    // Only fall back to direct client Gemini call if backend is unreachable (static host)
+  }
+
+  return await clientGenerateStudentAiPracticeQuiz({
+    apiKey: effectiveKey,
+    subject,
+    topic,
+    difficulty,
+    count,
+  });
+}
+
+export async function apiRecordStudentPracticeResult({
+  subject = '',
+  topic = '',
+  difficulty = 'Moderate',
+  totalQuestions = 0,
+  correctCount = 0,
+} = {}) {
+  const localStats = clientRecordPracticeQuizStats({ totalQuestions, correctCount });
+  try {
+    const token = getStudentAuthToken();
+    const loggedStudent = typeof getLoggedInStudent === 'function' ? getLoggedInStudent() : null;
+    const studentId = loggedStudent?.studentId || loggedStudent?.id || 'STUDENT';
+    const res = await fetch(`${API_BASE}/ai-practice/record-result`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-student-id': studentId,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ subject, topic, difficulty, totalQuestions, correctCount }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) {
+      return data;
+    }
+  } catch {}
+  return { success: true, stats: localStats };
 }
