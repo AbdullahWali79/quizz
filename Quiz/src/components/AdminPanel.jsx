@@ -295,6 +295,80 @@ export default function AdminPanel({
     return activeViolatorsByStudent.filter(v => v.unacknowledgedCount > 0);
   }, [activeViolatorsByStudent]);
 
+  // Desktop (operating-system) notifications for cheating alerts: they show even when the
+  // admin tab is in the background or the speakers are muted
+  const notificationsSupported = typeof window !== 'undefined' && 'Notification' in window;
+  const [desktopAlertPermission, setDesktopAlertPermission] = useState(
+    notificationsSupported ? Notification.permission : 'unsupported'
+  );
+  const notifiedAlertIdsRef = useRef(new Set());
+  const openCheatingAlertRef = useRef(null);
+  openCheatingAlertRef.current = (alert) => {
+    setActiveCheatingAlert(alert);
+    setShowProctorToast(false);
+  };
+
+  const requestDesktopAlerts = async () => {
+    if (!notificationsSupported) return;
+    try {
+      const result = await Notification.requestPermission();
+      setDesktopAlertPermission(result);
+      if (result === 'granted') {
+        new Notification('Battle of Brains — alerts on', {
+          body: 'You will get a pop-up here whenever a student breaks an exam rule.',
+          tag: 'bob-alerts-enabled',
+        });
+      }
+    } catch {}
+  };
+
+  const showDesktopCheatingAlert = (alert) => {
+    if (!notificationsSupported || Notification.permission !== 'granted' || !alert) return;
+    if (notifiedAlertIdsRef.current.has(alert.id)) return;
+    notifiedAlertIdsRef.current.add(alert.id);
+    // Old alerts that were already waiting when the panel opened are shown in the panel only
+    const ageMs = Date.now() - new Date(alert.timestamp || 0).getTime();
+    if (!(ageMs < 3 * 60 * 1000)) return;
+    try {
+      const who = `${alert.studentName || 'Student'} (${alert.studentId || 'unknown ID'})`;
+      const locked = alert.status === 'EXAM_LOCKED_PENDING_ADMIN';
+      const n = new Notification(locked ? `🚨 Quiz locked: ${who}` : `🚨 Exam rule broken: ${who}`, {
+        body: `${alert.quizTitle ? `${alert.quizTitle} — ` : ''}${String(alert.details || alert.infractionType || '').replace(/^EXAM LOCKED \(Awaiting Admin Decision\):\s*/, '').slice(0, 180)}`,
+        tag: alert.id,
+        requireInteraction: true,
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        if (openCheatingAlertRef.current) openCheatingAlertRef.current(alert);
+        n.close();
+      };
+    } catch {}
+  };
+
+  // Flash the browser tab title while students are waiting for a decision
+  useEffect(() => {
+    const baseTitle = document.title.replace(/^🚨 \(\d+\) Cheating alert — /, '');
+    if (!isOpen || unackViolators.length === 0) {
+      document.title = baseTitle;
+      return;
+    }
+    const alertTitle = `🚨 (${unackViolators.length}) Cheating alert — ${baseTitle}`;
+    let on = false;
+    const timer = setInterval(() => {
+      on = !on;
+      document.title = on ? alertTitle : baseTitle;
+    }, 1000);
+    const onVisible = () => {
+      if (!document.hidden) setShowProctorToast(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      document.title = baseTitle;
+    };
+  }, [isOpen, unackViolators.length]);
+
   // Real-Time Student Login Monitoring States (passive online status only — never triggers approval notifications)
   const [liveStudentLogins, setLiveStudentLogins] = useState([]);
   const [onlineStudents, setOnlineStudents] = useState([]);
@@ -840,6 +914,7 @@ export default function AdminPanel({
         try {
           const alert = JSON.parse(e.newValue);
           setLiveProctorAlerts((prev) => [alert, ...prev.filter((x) => x.id !== alert.id)]);
+          showDesktopCheatingAlert(alert);
           setShowProctorToast(true);
           if (!isSirenMuted) {
             playAntiCheatBuzzer();
@@ -869,7 +944,9 @@ export default function AdminPanel({
         if (proctorMutationVersionRef.current !== versionAtStart) return;
         if (Array.isArray(alerts)) {
           setLiveProctorAlerts(alerts);
-          const hasNew = alerts.some((a) => !a.acknowledged && !seenAlertIds.has(a.id));
+          const newAlerts = alerts.filter((a) => !a.acknowledged && !seenAlertIds.has(a.id));
+          const hasNew = newAlerts.length > 0;
+          newAlerts.forEach((a) => showDesktopCheatingAlert(a));
           if (hasNew) {
             setSeenAlertIds(new Set(alerts.filter(a => !a.acknowledged).map(a => a.id)));
             setShowProctorToast(true);
@@ -2551,6 +2628,27 @@ export default function AdminPanel({
 
         {/* Right Action Buttons - Clean, Spacious & Uncluttered */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+
+          {/* Desktop cheating alerts: pop-ups even when this tab is hidden or the sound is off */}
+          {notificationsSupported && desktopAlertPermission !== 'granted' && (
+            <button
+              type="button"
+              onClick={requestDesktopAlerts}
+              title={desktopAlertPermission === 'denied'
+                ? 'Notifications are blocked. Click the lock icon in the address bar → Notifications → Allow, then reload.'
+                : 'Show a desktop pop-up whenever a student breaks an exam rule'}
+              className={`h-8 sm:h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                desktopAlertPermission === 'denied'
+                  ? 'bg-slate-500/10 border-slate-500/30 text-slate-400'
+                  : 'bg-rose-500/10 border-rose-500/40 text-rose-500 hover:bg-rose-500/20 animate-pulse'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {desktopAlertPermission === 'denied' ? 'Alerts blocked' : 'Enable cheating alerts'}
+              </span>
+            </button>
+          )}
 
           {/* Registration Approval Notifications Bell (Only triggered on student registration) */}
           {canViewRegistrations && (
