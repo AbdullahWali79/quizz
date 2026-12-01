@@ -20,6 +20,7 @@ const formatCountdown = (ms) => {
 
 const STATE_BADGE = {
   LIVE: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+  AWAITING_QUESTIONS: 'bg-amber-100 text-amber-800 border-amber-300',
   UPCOMING: 'bg-amber-100 text-amber-800 border-amber-300',
   ENDED: 'bg-slate-100 text-slate-600 border-slate-300',
 };
@@ -96,7 +97,7 @@ export default function StudentQuizList({ onStartQuiz }) {
   };
 
   const live = quizzes.filter((q) => q.state === 'LIVE');
-  const upcoming = quizzes.filter((q) => q.state === 'UPCOMING');
+  const upcoming = quizzes.filter((q) => q.state === 'UPCOMING' || q.state === 'AWAITING_QUESTIONS');
   const past = quizzes.filter((q) => q.state === 'ENDED');
 
   const cancelledLocalSet = (() => {
@@ -141,6 +142,14 @@ export default function StudentQuizList({ onStartQuiz }) {
           {q.myStatus === 'IN_PROGRESS' ? <PlayCircle className="w-4 h-4" /> : <Zap className="w-4 h-4" />}
           <span>{label}</span>
         </button>
+      );
+    }
+    if (q.state === 'AWAITING_QUESTIONS') {
+      return (
+        <div className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center gap-2">
+          <Hourglass className="w-4 h-4 animate-pulse shrink-0" />
+          <span>Starting shortly — the administrator is loading the questions</span>
+        </div>
       );
     }
     if (q.state === 'UPCOMING') {
@@ -215,6 +224,8 @@ export default function StudentQuizList({ onStartQuiz }) {
         return <span className="text-blue-700">In progress — resume before the timer runs out</span>;
       case 'AVAILABLE':
         return <span className="text-emerald-700">Live now — you can join</span>;
+      case 'AWAITING_QUESTIONS':
+        return <span className="text-amber-800 font-bold">Starting shortly — the administrator is loading the questions</span>;
       default:
         return <span className="text-amber-700">Upcoming</span>;
     }
@@ -227,7 +238,7 @@ export default function StudentQuizList({ onStartQuiz }) {
           <div className="flex items-center gap-2 flex-wrap">
             <h4 className="font-heading font-black text-slate-900 text-sm sm:text-base">{q.title}</h4>
             <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${STATE_BADGE[q.state] || ''}`}>
-              {q.state === 'LIVE' ? '● Live' : q.state === 'UPCOMING' ? 'Upcoming' : 'Ended'}
+              {q.state === 'LIVE' ? '● Live' : q.state === 'AWAITING_QUESTIONS' ? 'Starting Shortly' : q.state === 'UPCOMING' ? 'Upcoming' : 'Ended'}
             </span>
             {q.subjectFilter && q.subjectFilter !== 'All Subjects' && (
               <span className="px-2 py-0.5 rounded bg-white text-slate-700 border border-slate-200 text-[10px] font-semibold">

@@ -14,6 +14,7 @@ import {
   getParticipantFromSupabase,
   loadParticipantsFromSupabase,
   deleteParticipantsFromSupabase,
+  deleteAllParticipantsFromSupabase,
   getSnapshotUpdatedAt,
   syncScheduleToSupabase,
   getScheduleFromSupabase,
@@ -21,6 +22,12 @@ import {
   getSubAdminsFromSupabase,
   syncAdminCredentialsToSupabase,
   getAdminCredentialsFromSupabase,
+  syncSubjectsToSupabase,
+  getSubjectsFromSupabase,
+  syncQuizzesToSupabase,
+  getQuizzesFromSupabase,
+  syncAiProviderConfigToSupabase,
+  getAiProviderConfigFromSupabase,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -85,6 +92,8 @@ app.use((req, res, next) => {
 let lastLocalWriteAt = 0;      // when this instance last wrote its snapshot (ms)
 let lastSubAdminWriteAt = 0;   // when this instance last wrote subAdmins (ms)
 let lastAdminCredsWriteAt = 0; // when this instance last wrote super admin credentials (ms)
+let lastSubjectsWriteAt = 0;   // when this instance last wrote subjects (ms)
+let lastQuizzesWriteAt = 0;    // when this instance last wrote quizzes (ms)
 let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
@@ -137,11 +146,14 @@ function mergeParticipantsFromCloud(localList, cloudList) {
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) return;
   try {
-    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds] = await Promise.all([
+    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds, cloudSubjects, cloudQuizzes, cloudAiCfg] = await Promise.all([
       getSnapshotUpdatedAt(),
       loadParticipantsFromSupabase(),
       getSubAdminsFromSupabase(),
       getAdminCredentialsFromSupabase(),
+      getSubjectsFromSupabase(),
+      getQuizzesFromSupabase(),
+      getAiProviderConfigFromSupabase(),
     ]);
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase();
@@ -149,12 +161,16 @@ async function doRefreshFromSupabase() {
         const preservedSubAdmins = Date.now() - lastSubAdminWriteAt < 5000 ? cachedDB?.subAdmins : null;
         const preservedEmail = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminEmail : null;
         const preservedHash = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminPasswordHash : null;
+        const preservedSubjects = Date.now() - lastSubjectsWriteAt < 5000 ? cachedDB?.subjects : null;
+        const preservedQuizzes = Date.now() - lastQuizzesWriteAt < 5000 ? cachedDB?.quizzes : null;
         cachedDB = normalizeDB(snapshot);
         if (Array.isArray(preservedSubAdmins)) {
           cachedDB.subAdmins = preservedSubAdmins;
         }
         if (preservedEmail) cachedDB.adminEmail = preservedEmail;
         if (preservedHash) cachedDB.adminPasswordHash = preservedHash;
+        if (Array.isArray(preservedSubjects)) cachedDB.subjects = preservedSubjects;
+        if (Array.isArray(preservedQuizzes)) cachedDB.quizzes = preservedQuizzes;
         lastSnapshotSeenAt = remoteAt;
       }
     }
@@ -168,6 +184,15 @@ async function doRefreshFromSupabase() {
     if (cloudAdminCreds && Date.now() - lastAdminCredsWriteAt >= 2000) {
       if (cloudAdminCreds.adminEmail) db.adminEmail = cloudAdminCreds.adminEmail;
       if (cloudAdminCreds.adminPasswordHash) db.adminPasswordHash = cloudAdminCreds.adminPasswordHash;
+    }
+    if (Array.isArray(cloudSubjects) && Date.now() - lastSubjectsWriteAt >= 2000) {
+      db.subjects = cloudSubjects;
+    }
+    if (Array.isArray(cloudQuizzes) && Date.now() - lastQuizzesWriteAt >= 2000) {
+      db.quizzes = cloudQuizzes;
+    }
+    if (cloudAiCfg !== undefined) {
+      db.aiProviderConfig = cloudAiCfg;
     }
   } catch (err) {
     console.warn('⚠️ Supabase refresh error:', err.message);
@@ -195,9 +220,15 @@ app.use(async (req, res, next) => {
       const isHotQuizAction =
         pathOnly === '/api/quiz/submit-answer' ||
         pathOnly === '/api/quiz/skip-question';
+      const isAuthoritativeAdminOrConfig =
+        pathOnly === '/api/competition' ||
+        pathOnly.startsWith('/api/admin/') ||
+        pathOnly.startsWith('/api/questions');
       if (isHotQuizAction && cachedDB) {
         // Keep active quiz answer submissions responsive by refreshing in the background when warm
         refreshFromSupabase();
+      } else if (isAuthoritativeAdminOrConfig) {
+        await refreshFromSupabase({ force: true });
       } else {
         await refreshFromSupabase();
       }
@@ -376,12 +407,28 @@ function permissionQuizId(permission) {
   return (permission && permission.quizId) || null;
 }
 
+function getQuizSource(quiz) {
+  return quiz?.questionSource === 'import' ? 'import' : 'bank';
+}
+
+function hasQuizQuestions(quiz) {
+  return Boolean(
+    quiz &&
+    ((Array.isArray(quiz.questionIds) && quiz.questionIds.length > 0) ||
+     (Array.isArray(quiz.questions) && quiz.questions.length > 0))
+  );
+}
+
 function getQuizState(quiz, now = Date.now()) {
   if (!quiz) return 'ENDED';
   const startMs = quiz.startAt ? new Date(quiz.startAt).getTime() : null;
   const endMs = quiz.endAt ? new Date(quiz.endAt).getTime() : null;
   if (quiz.status === 'stopped') return 'ENDED';
   if (endMs && now >= endMs) return 'ENDED';
+  if (getQuizSource(quiz) === 'import' && !hasQuizQuestions(quiz)) {
+    if (startMs && now >= startMs) return 'AWAITING_QUESTIONS';
+    return 'UPCOMING';
+  }
   if (quiz.status === 'live') return 'LIVE'; // started manually by the admin
   if (startMs && now >= startMs) return 'LIVE';
   return 'UPCOMING';
@@ -390,9 +437,17 @@ function getQuizState(quiz, now = Date.now()) {
 // Quiz without its questions/answers (safe to send to any client)
 function publicQuiz(quiz, now = Date.now()) {
   const { questions, questionIds, ...rest } = quiz;
+  const source = getQuizSource(quiz);
+  const loaded = hasQuizQuestions(quiz);
+  const loadedCount = (questionIds || []).length || (questions || []).length;
+  const planned = Number(quiz.plannedQuestionCount) || quiz.questionCount || 0;
   return {
     ...rest,
-    questionCount: (questionIds || []).length || (questions || []).length || quiz.questionCount || 0,
+    questionSource: source,
+    hasQuestions: loaded,
+    plannedQuestionCount: source === 'import' ? planned : (loadedCount || planned),
+    questionCount: loaded ? loadedCount : planned,
+    topics: Array.isArray(quiz.topics) ? quiz.topics : (quiz.questionSet ? [quiz.questionSet] : []),
     timePerQuestionSeconds: quiz.timePerQuestionSeconds || DEFAULT_SECONDS_PER_QUESTION,
     state: getQuizState(quiz, now),
   };
@@ -539,11 +594,15 @@ function studentQuizView(db, quiz, studentId, now = Date.now()) {
           ? 'ATTEMPTED'
           : state === 'ENDED'
             ? 'MISSED'
-            : state === 'LIVE'
-              ? 'AVAILABLE'
-              : 'UPCOMING';
+            : state === 'AWAITING_QUESTIONS'
+              ? 'AWAITING_QUESTIONS'
+              : state === 'LIVE'
+                ? 'AVAILABLE'
+                : 'UPCOMING';
 
-  const canStart = !cancelledAttempt && !lockedAttempt && state !== 'UPCOMING' && Boolean(inProgress || hasRetakePermission || (state === 'LIVE' && finished.length === 0));
+  const canStart = !cancelledAttempt && !lockedAttempt && state !== 'UPCOMING' && state !== 'AWAITING_QUESTIONS' &&
+    hasQuizQuestions(quiz) &&
+    Boolean(inProgress || hasRetakePermission || (state === 'LIVE' && finished.length === 0));
   const canRequestRetake = !cancelledAttempt && !lockedAttempt && (myStatus === 'ATTEMPTED' || myStatus === 'MISSED') && !hasRetakePermission &&
     !(latestRequest && latestRequest.status === 'PENDING');
   const scores = finished.map((a) => Number(a.score) || 0);
@@ -578,7 +637,7 @@ function studentQuizView(db, quiz, studentId, now = Date.now()) {
   };
 }
 
-const QUIZ_STATE_ORDER = { LIVE: 0, UPCOMING: 1, ENDED: 2 };
+const QUIZ_STATE_ORDER = { LIVE: 0, AWAITING_QUESTIONS: 1, UPCOMING: 2, ENDED: 3 };
 function sortQuizzesForDisplay(list) {
   return list.sort((a, b) => {
     const s = (QUIZ_STATE_ORDER[a.state] ?? 3) - (QUIZ_STATE_ORDER[b.state] ?? 3);
@@ -676,28 +735,31 @@ function questionMatchesSubject(q, targetSubject) {
   if (sId && qSid && qSid === sId) return true;
   if (sName && qSName && qSName === sName) return true;
   if (sCode && qSid && qSid === sCode) return true;
-  if (sName && qSName && (qSName.includes(sName) || sName.includes(qSName)) && sName.length >= 4) return true;
 
-  // Legacy fuzzy matching for default 7 CS subjects
-  switch (sId) {
-    case 'pf':
-      return !qSName.includes('object') && !qSName.includes('oop') &&
-        (qSName.includes('programming') || qSName.includes('fundamental'));
-    case 'oop':
-      return qSName.includes('object') || qSName.includes('oop');
-    case 'dsa':
-      return qSName.includes('data structure') || qSName.includes('algorithm');
-    case 'dbms':
-      return qSid === 'db' || qSName.includes('database');
-    case 'cn':
-      return qSid === 'net' || qSName.includes('network');
-    case 'se':
-      return qSName.includes('software');
-    case 'os':
-      return qSName.includes('operating');
-    default:
-      return false;
+  // Legacy fallback for default 7 CS subjects ONLY for questions that have no subjectId
+  if (!qSid) {
+    switch (sId) {
+      case 'pf':
+        return !qSName.includes('object') && !qSName.includes('oop') &&
+          (qSName.includes('programming') || qSName.includes('fundamental'));
+      case 'oop':
+        return qSName.includes('object') || qSName.includes('oop');
+      case 'dsa':
+        return qSName.includes('data structure') || qSName.includes('algorithm');
+      case 'dbms':
+        return qSName.includes('database');
+      case 'cn':
+        return qSName.includes('network');
+      case 'se':
+        return qSName.includes('software');
+      case 'os':
+        return qSName.includes('operating');
+      default:
+        return false;
+    }
   }
+
+  return false;
 }
 
 function calculateSubjectDistribution(totalCount, subjects, availableQuestions) {
@@ -2974,10 +3036,16 @@ app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'),
   const db = readDB();
 
   if (details) db.details = { ...db.details, ...details };
-  if (Array.isArray(subjects)) db.subjects = subjects;
+  if (Array.isArray(subjects)) {
+    db.subjects = subjects;
+    lastSubjectsWriteAt = Date.now();
+  }
   if (rounds) db.rounds = rounds;
   if (rules) db.rules = rules;
 
+  if (Array.isArray(subjects)) {
+    await syncSubjectsToSupabase(db.subjects);
+  }
   await persistDB(db);
   addAuditLog(req.user.username, 'COMPETITION_CONFIG_UPDATED', 'settings', 'global');
   res.json({ success: true, message: 'Competition configuration saved successfully.', subjects: db.subjects || [] });
@@ -3339,6 +3407,71 @@ app.delete('/api/participants/:id', requirePermission('manage_students'), async 
   });
 });
 
+// Bulk Delete Selected Participants
+app.post('/api/participants/bulk-delete', requirePermission('manage_students'), async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const cleanSet = new Set(rawIds.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+  if (cleanSet.size === 0) {
+    return res.status(400).json({ error: 'At least one participant ID is required.' });
+  }
+
+  const db = readDB();
+  const participants = db.participants || [];
+  const allTargetKeys = new Set(rawIds.map((x) => String(x || '').trim()).filter(Boolean));
+  const kept = [];
+  let deletedCount = 0;
+
+  for (const p of participants) {
+    const pId = p?.id ? String(p.id).trim().toLowerCase() : '';
+    const pSid = p?.studentId ? String(p.studentId).trim().toLowerCase() : '';
+    if ((pId && cleanSet.has(pId)) || (pSid && cleanSet.has(pSid))) {
+      deletedCount += 1;
+      if (p.id) allTargetKeys.add(p.id);
+      if (p.studentId) allTargetKeys.add(p.studentId);
+    } else {
+      kept.push(p);
+    }
+  }
+
+  db.participants = kept;
+  const supabaseError = await deleteParticipantsFromSupabase([...allTargetKeys]);
+  await persistDB(db);
+
+  addAuditLog(req.user.username, 'PARTICIPANTS_BULK_DELETED', 'participant', `${deletedCount} candidates`);
+  res.json({
+    success: true,
+    deletedCount,
+    message: `${deletedCount || cleanSet.size} candidate(s) deleted successfully.`,
+    ...(supabaseError ? { supabaseWarning: supabaseError } : {}),
+  });
+});
+
+// Delete All Participants
+app.delete('/api/participants', requirePermission('manage_students'), async (req, res) => {
+  const db = readDB();
+  const participants = db.participants || [];
+  const deletedCount = participants.length;
+  const allTargetKeys = [];
+  for (const p of participants) {
+    if (p?.id) allTargetKeys.push(p.id);
+    if (p?.studentId) allTargetKeys.push(p.studentId);
+  }
+
+  db.participants = [];
+  const supaAllErr = await deleteAllParticipantsFromSupabase();
+  const supaIdsErr = allTargetKeys.length > 0 ? await deleteParticipantsFromSupabase(allTargetKeys) : null;
+  await persistDB(db);
+
+  const supabaseError = supaAllErr || supaIdsErr;
+  addAuditLog(req.user.username, 'ALL_PARTICIPANTS_DELETED', 'participant', `${deletedCount} candidates`);
+  res.json({
+    success: true,
+    deletedCount,
+    message: `All ${deletedCount} candidate(s) deleted successfully.`,
+    ...(supabaseError ? { supabaseWarning: supabaseError } : {}),
+  });
+});
+
 // Public / Candidate List (sanitized)
 app.get('/api/participants', (req, res) => {
   const db = readDB();
@@ -3380,20 +3513,9 @@ app.get('/api/participants', (req, res) => {
 // QUESTION BANK (ADMIN & SECURE STUDENT ACCESS)
 // ====================================================================
 
-// Get Questions: Admin gets full with answers; Others get sanitized
-app.get('/api/questions', (req, res) => {
+// Get Questions: Restricted strictly to admins with manage_quiz permission
+app.get('/api/questions', requirePermission('manage_quiz'), (req, res) => {
   const db = readDB();
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-
-  let isAdmin = false;
-  if (token) {
-    try {
-      const decoded = jwt.verify(token, JWT_SECRET);
-      if (decoded.role === 'admin') isAdmin = true;
-    } catch {}
-  }
-
   const { round, subject, search } = req.query;
   let questions = db.questions || [];
 
@@ -3401,47 +3523,79 @@ app.get('/api/questions', (req, res) => {
     questions = questions.filter((q) => String(q.roundNumber) === String(round) || (q.round || '').toLowerCase().includes(String(round).toLowerCase()));
   }
   if (subject && subject !== 'All') {
-    questions = questions.filter((q) => q.subjectId === subject || (q.subjectName || '').toLowerCase().includes(subject.toLowerCase()));
+    const cleanSubj = String(subject).trim();
+    const matchedSubjObj = (db.subjects || []).find(
+      (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
+    ) || { id: cleanSubj, name: cleanSubj };
+    questions = questions.filter((q) => questionMatchesSubject(q, matchedSubjObj));
   }
   if (search) {
     const s = search.toLowerCase();
     questions = questions.filter((q) => q.question.toLowerCase().includes(s) || (q.explanation || '').toLowerCase().includes(s));
   }
 
-  if (isAdmin) {
-    return res.json(questions);
+  return res.json(questions);
+});
+
+function generateQuestionId() {
+  return typeof crypto.randomUUID === 'function'
+    ? `Q-${crypto.randomUUID()}`
+    : `Q-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function validateQuestionOptionsAndCorrect(q) {
+  const rawOpts = Array.isArray(q.options)
+    ? q.options.map((o) => String(o ?? '').trim())
+    : [q.optionA, q.optionB, q.optionC, q.optionD].map((o) => String(o ?? '').trim());
+
+  const cleanOpts = [];
+  const slotToCompact = new Map();
+  rawOpts.forEach((opt, idx) => {
+    if (opt !== '') {
+      slotToCompact.set(idx, cleanOpts.length);
+      cleanOpts.push(opt);
+    }
+  });
+
+  if (cleanOpts.length < 2) {
+    return { error: 'At least 2 non-empty options are required.' };
   }
 
-  // Public/Student sanitized view: Never expose correct answer index or explanation
-  const sanitized = questions.map((q) => ({
-    id: q.id,
-    subjectId: q.subjectId,
-    subjectName: q.subjectName,
-    roundNumber: q.roundNumber,
-    difficulty: q.difficulty,
-    question: q.question,
-    options: q.options,
-  }));
-  res.json(sanitized);
-});
+  if (q.correct === undefined || q.correct === null || q.correct === '') {
+    return { error: 'A valid correct option index must be specified.' };
+  }
+  const rawCorrectIdx = Number(q.correct);
+  if (!Number.isInteger(rawCorrectIdx) || rawCorrectIdx < 0 || rawCorrectIdx >= rawOpts.length) {
+    return { error: 'Correct option index is out of range.' };
+  }
+  if (!slotToCompact.has(rawCorrectIdx)) {
+    return { error: 'Correct option points to an empty option.' };
+  }
+
+  return {
+    options: cleanOpts,
+    correct: slotToCompact.get(rawCorrectIdx),
+  };
+}
 
 // Create Question (Admin)
 app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) => {
-  const { subjectId, subjectName, subject, questionSet, topic, roundNumber, round, difficulty, question, options, correct, explanation, isTieBreaker } = req.body;
+  const { subjectId, subjectName, subject, questionSet, topic, roundNumber, round, difficulty, question, explanation, isTieBreaker } = req.body;
 
-  if (!question || !options || !Array.isArray(options) || options.length < 2) {
-    return res.status(400).json({ error: 'Question text and at least 2 options are required.' });
+  if (!question || !String(question).trim()) {
+    return res.status(400).json({ error: 'Question text is required.' });
   }
 
-  if (correct === undefined || correct < 0 || correct >= options.length) {
-    return res.status(400).json({ error: 'A valid correct option index must be specified.' });
+  const validated = validateQuestionOptionsAndCorrect(req.body);
+  if (validated.error) {
+    return res.status(400).json({ error: validated.error });
   }
 
   const db = readDB();
   const sName = String(subjectName || subject || 'General Computer Science').trim();
   const rNum = Number(roundNumber) || (typeof round === 'string' && round.includes('2') ? 2 : typeof round === 'string' && round.includes('3') ? 3 : typeof round === 'string' && round.includes('4') ? 4 : 1);
   const newQ = normalizeQuestion({
-    id: `Q-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: generateQuestionId(),
     subjectId: subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
     subjectName: sName,
     subject: sName,
@@ -3450,9 +3604,13 @@ app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) =>
     roundNumber: rNum,
     round: round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
     difficulty: normalizeDifficultyLabel(difficulty),
-    question: question.trim(),
-    options: options.map((o) => String(o).trim()),
-    correct: Number(correct),
+    question: String(question).trim(),
+    options: validated.options,
+    optionA: validated.options[0] || '',
+    optionB: validated.options[1] || '',
+    optionC: validated.options[2] || '',
+    optionD: validated.options[3] || '',
+    correct: validated.correct,
     explanation: (explanation || '').trim(),
     isTieBreaker: Boolean(isTieBreaker),
     version: 1,
@@ -3470,7 +3628,7 @@ app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) =>
 // Update Question (Admin - Preserves Version History)
 app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res) => {
   const { id } = req.params;
-  const changes = req.body;
+  const changes = req.body || {};
   const db = readDB();
   const questions = db.questions || [];
 
@@ -3480,6 +3638,17 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res)
   }
 
   const oldQuestion = questions[index];
+  const candidateForValidation = {
+    ...oldQuestion,
+    ...changes,
+  };
+  if (!candidateForValidation.question || !String(candidateForValidation.question).trim()) {
+    return res.status(400).json({ error: 'Question text is required.' });
+  }
+  const validated = validateQuestionOptionsAndCorrect(candidateForValidation);
+  if (validated.error) {
+    return res.status(400).json({ error: validated.error });
+  }
 
   // Preserve immutable version snapshot
   const versionSnapshot = {
@@ -3499,6 +3668,13 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res)
   const merged = normalizeQuestion({
     ...oldQuestion,
     ...changes,
+    question: String(candidateForValidation.question).trim(),
+    options: validated.options,
+    optionA: validated.options[0] || '',
+    optionB: validated.options[1] || '',
+    optionC: validated.options[2] || '',
+    optionD: validated.options[3] || '',
+    correct: validated.correct,
     id: oldQuestion.id,
     version: (oldQuestion.version || 1) + 1,
   });
@@ -3519,12 +3695,11 @@ app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) 
   const before = (db.questions || []).length;
 
   if (subject && String(subject).trim() && String(subject).trim().toLowerCase() !== 'all') {
-    const target = String(subject).trim().toLowerCase();
-    db.questions = (db.questions || []).filter((q) => {
-      const qName = String(q.subjectName || q.subject || '').trim().toLowerCase();
-      const qId = String(q.subjectId || '').trim().toLowerCase();
-      return qName !== target && qId !== target;
-    });
+    const cleanSubj = String(subject).trim();
+    const matchedSubjObj = (db.subjects || []).find(
+      (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
+    ) || { id: cleanSubj, name: cleanSubj };
+    db.questions = (db.questions || []).filter((q) => !questionMatchesSubject(q, matchedSubjObj));
     const removed = before - db.questions.length;
     await persistDB(db);
     addAuditLog(req.user.username, 'QUESTIONS_SUBJECT_CLEARED', 'question_bank', subject, { removed });
@@ -3539,20 +3714,50 @@ app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) 
   res.json({ success: true, removed: before, remaining: 0, message: 'All questions removed from bank.' });
 });
 
+// Bulk Delete Questions by IDs (Admin)
+app.post('/api/questions/bulk-delete', requirePermission('manage_quiz'), async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
+  if (!rawIds || rawIds.length === 0) {
+    return res.status(400).json({ error: 'Non-empty ids array is required.' });
+  }
+
+  const idSet = new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean));
+  if (idSet.size === 0) {
+    return res.status(400).json({ error: 'Valid question ids are required.' });
+  }
+
+  const db = readDB();
+  const before = (db.questions || []).length;
+  db.questions = (db.questions || []).filter((q) => !idSet.has(String(q?.id || '').trim()));
+  const removed = before - db.questions.length;
+  const remaining = db.questions.length;
+
+  await persistDB(db);
+
+  addAuditLog(req.user.username, 'QUESTIONS_BULK_DELETED', 'question_bank', `${removed} items`, {
+    requestedCount: idSet.size,
+    removed,
+    remaining,
+  });
+  res.json({ success: true, removed, remaining, message: `Removed ${removed} question(s) from bank.` });
+});
+
 // Delete / Archive Single Question (Admin)
 app.delete('/api/questions/:id', requirePermission('manage_quiz'), async (req, res) => {
   const { id } = req.params;
   const db = readDB();
+  const before = (db.questions || []).length;
   db.questions = (db.questions || []).filter((q) => q.id !== id);
+  const removed = before - db.questions.length;
   await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTION_DELETED', 'question', id);
-  res.json({ success: true, message: `Question ${id} removed from bank.` });
+  res.json({ success: true, removed, remaining: db.questions.length, message: `Question ${id} removed from bank.` });
 });
 
 // Bulk Import Questions (Admin)
 app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, res) => {
-  const { questions, replaceAll } = req.body;
+  const { questions, replaceAll, allowUpdate } = req.body;
   if (!Array.isArray(questions)) {
     return res.status(400).json({ error: 'Valid array of questions required for import.' });
   }
@@ -3561,49 +3766,79 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
   }
 
   const db = readDB();
+  const existingIds = new Set((db.questions || []).map((q) => q?.id).filter(Boolean));
   const imported = [];
+  const rejected = [];
 
   for (let qIdx = 0; qIdx < questions.length; qIdx++) {
-    const q = questions[qIdx];
-    const opts = (Array.isArray(q.options) && q.options.length >= 2)
-      ? q.options
-      : [q.optionA, q.optionB, q.optionC, q.optionD].filter(Boolean);
-
-    if (q.question && opts.length >= 2) {
-      const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
-      const sName = String(q.subjectName || q.subject || 'General Computer Science').trim();
-      imported.push(normalizeQuestion({
-        id: q.id || `Q-${Date.now()}-${qIdx}-${Math.floor(Math.random() * 10000)}`,
-        subjectId: q.subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
-        subjectName: sName,
-        subject: sName,
-        topic: String(q.questionSet || q.topic || q.set || '').trim(),
-        questionSet: String(q.questionSet || q.topic || q.set || '').trim(),
-        roundNumber: rNum,
-        round: q.round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
-        difficulty: normalizeDifficultyLabel(q.difficulty),
-        question: q.question.trim(),
-        options: opts.map(String),
-        correct: Number(q.correct) || 0,
-        explanation: q.explanation || '',
-        version: 1,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-      }, qIdx));
+    const q = questions[qIdx] || {};
+    if (!q.question || !String(q.question).trim()) {
+      rejected.push({ row: qIdx + 2, reason: 'Question text is missing.' });
+      continue;
     }
+
+    const validated = validateQuestionOptionsAndCorrect(q);
+    if (validated.error) {
+      rejected.push({ row: qIdx + 2, reason: validated.error });
+      continue;
+    }
+
+    const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
+    const sName = String(q.subjectName || q.subject || 'General Computer Science').trim();
+    const incomingId = q.id ? String(q.id).trim() : '';
+    const canUpdateExisting = Boolean(allowUpdate && incomingId && existingIds.has(incomingId));
+    const finalId = canUpdateExisting ? incomingId : generateQuestionId();
+
+    imported.push(normalizeQuestion({
+      id: finalId,
+      subjectId: q.subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
+      subjectName: sName,
+      subject: sName,
+      topic: String(q.questionSet || q.topic || q.set || '').trim(),
+      questionSet: String(q.questionSet || q.topic || q.set || '').trim(),
+      roundNumber: rNum,
+      round: q.round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
+      difficulty: normalizeDifficultyLabel(q.difficulty),
+      question: String(q.question).trim(),
+      options: validated.options,
+      optionA: validated.options[0] || '',
+      optionB: validated.options[1] || '',
+      optionC: validated.options[2] || '',
+      optionD: validated.options[3] || '',
+      correct: validated.correct,
+      explanation: q.explanation || '',
+      version: 1,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    }, qIdx));
+  }
+
+  if (questions.length > 0 && imported.length === 0 && !replaceAll) {
+    return res.status(400).json({
+      error: rejected[0]?.reason || 'No valid questions found in import payload.',
+      rejected,
+    });
   }
 
   if (replaceAll) {
     db.questions = imported;
   } else {
-    // Update existing questions and append new ones without duplicate collisions
-    const existingFiltered = (db.questions || []).filter(item => !imported.some(imp => imp.id === item.id));
+    const updateIdSet = allowUpdate
+      ? new Set(imported.filter((imp) => existingIds.has(imp.id)).map((imp) => imp.id))
+      : new Set();
+    const existingFiltered = (db.questions || []).filter((item) => !updateIdSet.has(item.id));
     db.questions = [...imported, ...existingFiltered];
   }
   await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTIONS_BULK_IMPORTED', 'question_bank', `${imported.length} items`);
-  res.json({ success: true, count: imported.length, message: `Successfully imported ${imported.length} questions.` });
+  res.json({
+    success: true,
+    count: imported.length,
+    rejected,
+    questions: imported,
+    message: `Successfully imported ${imported.length} questions.`,
+  });
 });
 
 // ====================================================================
@@ -3877,21 +4112,28 @@ app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes',
   res.json({ success: true, quizzes: sortQuizzesForDisplay(quizzes), serverTime: now });
 });
 
-// --- Admin: create a quiz (supports All Subjects OR Subject-wise / Set-wise / Topic-wise / Date-wise / Level-wise)
+// --- Admin: create a quiz (bank mode OR just-in-time import mode)
 app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
   const {
-    title, questionCount, startAt, endAt, timePerQuestionSeconds, subject, questionSet, topic, difficulty,
+    title, questionCount, plannedQuestionCount, questionSource: rawSource,
+    startAt, endAt, timePerQuestionSeconds, subject, questionSet, topic, topics: rawTopics, difficulty,
     audience: audienceInput, shuffleQuestions, shuffleOptions,
   } = req.body || {};
   const cleanTitle = String(title || '').trim().slice(0, 150);
-  const count = Number(questionCount);
   if (!cleanTitle) return res.status(400).json({ error: 'Quiz title is required.' });
-  if (!count || count < 1) {
-    return res.status(400).json({ error: 'Please specify at least 1 question.', validationError: true });
+
+  const questionSource = rawSource === 'import' ? 'import' : 'bank';
+  const requestedCount = Number(questionSource === 'import' ? (plannedQuestionCount ?? questionCount) : questionCount);
+  if (!requestedCount || !Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 200) {
+    return res.status(400).json({ error: 'Question count must be an integer between 1 and 200.', validationError: true });
   }
+
   const start = parseQuizDate(startAt);
   const end = parseQuizDate(endAt);
   if (start === undefined || end === undefined) return res.status(400).json({ error: 'Invalid start or end date/time.' });
+  if (questionSource === 'import' && !start) {
+    return res.status(400).json({ error: 'Start date & time is required for import-at-start quizzes.', validationError: true });
+  }
   if (start && end && new Date(end) <= new Date(start)) {
     return res.status(400).json({ error: 'End time must be after the start time.' });
   }
@@ -3901,12 +4143,67 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   const audienceResult = normalizeQuizAudience(audienceInput, db);
   if (audienceResult.error) return res.status(400).json({ error: audienceResult.error, validationError: true });
 
-  // Shuffle the pool so every quiz gets a random pick of questions (not always the first N)
-  let available = shuffleArray((db.questions || []).filter((q) => q.isActive !== false));
-
   const cleanSubj = String(subject || '').trim();
   const cleanSet = String(questionSet || topic || '').trim();
   const cleanDiff = String(difficulty || '').trim();
+  const topicsList = cleanTextList(
+    Array.isArray(rawTopics)
+      ? rawTopics
+      : (typeof rawTopics === 'string' && rawTopics.trim())
+        ? rawTopics.split(',')
+        : (cleanSet && cleanSet.toLowerCase() !== 'all' ? [cleanSet] : [])
+  );
+
+  const nowIso = new Date().toISOString();
+
+  if (questionSource === 'import') {
+    const quiz = {
+      id: `QUIZ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      title: cleanTitle,
+      questionSource: 'import',
+      questionIds: [],
+      questions: [],
+      plannedQuestionCount: requestedCount,
+      questionCount: requestedCount,
+      subject: cleanSubj && cleanSubj.toLowerCase() !== 'all' ? cleanSubj : 'All Subjects',
+      subjectFilter: cleanSubj && cleanSubj.toLowerCase() !== 'all' ? cleanSubj : 'All Subjects',
+      topics: topicsList,
+      questionSet: topicsList[0] || '',
+      difficulty: cleanDiff && cleanDiff.toLowerCase() !== 'all' ? cleanDiff : 'All Levels',
+      difficultyFilter: cleanDiff && cleanDiff.toLowerCase() !== 'all' ? cleanDiff : 'All Levels',
+      subjectDistribution: null,
+      startAt: start,
+      endAt: end,
+      questionsImportedAt: null,
+      status: 'scheduled',
+      timePerQuestionSeconds: perQ,
+      audience: audienceResult.audience,
+      shuffleQuestions: shuffleQuestions !== false,
+      shuffleOptions: shuffleOptions !== false,
+      createdAt: nowIso,
+      createdBy: req.user?.username || 'ADMIN',
+    };
+    db.quizzes = [quiz, ...(db.quizzes || [])];
+    lastQuizzesWriteAt = Date.now();
+    await syncQuizzesToSupabase(db.quizzes);
+    await persistDB(db);
+
+    addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_CREATED', 'quiz_engine', quiz.id, {
+      title: quiz.title,
+      questionSource: 'import',
+      plannedQuestionCount: requestedCount,
+      subjectFilter: quiz.subjectFilter,
+      topics: quiz.topics,
+      difficultyFilter: quiz.difficultyFilter,
+      startAt: quiz.startAt,
+      endAt: quiz.endAt,
+      audience: quiz.audience,
+    });
+    return res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown: null });
+  }
+
+  // Bank mode: shuffle the pool so every quiz gets a random pick of questions (not always the first N)
+  let available = shuffleArray((db.questions || []).filter((q) => q.isActive !== false));
 
   if (cleanSet && cleanSet.toLowerCase() !== 'all') {
     available = available.filter(
@@ -3941,22 +4238,22 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     const setDesc = cleanSet && cleanSet.toLowerCase() !== 'all' ? ` (Set/Topic: "${cleanSet}")` : '';
     const diffDesc = cleanDiff && cleanDiff.toLowerCase() !== 'all' ? ` [${cleanDiff}]` : '';
 
-    if (subjPool.length < count) {
+    if (subjPool.length < requestedCount) {
       return res.status(400).json({
-        error: `Found only ${subjPool.length} active question(s) in "${matchedSubjObj.name}"${setDesc}${diffDesc}, but ${count} requested.`,
+        error: `Found only ${subjPool.length} active question(s) in "${matchedSubjObj.name}"${setDesc}${diffDesc}, but ${requestedCount} requested.`,
         subjectBreakdown: {
-          [matchedSubjObj.name]: { required: count, available: subjPool.length, hasEnough: false },
+          [matchedSubjObj.name]: { required: requestedCount, available: subjPool.length, hasEnough: false },
         },
       });
     }
 
-    selectedQuestions = subjPool.slice(0, count);
+    selectedQuestions = subjPool.slice(0, requestedCount);
     targetDistribution = { [matchedSubjObj.id || matchedSubjObj.name]: selectedQuestions.length };
     subjectBreakdown = {
-      [matchedSubjObj.name]: { required: count, available: subjPool.length, hasEnough: true },
+      [matchedSubjObj.name]: { required: requestedCount, available: subjPool.length, hasEnough: true },
     };
   } else {
-    const dist = calculateSubjectDistribution(count, db.subjects || DEFAULT_SUBJECTS, available);
+    const dist = calculateSubjectDistribution(requestedCount, db.subjects || DEFAULT_SUBJECTS, available);
     if (!dist.isValid) {
       return res.status(400).json({
         error: dist.error,
@@ -3969,15 +4266,16 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     subjectBreakdown = dist.subjectBreakdown;
   }
 
-  const nowIso = new Date().toISOString();
   const quiz = {
     id: `QUIZ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     title: cleanTitle,
+    questionSource: 'bank',
     questionIds: selectedQuestions.map((q) => q.id),
     questions: selectedQuestions,
     questionCount: selectedQuestions.length,
     subjectFilter: cleanSubj && cleanSubj.toLowerCase() !== 'all' ? cleanSubj : 'All Subjects',
     questionSet: cleanSet && cleanSet.toLowerCase() !== 'all' ? cleanSet : '',
+    topics: topicsList,
     difficultyFilter: cleanDiff && cleanDiff.toLowerCase() !== 'all' ? cleanDiff : 'All Levels',
     subjectDistribution: targetDistribution,
     startAt: start,
@@ -3991,10 +4289,13 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     createdBy: req.user?.username || 'ADMIN',
   };
   db.quizzes = [quiz, ...(db.quizzes || [])];
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
   await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_CREATED', 'quiz_engine', quiz.id, {
     title: quiz.title,
+    questionSource: 'bank',
     questionCount: quiz.questionCount,
     subjectFilter: quiz.subjectFilter,
     questionSet: quiz.questionSet,
@@ -4046,6 +4347,8 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
     quiz.timePerQuestionSeconds = Math.min(300, Math.max(5, Number(timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION));
   }
   quiz.updatedAt = new Date().toISOString();
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
   await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_UPDATED', 'quiz_engine', quiz.id, { title: quiz.title, startAt: quiz.startAt, endAt: quiz.endAt, audience: quiz.audience });
   res.json({ success: true, quiz: publicQuiz(quiz) });
@@ -4056,14 +4359,264 @@ app.post('/api/admin/quizzes/:id/start', requirePermission('manage_quiz'), async
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  if (getQuizSource(quiz) === 'import' && !hasQuizQuestions(quiz)) {
+    return res.status(400).json({ error: 'Cannot start this quiz before questions are imported. Use Import & Start.' });
+  }
   const nowIso = new Date().toISOString();
   quiz.status = 'live';
   if (!quiz.startAt || new Date(quiz.startAt).getTime() > Date.now()) quiz.startAt = nowIso;
   if (quiz.endAt && new Date(quiz.endAt).getTime() <= Date.now()) quiz.endAt = null;
   quiz.updatedAt = nowIso;
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
   await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_STARTED', 'quiz_engine', quiz.id, { title: quiz.title });
   res.json({ success: true, quiz: publicQuiz(quiz) });
+});
+
+// Shared validator & importer for just-in-time quiz questions (never touches db.questions)
+function validateQuizImportRows(rawRows, quiz) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return { validQuestions: [], rowErrors: [{ row: 0, reason: 'At least 1 question is required.' }] };
+  }
+  const letterSlotMap = { a: 0, b: 1, c: 2, d: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
+  const rowErrors = [];
+  const validQuestions = [];
+  const fallbackSubj = (quiz.subjectFilter && quiz.subjectFilter !== 'All Subjects')
+    ? quiz.subjectFilter
+    : 'General Computer Science';
+  const fallbackTopic = Array.isArray(quiz.topics) && quiz.topics.length > 0
+    ? quiz.topics[0]
+    : (quiz.questionSet || '');
+
+  for (let i = 0; i < rawRows.length; i++) {
+    const q = rawRows[i] || {};
+    const rowNum = Number(q.row || q._excelRow) || (i + 2);
+    const qText = String(q.question || '').trim();
+    if (!qText) {
+      rowErrors.push({ row: rowNum, reason: 'Question text is empty.' });
+      continue;
+    }
+
+    const rawSlots = Array.isArray(q.options) && q.options.length > 0 && q.optionA === undefined
+      ? [q.options[0], q.options[1], q.options[2], q.options[3]].map((o) => String(o ?? '').trim())
+      : [q.optionA ?? q.options?.[0], q.optionB ?? q.options?.[1], q.optionC ?? q.options?.[2], q.optionD ?? q.options?.[3]].map((o) => String(o ?? '').trim());
+
+    const nonEmptySlots = rawSlots
+      .map((text, slotIdx) => ({ text, slotIdx }))
+      .filter((item) => item.text !== '');
+
+    if (nonEmptySlots.length < 2) {
+      rowErrors.push({ row: rowNum, reason: 'At least 2 non-empty options are required.' });
+      continue;
+    }
+
+    let compactCorrectIdx = -1;
+    // Allow explicit integer index only if accompanied by non-empty options (and NOT defaulted)
+    if (q.correct !== undefined && q.correct !== null && q.correct !== '' && q.correctOption === undefined) {
+      const idxNum = Number(q.correct);
+      if (Number.isInteger(idxNum) && idxNum >= 0 && idxNum < rawSlots.length && rawSlots[idxNum] !== '') {
+        compactCorrectIdx = nonEmptySlots.findIndex((s) => s.slotIdx === idxNum);
+      }
+    } else {
+      const rawAns = String(q.correctOption ?? q.correct ?? '').trim();
+      if (!rawAns) {
+        rowErrors.push({ row: rowNum, reason: 'Correct_Option is blank.' });
+        continue;
+      }
+      const norm = rawAns
+        .toLowerCase()
+        .replace(/^option\s*[:\-]?\s*/i, '')
+        .replace(/[\(\)\[\]\.\:\s]/g, '');
+      let targetSlot = null;
+      if (Object.prototype.hasOwnProperty.call(letterSlotMap, norm)) {
+        targetSlot = letterSlotMap[norm];
+      } else {
+        const lowerAns = rawAns.toLowerCase();
+        const textMatch = nonEmptySlots.find((s) => s.text.toLowerCase() === lowerAns);
+        if (textMatch) targetSlot = textMatch.slotIdx;
+      }
+      if (targetSlot !== null) {
+        compactCorrectIdx = nonEmptySlots.findIndex((s) => s.slotIdx === targetSlot);
+      }
+    }
+
+    if (compactCorrectIdx === -1) {
+      rowErrors.push({ row: rowNum, reason: `Invalid or empty Correct_Option (${String(q.correctOption ?? q.correct ?? '')}).` });
+      continue;
+    }
+
+    const opts = nonEmptySlots.map((s) => s.text);
+    const sName = String(q.subjectName || q.subject || fallbackSubj).trim();
+    const qTopic = String(q.questionSet || q.topic || fallbackTopic || '').trim();
+    const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
+
+    validQuestions.push(normalizeQuestion({
+      id: generateQuestionId(),
+      subjectId: q.subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
+      subjectName: sName,
+      subject: sName,
+      topic: qTopic,
+      questionSet: qTopic,
+      roundNumber: rNum,
+      round: q.round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
+      difficulty: normalizeDifficultyLabel(q.difficulty || (quiz.difficultyFilter !== 'All Levels' ? quiz.difficultyFilter : 'Moderate')),
+      question: qText,
+      options: opts,
+      optionA: opts[0] || '',
+      optionB: opts[1] || '',
+      optionC: opts[2] || '',
+      optionD: opts[3] || '',
+      correct: compactCorrectIdx,
+      correctOption: ['A', 'B', 'C', 'D'][compactCorrectIdx] || 'A',
+      explanation: String(q.explanation || '').trim(),
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    }, i));
+  }
+
+  return { validQuestions, rowErrors };
+}
+
+async function handleQuizImportQuestions(req, res, { startImmediately }) {
+  const { questions: rawRows, allowCountMismatch = false, extendEndTime = true } = req.body || {};
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  if (getQuizSource(quiz) !== 'import') {
+    return res.status(400).json({ error: 'Only import-mode quizzes support importing questions directly.' });
+  }
+  if (hasQuizQuestions(quiz)) {
+    return res.status(409).json({ error: 'Questions have already been imported for this quiz.' });
+  }
+
+  const { validQuestions, rowErrors } = validateQuizImportRows(rawRows, quiz);
+  if (rowErrors.length > 0) {
+    return res.status(400).json({
+      error: `Validation failed on ${rowErrors.length} row(s). Nothing was imported.`,
+      rowErrors,
+    });
+  }
+
+  const expected = Number(quiz.plannedQuestionCount) || quiz.questionCount || 0;
+  if (expected > 0 && validQuestions.length !== expected && !allowCountMismatch) {
+    return res.status(409).json({
+      error: `Expected ${expected} question(s) for this quiz, but received ${validQuestions.length}.`,
+      expected,
+      got: validQuestions.length,
+    });
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  quiz.questions = validQuestions;
+  quiz.questionIds = validQuestions.map((q) => q.id);
+  quiz.questionCount = validQuestions.length;
+  quiz.questionsImportedAt = nowIso;
+  quiz.updatedAt = nowIso;
+
+  if (startImmediately) {
+    if (extendEndTime && quiz.startAt && quiz.endAt) {
+      const startMs = new Date(quiz.startAt).getTime();
+      const endMs = new Date(quiz.endAt).getTime();
+      if (nowMs > startMs && endMs > startMs) {
+        const delayMs = nowMs - startMs;
+        quiz.endAt = new Date(endMs + delayMs).toISOString();
+      }
+    }
+    quiz.status = 'live';
+    if (!quiz.startAt || new Date(quiz.startAt).getTime() > nowMs) {
+      quiz.startAt = nowIso;
+    }
+  } else {
+    quiz.status = 'scheduled';
+  }
+
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
+  await persistDB(db);
+
+  // Audit log counts ONLY — never question text
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_QUESTIONS_IMPORTED', 'quiz_engine', quiz.id, {
+    count: validQuestions.length,
+    expected,
+    startImmediately,
+    extendedEndTime: Boolean(startImmediately && extendEndTime),
+  });
+
+  return res.json({
+    success: true,
+    quiz: publicQuiz(quiz),
+    importedCount: validQuestions.length,
+  });
+}
+
+// --- Admin: import questions and immediately start an 'import' quiz
+app.post('/api/admin/quizzes/:id/import-and-start', requirePermission('manage_quiz'), (req, res) =>
+  handleQuizImportQuestions(req, res, { startImmediately: true })
+);
+
+// --- Admin: import questions now and start at scheduled startAt
+app.post('/api/admin/quizzes/:id/import-questions', requirePermission('manage_quiz'), (req, res) =>
+  handleQuizImportQuestions(req, res, { startImmediately: false })
+);
+
+// --- Admin: copy questions from an ended 'import' quiz into the central Question Bank
+app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
+  if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  if (getQuizSource(quiz) !== 'import') {
+    return res.status(400).json({ error: 'Only import-mode quizzes can copy questions to the bank.' });
+  }
+  if (getQuizState(quiz) !== 'ENDED') {
+    return res.status(400).json({ error: 'Questions can only be copied to the bank after the quiz has ended.' });
+  }
+  if (!Array.isArray(quiz.questions) || quiz.questions.length === 0) {
+    return res.status(400).json({ error: 'This quiz has no imported questions to copy.' });
+  }
+
+  const bank = db.questions || [];
+  const existingKeys = new Set(
+    bank.map((q) => `${String(q.subjectName || q.subject || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`)
+  );
+
+  const toAdd = [];
+  let skippedDuplicates = 0;
+  for (const q of quiz.questions) {
+    const subj = String(q.subjectName || q.subject || quiz.subjectFilter || 'General Computer Science').trim();
+    const key = `${subj.toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`;
+    if (existingKeys.has(key)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    toAdd.push(normalizeQuestion({
+      ...q,
+      id: generateQuestionId(),
+      subject: subj,
+      subjectName: subj,
+      topic: String(q.questionSet || q.topic || quiz.topics?.[0] || '').trim(),
+      questionSet: String(q.questionSet || q.topic || quiz.topics?.[0] || '').trim(),
+      createdAt: new Date().toISOString(),
+    }));
+  }
+
+  db.questions = [...toAdd, ...bank];
+  await persistDB(db);
+
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_QUESTIONS_COPIED_TO_BANK', 'quiz_engine', quiz.id, {
+    copiedCount: toAdd.length,
+    skippedDuplicates,
+  });
+
+  res.json({
+    success: true,
+    copiedCount: toAdd.length,
+    skippedDuplicates,
+    totalBankCount: db.questions.length,
+  });
 });
 
 // --- Admin: stop (end) a quiz now
@@ -4075,9 +4628,54 @@ app.post('/api/admin/quizzes/:id/stop', requirePermission('manage_quiz'), async 
   quiz.status = 'stopped';
   if (!quiz.endAt || new Date(quiz.endAt).getTime() > Date.now()) quiz.endAt = nowIso;
   quiz.updatedAt = nowIso;
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
   await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_STOPPED', 'quiz_engine', quiz.id, { title: quiz.title });
   res.json({ success: true, quiz: publicQuiz(quiz) });
+});
+
+// --- Admin: bulk delete selected quizzes
+app.post('/api/admin/quizzes/bulk-delete', requirePermission('manage_quiz'), async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const idSet = new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean));
+  if (idSet.size === 0) {
+    return res.status(400).json({ error: 'At least one quiz id is required.' });
+  }
+  const db = readDB();
+  const before = (db.quizzes || []).length;
+  db.quizzes = (db.quizzes || []).filter((q) => !idSet.has(q.id));
+  const removed = before - db.quizzes.length;
+  const nowIso = new Date().toISOString();
+  db.retakeRequests = (db.retakeRequests || []).map((r) =>
+    idSet.has(r.quizId) && r.status === 'PENDING'
+      ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: nowIso }
+      : r
+  );
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'QUIZZES_BULK_DELETED', 'quiz_engine', `${removed} quizzes`, { removed });
+  res.json({ success: true, removed, remaining: db.quizzes.length });
+});
+
+// --- Admin: delete ALL quizzes (students' past attempts and results are kept)
+app.delete('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
+  const db = readDB();
+  const removed = (db.quizzes || []).length;
+  const deletedIds = new Set((db.quizzes || []).map((q) => q.id));
+  db.quizzes = [];
+  const nowIso = new Date().toISOString();
+  db.retakeRequests = (db.retakeRequests || []).map((r) =>
+    deletedIds.has(r.quizId) && r.status === 'PENDING'
+      ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: nowIso }
+      : r
+  );
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'ADMIN', 'ALL_QUIZZES_DELETED', 'quiz_engine', 'all', { removed });
+  res.json({ success: true, removed, remaining: 0 });
 });
 
 // --- Admin: delete a quiz (students' attempts and results are kept)
@@ -4089,6 +4687,8 @@ app.delete('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (re
   db.retakeRequests = (db.retakeRequests || []).map((r) =>
     r.quizId === quiz.id && r.status === 'PENDING' ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: new Date().toISOString() } : r
   );
+  lastQuizzesWriteAt = Date.now();
+  await syncQuizzesToSupabase(db.quizzes);
   await persistDB(db);
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_DELETED', 'quiz_engine', quiz.id, { title: quiz.title });
   res.json({ success: true });
@@ -4287,6 +4887,14 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     return res.status(404).json({ error: 'No live quiz found. Please wait for the administrator to start a quiz.', isLocked: true });
   }
   const state = getQuizState(quiz, now);
+  if (state === 'AWAITING_QUESTIONS' || (getQuizSource(quiz) === 'import' && !hasQuizQuestions(quiz))) {
+    return res.status(403).json({
+      error: 'Starting shortly — the administrator is loading the questions.',
+      state: 'AWAITING_QUESTIONS',
+      quizId: quiz.id,
+      isLocked: true,
+    });
+  }
   if (state === 'UPCOMING') {
     return res.status(403).json({
       error: quiz.startAt
@@ -4400,7 +5008,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     }
   }
   const targetCount = (quiz.questionIds || []).length;
-  if (selected.length < targetCount) {
+  if (getQuizSource(quiz) === 'bank' && selected.length < targetCount) {
     for (const q of bank) {
       if (selected.length >= targetCount) break;
       if (q && q.id && q.isActive !== false && !seenQIds.has(q.id)) {
@@ -8538,6 +9146,393 @@ app.delete('/api/documents/:id', requirePermission('manage_documents'), (req, re
     res.json({ success: true, message: 'Document removed from encrypted vault.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ====================================================================
+// AI PROVIDER CONFIGURATION (SUPER ADMIN ONLY) & QUESTION GENERATOR
+// ====================================================================
+
+const VALID_AI_PROVIDERS = ['gemini', 'openai', 'anthropic'];
+const DEFAULT_AI_MODELS = {
+  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-5-sonnet-latest',
+};
+const AI_DAILY_QUESTION_LIMIT = 200;
+
+function getAiKeyEncryptionSecret() {
+  if (process.env.AI_KEY_ENCRYPTION_SECRET) {
+    return crypto.createHash('sha256').update(String(process.env.AI_KEY_ENCRYPTION_SECRET)).digest();
+  }
+  return SERVER_MASTER_ENCRYPTION_KEY;
+}
+
+function encryptAiApiKey(plainKey) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getAiKeyEncryptionSecret(), iv);
+  const encrypted = Buffer.concat([cipher.update(String(plainKey), 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('base64'),
+    authTag: authTag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
+  };
+}
+
+function decryptAiApiKey(encryptedObj) {
+  if (!encryptedObj || !encryptedObj.iv || !encryptedObj.authTag || !encryptedObj.ciphertext) return '';
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getAiKeyEncryptionSecret(),
+    Buffer.from(encryptedObj.iv, 'base64')
+  );
+  decipher.setAuthTag(Buffer.from(encryptedObj.authTag, 'base64'));
+  const dec = Buffer.concat([
+    decipher.update(Buffer.from(encryptedObj.ciphertext, 'base64')),
+    decipher.final(),
+  ]);
+  return dec.toString('utf8');
+}
+
+function publicAiProviderConfig(cfg) {
+  const configured = Boolean(cfg && cfg.encryptedKey && cfg.keyLast4);
+  return {
+    configured,
+    provider: cfg?.provider || 'gemini',
+    model: cfg?.model || DEFAULT_AI_MODELS[cfg?.provider || 'gemini'],
+    keyLast4: configured ? cfg.keyLast4 : '',
+    updatedAt: cfg?.updatedAt || null,
+  };
+}
+
+function extractJsonPayload(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  if (!cleaned) throw new Error('Empty AI response.');
+  return JSON.parse(cleaned);
+}
+
+async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt }) {
+  const cleanProvider = String(provider || 'gemini').toLowerCase().trim();
+  const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider] || '').trim();
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) throw new Error('API key is missing.');
+
+  if (cleanProvider === 'gemini') {
+    const isVertexKey = cleanKey.startsWith('AQ.');
+    const modelId = cleanModel || 'gemini-2.5-flash';
+    const endpoints = isVertexKey
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        ];
+
+    const body = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
+    });
+
+    let lastErr = 'Gemini request failed.';
+    for (const url of endpoints) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(30000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        return extractJsonPayload(text);
+      }
+      const errData = await res.json().catch(() => ({}));
+      lastErr = errData?.error?.message || `Gemini HTTP ${res.status}`;
+    }
+    throw new Error(lastErr);
+  }
+
+  if (cleanProvider === 'openai') {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cleanKey}`,
+      },
+      body: JSON.stringify({
+        model: cleanModel || 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.4,
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `OpenAI HTTP ${res.status}`);
+    }
+    const content = data?.choices?.[0]?.message?.content || '';
+    return extractJsonPayload(content);
+  }
+
+  if (cleanProvider === 'anthropic') {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cleanKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: cleanModel || 'claude-3-5-sonnet-latest',
+        max_tokens: 4096,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userPrompt }],
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Anthropic HTTP ${res.status}`);
+    }
+    const content = data?.content?.[0]?.text || '';
+    return extractJsonPayload(content);
+  }
+
+  throw new Error(`Unsupported AI provider: ${cleanProvider}`);
+}
+
+app.get('/api/admin/ai-provider', requireSuperAdmin, (req, res) => {
+  const db = readDB();
+  res.json({ success: true, ...publicAiProviderConfig(db.aiProviderConfig) });
+});
+
+app.put('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
+  const { provider, model, apiKey } = req.body || {};
+  const cleanProvider = String(provider || '').toLowerCase().trim();
+  if (!VALID_AI_PROVIDERS.includes(cleanProvider)) {
+    return res.status(400).json({ error: `Provider must be one of: ${VALID_AI_PROVIDERS.join(', ')}` });
+  }
+  const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider]).trim().slice(0, 120);
+  const cleanKey = String(apiKey || '').trim();
+
+  const db = readDB();
+  const existing = db.aiProviderConfig || null;
+  if (!cleanKey && (!existing || !existing.encryptedKey)) {
+    return res.status(400).json({ error: 'API key is required.' });
+  }
+
+  const encryptedKey = cleanKey ? encryptAiApiKey(cleanKey) : existing.encryptedKey;
+  const keyLast4 = cleanKey ? cleanKey.slice(-4) : existing.keyLast4;
+  const nowIso = new Date().toISOString();
+
+  db.aiProviderConfig = {
+    provider: cleanProvider,
+    model: cleanModel,
+    keyLast4,
+    encryptedKey,
+    updatedAt: nowIso,
+  };
+
+  await syncAiProviderConfigToSupabase(db.aiProviderConfig);
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'SUPER_ADMIN', 'AI_PROVIDER_UPDATED', 'settings', cleanProvider, {
+    model: cleanModel,
+    keyLast4,
+  });
+
+  res.json({ success: true, ...publicAiProviderConfig(db.aiProviderConfig) });
+});
+
+app.delete('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
+  const db = readDB();
+  db.aiProviderConfig = null;
+  await syncAiProviderConfigToSupabase(null);
+  await persistDB(db);
+  addAuditLog(req.user?.username || 'SUPER_ADMIN', 'AI_PROVIDER_REMOVED', 'settings', 'ai_provider');
+  res.json({ success: true, ...publicAiProviderConfig(null) });
+});
+
+app.post('/api/admin/ai-provider/test', requireSuperAdmin, async (req, res) => {
+  try {
+    const db = readDB();
+    const body = req.body || {};
+    const cfg = db.aiProviderConfig || {};
+    const provider = String(body.provider || cfg.provider || 'gemini').toLowerCase().trim();
+    const model = String(body.model || cfg.model || DEFAULT_AI_MODELS[provider] || '').trim();
+    const rawKey = String(body.apiKey || '').trim() || decryptAiApiKey(cfg.encryptedKey);
+    if (!rawKey) {
+      return res.status(400).json({ error: 'No API key configured or provided to test.' });
+    }
+    const t0 = Date.now();
+    await callAdminAiProvider({
+      provider,
+      model,
+      apiKey: rawKey,
+      systemPrompt: 'Respond strictly with JSON.',
+      userPrompt: 'Return {"ok": true}',
+    });
+    res.json({
+      success: true,
+      message: `Connected to ${provider} (${model}) successfully.`,
+      latencyMs: Date.now() - t0,
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message || 'Connection test failed.' });
+  }
+});
+
+app.post('/api/admin/ai/generate-questions', requirePermission('manage_quiz'), async (req, res) => {
+  const { subject, topics, difficulty = 'Moderate', count = 10, quizId } = req.body || {};
+  const cleanCount = Number(count);
+  if (!Number.isInteger(cleanCount) || cleanCount < 1 || cleanCount > 50) {
+    return res.status(400).json({ error: 'Count must be an integer between 1 and 50.' });
+  }
+
+  const db = readDB();
+  const cfg = db.aiProviderConfig;
+  if (!cfg || !cfg.encryptedKey) {
+    return res.status(400).json({ error: 'AI Provider is not configured. Ask the Super Admin to set an API key under Settings → AI Provider.' });
+  }
+
+  let apiKey = '';
+  try {
+    apiKey = decryptAiApiKey(cfg.encryptedKey);
+  } catch {
+    return res.status(500).json({ error: 'Could not decrypt stored AI API key.' });
+  }
+  if (!apiKey) {
+    return res.status(400).json({ error: 'Stored AI API key is empty.' });
+  }
+
+  const adminKey = String(req.user?.subAdminId || req.user?.username || 'ADMIN').toLowerCase();
+  const todayStr = new Date().toISOString().slice(0, 10);
+  if (!db.aiGenerationUsage || typeof db.aiGenerationUsage !== 'object') db.aiGenerationUsage = {};
+  const usageEntry = db.aiGenerationUsage[adminKey];
+  const usedToday = (usageEntry && usageEntry.date === todayStr) ? (Number(usageEntry.count) || 0) : 0;
+  if (usedToday + cleanCount > AI_DAILY_QUESTION_LIMIT) {
+    return res.status(429).json({
+      error: `Daily limit of ${AI_DAILY_QUESTION_LIMIT} generated questions per admin reached (used ${usedToday} today, requested ${cleanCount}).`,
+      usedToday,
+      limit: AI_DAILY_QUESTION_LIMIT,
+    });
+  }
+
+  const cleanSubject = String(subject || 'Computer Science').trim();
+  const topicList = cleanTextList(Array.isArray(topics) ? topics : (typeof topics === 'string' ? topics.split(',') : []));
+  const topicInstruction = topicList.length > 0 ? topicList.join(', ') : 'Core concepts of the subject';
+  const cleanDifficulty = normalizeDifficultyLabel(difficulty);
+
+  try {
+    // Pass 1: Generate questions
+    const genPayload = await callAdminAiProvider({
+      provider: cfg.provider,
+      model: cfg.model,
+      apiKey,
+      systemPrompt: 'You are an expert university examiner. Output strictly valid JSON with no markdown or extra commentary.',
+      userPrompt: `Generate exactly ${cleanCount} original multiple-choice questions for "${cleanSubject}" covering topics: [${topicInstruction}] at "${cleanDifficulty}" difficulty.
+Return a JSON array of objects, each with exact keys:
+{
+  "question": "string",
+  "options": ["option A", "option B", "option C", "option D"],
+  "correctIndex": 0,
+  "explanation": "brief rationale",
+  "topic": "one of the requested topics",
+  "difficulty": "${cleanDifficulty}"
+}
+Rules: exactly 4 distinct options per question, correctIndex must be 0, 1, 2, or 3.`,
+    });
+
+    const rawList = Array.isArray(genPayload) ? genPayload : (Array.isArray(genPayload?.questions) ? genPayload.questions : []);
+    const generated = [];
+    for (const item of rawList) {
+      if (!item || !String(item.question || '').trim()) continue;
+      const opts = Array.isArray(item.options) ? item.options.slice(0, 4).map((o) => String(o ?? '').trim()) : [];
+      if (opts.length < 2 || opts.some((o) => o === '')) continue;
+      const cIdx = Number(item.correctIndex);
+      if (!Number.isInteger(cIdx) || cIdx < 0 || cIdx >= opts.length) continue;
+      generated.push({
+        subject: cleanSubject,
+        question: String(item.question).trim(),
+        options: opts,
+        correctIndex: cIdx,
+        explanation: String(item.explanation || '').trim(),
+        topic: String(item.topic || topicList[0] || '').trim(),
+        difficulty: normalizeDifficultyLabel(item.difficulty || cleanDifficulty),
+        needsReview: false,
+      });
+    }
+
+    if (generated.length === 0) {
+      return res.status(502).json({ error: 'AI provider did not return valid questions.' });
+    }
+
+    // Pass 2: Independent verification pass (without correctIndex or explanation)
+    let answerByIdx = new Map();
+    try {
+      const verifyPayload = await callAdminAiProvider({
+        provider: cfg.provider,
+        model: cfg.model,
+        apiKey,
+        systemPrompt: 'You are verifying multiple-choice questions independently. Output strictly valid JSON.',
+        userPrompt: `Answer each multiple-choice question below. Return a JSON array of objects [{"idx": number, "answerIndex": 0|1|2|3}].\n\n${JSON.stringify(
+          generated.map((g, idx) => ({ idx, question: g.question, options: g.options }))
+        )}`,
+      });
+      const vList = Array.isArray(verifyPayload)
+        ? verifyPayload
+        : (Array.isArray(verifyPayload?.answers) ? verifyPayload.answers : (Array.isArray(verifyPayload?.results) ? verifyPayload.results : []));
+      for (const v of vList) {
+        if (v && Number.isInteger(Number(v.idx)) && Number.isInteger(Number(v.answerIndex))) {
+          answerByIdx.set(Number(v.idx), Number(v.answerIndex));
+        }
+      }
+    } catch {
+      // If verification call fails, flag all generated questions for manual review
+    }
+
+    const finalQuestions = generated.map((g, idx) => {
+      const verifiedIdx = answerByIdx.get(idx);
+      const agrees = verifiedIdx !== undefined && verifiedIdx === g.correctIndex;
+      return {
+        ...g,
+        needsReview: !agrees,
+      };
+    });
+
+    db.aiGenerationUsage[adminKey] = {
+      date: todayStr,
+      count: usedToday + finalQuestions.length,
+    };
+    await persistDB(db);
+
+    const needsReviewCount = finalQuestions.filter((q) => q.needsReview).length;
+    addAuditLog(req.user?.username || 'ADMIN', 'AI_QUESTIONS_GENERATED', 'ai_generator', quizId || cleanSubject, {
+      count: finalQuestions.length,
+      needsReviewCount,
+      subject: cleanSubject,
+      provider: cfg.provider,
+    });
+
+    res.json({
+      success: true,
+      questions: finalQuestions,
+      needsReviewCount,
+      remainingToday: Math.max(0, AI_DAILY_QUESTION_LIMIT - (usedToday + finalQuestions.length)),
+      provider: cfg.provider,
+      model: cfg.model,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'AI generation failed.' });
   }
 });
 

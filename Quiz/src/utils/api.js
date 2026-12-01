@@ -856,7 +856,14 @@ export async function apiGetCompetition() {
     } catch {}
     if (res && res.ok) {
       const data = await safeJson(res);
-      if (data && data.details) return data;
+      if (data && data.details) {
+        if (Array.isArray(data.subjects)) {
+          try {
+            localStorage.setItem('bob_competition_subjects_v2', JSON.stringify(data.subjects));
+          } catch {}
+        }
+        return data;
+      }
     }
     return {
       details: getStoredDetails(),
@@ -884,7 +891,9 @@ export async function apiSaveCompetition(data) {
       },
       body: JSON.stringify(data),
     });
-    return await safeJson(res);
+    const body = await safeJson(res);
+    if (!res.ok) return { success: false, error: body?.error || `Failed to save competition (${res.status}).` };
+    return { success: true, ...body };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -1202,40 +1211,85 @@ export async function apiAdminResetStudentPassword(id, newPassword) {
   }
 }
 
+/**
+ * Build a https://wa.me/<number> URL from a Pakistani or international phone number.
+ * Returns null if the number has too few digits.
+ */
+export function getWhatsAppUrl(phone, prefillText = '') {
+  const raw = String(phone || '').trim();
+  if (!raw) return null;
+  const hasPlus = raw.startsWith('+');
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7) return null;
+
+  let normalized = digits;
+  if (hasPlus) {
+    normalized = digits.startsWith('0') ? `92${digits.slice(1)}` : digits;
+  } else if (digits.startsWith('00')) {
+    normalized = digits.slice(2);
+  } else if (digits.startsWith('0')) {
+    normalized = `92${digits.slice(1)}`;
+  } else if (digits.length === 10 && digits.startsWith('3')) {
+    normalized = `92${digits}`;
+  }
+
+  if (normalized.length < 7) return null;
+  const base = `https://wa.me/${normalized}`;
+  return prefillText ? `${base}?text=${encodeURIComponent(prefillText)}` : base;
+}
+
+async function deleteParticipantsInSupabaseClient(ids = []) {
+  if (!supabase || ids.length === 0) return { ok: false, error: '' };
+  try {
+    const CHUNK_SIZE = 50;
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const batch = ids.slice(i, i + CHUNK_SIZE);
+      const list = batch.join(',');
+      const { error } = await supabase
+        .from('participants')
+        .delete()
+        .or(`id.in.(${list}),student_id.in.(${list})`);
+      if (error) return { ok: false, error: error.message };
+
+      // RLS can silently skip a delete, so confirm the rows are really gone
+      const { data: remaining } = await supabase
+        .from('participants')
+        .select('id')
+        .or(`id.in.(${list}),student_id.in.(${list})`);
+      if (Array.isArray(remaining) && remaining.length > 0) {
+        return { ok: false, error: 'Supabase did not delete the row(s) (check the participants RLS policy).' };
+      }
+    }
+    return { ok: true, error: '' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+function removeDeletedParticipantsFromCache(ids = []) {
+  markParticipantDeleted(...ids);
+  try {
+    const idSet = new Set(ids.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    saveStoredParticipants((getStoredParticipants() || []).filter((p) => {
+      if (!p) return false;
+      const pId = p.id ? String(p.id).trim().toLowerCase() : '';
+      const pSid = p.studentId ? String(p.studentId).trim().toLowerCase() : '';
+      return (!pId || !idSet.has(pId)) && (!pSid || !idSet.has(pSid));
+    }));
+  } catch {}
+  notifyParticipantsChanged();
+}
+
 export async function apiDeleteParticipant(id, studentId) {
   const rawId = String(id || '').trim();
   const rawStudentId = String(studentId || '').trim();
   if (!rawId && !rawStudentId) return { success: false, error: 'Missing participant id.' };
   const ids = [...new Set([rawId, rawStudentId].filter(Boolean))];
-  const list = ids.join(',');
 
   // 1. Supabase
-  let supabaseOk = false;
-  let supabaseError = '';
-  if (supabase) {
-    try {
-      const { error } = await supabase
-        .from('participants')
-        .delete()
-        .or(`id.in.(${list}),student_id.in.(${list})`);
-      if (error) {
-        supabaseError = error.message;
-      } else {
-        // RLS can silently skip a delete, so confirm the row is really gone
-        const { data: remaining } = await supabase
-          .from('participants')
-          .select('id')
-          .or(`id.in.(${list}),student_id.in.(${list})`);
-        if (Array.isArray(remaining) && remaining.length > 0) {
-          supabaseError = 'Supabase did not delete the row (check the participants RLS policy).';
-        } else {
-          supabaseOk = true;
-        }
-      }
-    } catch (err) {
-      supabaseError = err.message;
-    }
-  }
+  const supaRes = await deleteParticipantsInSupabaseClient(ids);
+  const supabaseOk = supaRes.ok;
+  const supabaseError = supaRes.error;
 
   // 2. Express server (in-memory copy, persisted to Supabase)
   let serverOk = false;
@@ -1263,32 +1317,126 @@ export async function apiDeleteParticipant(id, studentId) {
 
   // 3. Remember the deletion so stale copies (seed data, cold server instances) can't bring it back,
   //    and drop it from the browser cache
-  markParticipantDeleted(...ids);
-  try {
-    const idSet = new Set(ids);
-    saveStoredParticipants((getStoredParticipants() || []).filter(
-      (p) => p && !idSet.has(p.id) && !idSet.has(p.studentId)
-    ));
-  } catch {}
-  notifyParticipantsChanged();
+  removeDeletedParticipantsFromCache(ids);
 
   return { success: true, message: 'Participant deleted.' };
 }
 
-export async function apiDeleteAllParticipants() {
+export async function apiBulkDeleteParticipants(studentsOrIds = []) {
+  const rawList = Array.isArray(studentsOrIds) ? studentsOrIds : [];
+  const ids = [...new Set(
+    rawList.flatMap((item) => (
+      typeof item === 'string'
+        ? [item]
+        : [item?.id, item?.studentId]
+    )).map((x) => String(x || '').trim()).filter(Boolean)
+  )];
+  if (ids.length === 0) return { success: false, error: 'No participants selected.' };
+
+  const supaRes = await deleteParticipantsInSupabaseClient(ids);
+  const supabaseOk = supaRes.ok;
+  const supabaseError = supaRes.error;
+
+  let serverOk = false;
+  let serverError = '';
+  let serverData = null;
+  try {
+    const res = await fetch(`${API_BASE}/participants/bulk-delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ ids }),
+    });
+    serverData = await safeJson(res);
+    if (res.ok && serverData && serverData.success !== false) {
+      serverOk = true;
+    } else {
+      serverError = (serverData && serverData.error) || `Server responded ${res.status}`;
+    }
+  } catch (err) {
+    serverError = err.message;
+  }
+
+  if (!supabaseOk && !serverOk) {
+    return { success: false, error: `Could not delete selected participants. ${supabaseError || serverError}`.trim() };
+  }
+
+  removeDeletedParticipantsFromCache(ids);
+  return {
+    success: true,
+    deletedCount: serverData?.deletedCount ?? rawList.length,
+    message: serverData?.message || 'Selected participants deleted.',
+  };
+}
+
+export async function apiDeleteAllParticipants(students = []) {
+  const knownIds = [...new Set([
+    ...(Array.isArray(students) ? students : []),
+    ...(getStoredParticipants() || []),
+  ].flatMap((s) => [s?.id, s?.studentId]).map((x) => String(x || '').trim()).filter(Boolean))];
+
+  let supabaseOk = false;
+  let supabaseError = '';
+  if (supabase) {
+    try {
+      const { error } = await supabase
+        .from('participants')
+        .delete()
+        .neq('id', '');
+      if (error) {
+        supabaseError = error.message;
+      } else {
+        const { data: remaining } = await supabase.from('participants').select('id').limit(1);
+        if (Array.isArray(remaining) && remaining.length > 0) {
+          supabaseError = 'Supabase did not delete all rows (check the participants RLS policy).';
+        } else {
+          supabaseOk = true;
+        }
+      }
+    } catch (err) {
+      supabaseError = err.message;
+    }
+  }
+
+  let serverOk = false;
+  let serverError = '';
+  let serverData = null;
   try {
     const res = await fetch(`${API_BASE}/participants`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
     });
-    return await safeJson(res);
+    serverData = await safeJson(res);
+    if (res.ok && serverData && serverData.success !== false) {
+      serverOk = true;
+    } else {
+      serverError = (serverData && serverData.error) || `Server responded ${res.status}`;
+    }
   } catch (err) {
-    return { success: false, error: err.message };
+    serverError = err.message;
   }
+
+  if (!supabaseOk && !serverOk) {
+    return { success: false, error: `Could not delete all participants. ${supabaseError || serverError}`.trim() };
+  }
+
+  if (knownIds.length > 0) {
+    markParticipantDeleted(...knownIds);
+  }
+  saveStoredParticipants([]);
+  notifyParticipantsChanged();
+
+  return {
+    success: true,
+    deletedCount: serverData?.deletedCount ?? knownIds.length,
+    message: serverData?.message || 'All participants deleted.',
+  };
 }
 
-export async function apiSaveQuestions(questions, { replaceAll = false } = {}) {
-  return await apiImportQuestions(questions, { replaceAll });
+export async function apiSaveQuestions(questions, options = {}) {
+  return await apiImportQuestions(questions, options);
 }
 
 // ==========================================
@@ -1297,12 +1445,15 @@ export async function apiSaveQuestions(questions, { replaceAll = false } = {}) {
 
 export async function apiGetQuestions(params = {}) {
   try {
-    const query = new URLSearchParams(params).toString();
-    const headers = {};
     const adminToken = getAdminAuthToken();
-    if (adminToken) headers['Authorization'] = `Bearer ${adminToken}`;
+    if (!adminToken) return [];
+    const query = new URLSearchParams(params).toString();
+    const headers = { Authorization: `Bearer ${adminToken}` };
 
     const res = await fetch(`${API_BASE}/questions?${query}`, { headers });
+    if (res && (res.status === 401 || res.status === 403)) {
+      return [];
+    }
     if (res && res.ok) {
       const data = await safeJson(res);
       const list = Array.isArray(data) ? data : (data && Array.isArray(data.questions) ? data.questions : null);
@@ -1381,11 +1532,33 @@ export async function apiUpdateQuestion(id, changes) {
 
 export async function apiDeleteQuestion(id) {
   try {
-    const res = await fetch(`${API_BASE}/questions/${id}`, {
+    const res = await fetch(`${API_BASE}/questions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
     });
-    return await safeJson(res);
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data?.error || 'Failed to delete question.');
+    return { success: true, ...data };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function apiDeleteQuestionsByIds(ids = []) {
+  const cleanIds = [...new Set((Array.isArray(ids) ? ids : []).map((id) => String(id || '').trim()).filter(Boolean))];
+  if (cleanIds.length === 0) return { success: false, error: 'No question ids selected.' };
+  try {
+    const res = await fetch(`${API_BASE}/questions/bulk-delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ ids: cleanIds }),
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data?.error || 'Bulk delete failed.');
+    return { success: true, ...data };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -1406,7 +1579,7 @@ export async function apiDeleteQuestions({ subject } = {}) {
   }
 }
 
-export async function apiImportQuestions(questions, { replaceAll = false } = {}) {
+export async function apiImportQuestions(questions, { replaceAll = false, allowUpdate = false } = {}) {
   try {
     const res = await fetch(`${API_BASE}/questions/import`, {
       method: 'POST',
@@ -1414,11 +1587,17 @@ export async function apiImportQuestions(questions, { replaceAll = false } = {})
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`,
       },
-      body: JSON.stringify({ questions, replaceAll }),
+      body: JSON.stringify({ questions, replaceAll, allowUpdate }),
     });
     const data = await safeJson(res);
-    if (!res.ok) throw new Error(data.error || 'Bulk import failed.');
-    return { success: true, count: data.count };
+    if (!res.ok) throw new Error(data?.error || 'Bulk import failed.');
+    return {
+      success: true,
+      count: data.count,
+      rejected: data.rejected || [],
+      questions: data.questions || [],
+      message: data.message,
+    };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -1629,12 +1808,7 @@ export async function apiStartQuizAttempt(roundNumber = 1, quizId = null) {
   const published = getStoredPublishedQuestions();
   let questionPool = (Array.isArray(published) && published.length >= 7) ? published : null;
   if (!questionPool) {
-    let allStored = getStoredQuestions() || [];
-    if (allStored.length === 0) {
-      try {
-        allStored = await apiGetQuestions();
-      } catch {}
-    }
+    const allStored = getStoredQuestions() || [];
     const activeQuestions = (allStored || []).filter((q) => q.isActive !== false);
     const dist = calculateSubjectDistributionLocal(14, activeQuestions);
     questionPool = (dist.isValid && dist.selectedQuestions) ? dist.selectedQuestions : activeQuestions;
@@ -1924,6 +2098,28 @@ export const apiAdminUpdateQuiz = (id, changes) =>
 export const apiAdminStartQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/start`, { method: 'POST', body: {} });
 export const apiAdminStopQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/stop`, { method: 'POST', body: {} });
 export const apiAdminDeleteQuiz = (id) => adminRequest(`/admin/quizzes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const apiAdminBulkDeleteQuizzes = (ids) =>
+  adminRequest('/admin/quizzes/bulk-delete', { method: 'POST', body: { ids } });
+export const apiAdminDeleteAllQuizzes = () => adminRequest('/admin/quizzes', { method: 'DELETE' });
+export const apiAdminImportAndStartQuiz = (id, payload) =>
+  adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/import-and-start`, { method: 'POST', body: payload });
+export const apiAdminImportQuizQuestions = (id, payload) =>
+  adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/import-questions`, { method: 'POST', body: payload });
+export const apiAdminCopyQuizToBank = (id) =>
+  adminRequest(`/admin/quizzes/${encodeURIComponent(id)}/copy-to-bank`, { method: 'POST', body: {} });
+
+// ==========================================
+// AI PROVIDER SETTINGS & QUESTION GENERATION (ADMIN)
+// ==========================================
+export const apiAdminGetAiProvider = () => adminRequest('/admin/ai-provider');
+export const apiAdminSaveAiProvider = (payload) =>
+  adminRequest('/admin/ai-provider', { method: 'PUT', body: payload });
+export const apiAdminRemoveAiProvider = () =>
+  adminRequest('/admin/ai-provider', { method: 'DELETE' });
+export const apiAdminTestAiProvider = (payload = {}) =>
+  adminRequest('/admin/ai-provider/test', { method: 'POST', body: payload });
+export const apiAdminGenerateAiQuestions = (payload) =>
+  adminRequest('/admin/ai/generate-questions', { method: 'POST', body: payload });
 export const apiAdminListRetakeRequests = () => adminRequest('/admin/retake-requests');
 export const apiAdminDecideRetakeRequest = (id, approve, note = '') =>
   adminRequest(`/admin/retake-requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { note } });

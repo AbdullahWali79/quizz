@@ -82,7 +82,6 @@ import {
   apiFinalizeTeam,
   setStudentAuthToken,
   getStudentAuthToken,
-  apiGetQuestions,
   apiCheckRetakePermission,
   apiGetScheduleStatus,
   apiSendStudentHeartbeat,
@@ -1096,12 +1095,11 @@ export default function StudentPortal({
     const activeStudent = currentUser || getLoggedInStudent();
     if (!activeStudent) return;
     try {
-      const [statusData, annList, notifList, lbData, questionList, scheduleRes, meRes] = await Promise.all([
+      const [statusData, annList, notifList, lbData, scheduleRes, meRes] = await Promise.all([
         apiGetStudentQuizStatus(),
         apiGetAnnouncements(),
         apiGetNotifications(),
         apiGetLeaderboard(),
-        apiGetQuestions(),
         apiGetScheduleStatus(),
         apiGetStudentMe(),
       ]);
@@ -1178,9 +1176,6 @@ export default function StudentPortal({
       }
       if (annList) setAnnouncements(annList.filter((a) => a.isPublished));
       if (notifList) setNotifications(notifList);
-      if (Array.isArray(questionList) && questionList.length > 0) {
-        saveStoredQuestions(questionList);
-      }
       if (scheduleRes && scheduleRes.schedule) {
         setCompetitionSchedule((prev) => (prev && prev.status === scheduleRes.schedule.status && prev.lastUpdated === scheduleRes.schedule.lastUpdated) ? prev : scheduleRes.schedule);
         setScheduleStatus((prev) => (prev && prev.state === scheduleRes.state && prev.isLive === scheduleRes.isLive) ? prev : scheduleRes);

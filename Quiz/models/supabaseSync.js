@@ -108,7 +108,7 @@ export async function loadParticipantsFromSupabase() {
 }
 
 /**
- * Delete participants (by id or student_id) from Supabase. Returns an error message or null.
+ * Delete participants (by id or student_id) from Supabase in batches. Returns an error message or null.
  */
 export async function deleteParticipantsFromSupabase(ids = []) {
   const client = getSupabaseServerClient();
@@ -116,11 +116,33 @@ export async function deleteParticipantsFromSupabase(ids = []) {
   const clean = [...new Set(ids.map((x) => String(x || '').trim()).filter(Boolean))];
   if (clean.length === 0) return null;
   try {
-    const list = clean.map(pgQuote).join(',');
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < clean.length; i += CHUNK_SIZE) {
+      const batch = clean.slice(i, i + CHUNK_SIZE);
+      const list = batch.map(pgQuote).join(',');
+      const { error } = await client
+        .from('participants')
+        .delete()
+        .or(`id.in.(${list}),student_id.in.(${list})`);
+      if (error) return error.message;
+    }
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/**
+ * Delete all participants from Supabase. Returns an error message or null.
+ */
+export async function deleteAllParticipantsFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
     const { error } = await client
       .from('participants')
       .delete()
-      .or(`id.in.(${list}),student_id.in.(${list})`);
+      .neq('id', '');
     return error ? error.message : null;
   } catch (err) {
     return err.message;
@@ -325,6 +347,132 @@ export async function getAdminCredentialsFromSupabase() {
 }
 
 /**
+ * Sync subjects catalog directly to Supabase competition_settings (key: 'subjects')
+ */
+export async function syncSubjectsToSupabase(subjects) {
+  const client = getSupabaseServerClient();
+  if (!client || !Array.isArray(subjects)) return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'subjects',
+        value: { list: subjects },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Supabase subjects sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing subjects to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Read subjects catalog directly from Supabase competition_settings (key: 'subjects')
+ */
+export async function getSubjectsFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'subjects')
+      .maybeSingle();
+    if (!error && data && data.value && Array.isArray(data.value.list)) {
+      return data.value.list;
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load subjects from Supabase:', err.message);
+  }
+  return null;
+}
+
+/**
+ * Sync quizzes list directly to Supabase competition_settings (key: 'quizzes')
+ */
+export async function syncQuizzesToSupabase(quizzes) {
+  const client = getSupabaseServerClient();
+  if (!client || !Array.isArray(quizzes)) return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'quizzes',
+        value: { list: quizzes },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Supabase quizzes sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing quizzes to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Read quizzes list directly from Supabase competition_settings (key: 'quizzes')
+ */
+export async function getQuizzesFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'quizzes')
+      .maybeSingle();
+    if (!error && data && data.value && Array.isArray(data.value.list)) {
+      return data.value.list;
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load quizzes from Supabase:', err.message);
+  }
+  return null;
+}
+
+/**
+ * Sync encrypted AI provider config to Supabase competition_settings (key: 'ai_provider_config')
+ */
+export async function syncAiProviderConfigToSupabase(config) {
+  const client = getSupabaseServerClient();
+  if (!client) return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'ai_provider_config',
+        value: config || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function getAiProviderConfigFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return undefined;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'ai_provider_config')
+      .maybeSingle();
+    if (!error && data) return data.value;
+  } catch {}
+  return undefined;
+}
+
+/**
  * Sync an individual student participant directly to Supabase participants table
  */
 export async function syncParticipantToSupabase(participant) {
@@ -358,7 +506,7 @@ export async function loadDbFromSupabase() {
   if (!client) return null;
 
   try {
-    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }] = await Promise.all([
+    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }, { data: subjectsData }, { data: quizzesData }] = await Promise.all([
       client
         .from('app_state_backup')
         .select('data')
@@ -379,6 +527,16 @@ export async function loadDbFromSupabase() {
         .select('value')
         .eq('key', 'admin_credentials')
         .maybeSingle(),
+      client
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'subjects')
+        .maybeSingle(),
+      client
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'quizzes')
+        .maybeSingle(),
     ]);
 
     if (!error && data && data.data && typeof data.data === 'object') {
@@ -392,6 +550,12 @@ export async function loadDbFromSupabase() {
       if (adminCredsData && adminCredsData.value && typeof adminCredsData.value === 'object') {
         if (adminCredsData.value.adminEmail) restored.adminEmail = adminCredsData.value.adminEmail;
         if (adminCredsData.value.adminPasswordHash) restored.adminPasswordHash = adminCredsData.value.adminPasswordHash;
+      }
+      if (subjectsData && subjectsData.value && Array.isArray(subjectsData.value.list)) {
+        restored.subjects = subjectsData.value.list;
+      }
+      if (quizzesData && quizzesData.value && Array.isArray(quizzesData.value.list)) {
+        restored.quizzes = quizzesData.value.list;
       }
       console.log('✅ Loaded database state snapshot from Supabase cloud!');
       return restored;
@@ -412,13 +576,16 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
   try {
     // 1. Persist master backup snapshot
     try {
-      await client
+      const { error: snapErr } = await client
         .from('app_state_backup')
         .upsert({
           key: 'latest_full_snapshot',
           data: db,
           updated_at: updatedAtIso || new Date().toISOString()
         }, { onConflict: 'key' });
+      if (snapErr) {
+        console.warn('⚠️ Supabase snapshot upsert warning:', snapErr.message);
+      }
     } catch {}
 
     if (snapshotOnly) return;
@@ -426,7 +593,7 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
     // Participants are not bulk-upserted here: a stale server copy would revert admin edits
     // and bring back deleted students. Single writes go through syncParticipantToSupabase().
 
-    // 3. Sync dynamic competition settings (schedule, buzzer state, details) in parallel
+    // 3. Sync dynamic competition settings (schedule, buzzer state, details, subjects, quizzes) in parallel
     const settingsWrites = [];
     const nowIso = new Date().toISOString();
     if (db.schedule) {
@@ -447,6 +614,20 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
       settingsWrites.push(
         Promise.resolve(
           client.from('competition_settings').upsert({ key: 'details', value: db.details, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
+    }
+    if (Array.isArray(db.subjects)) {
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'subjects', value: { list: db.subjects }, updated_at: nowIso }, { onConflict: 'key' })
+        ).catch(() => {})
+      );
+    }
+    if (Array.isArray(db.quizzes)) {
+      settingsWrites.push(
+        Promise.resolve(
+          client.from('competition_settings').upsert({ key: 'quizzes', value: { list: db.quizzes }, updated_at: nowIso }, { onConflict: 'key' })
         ).catch(() => {})
       );
     }

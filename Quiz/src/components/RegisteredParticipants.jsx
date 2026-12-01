@@ -14,7 +14,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { getStoredParticipants, deleteParticipant, exportParticipantsToCSV } from '../utils/storage';
-import { apiGetParticipants, apiDeleteParticipant } from '../utils/api';
+import { apiGetParticipants, apiDeleteParticipant, getWhatsAppUrl } from '../utils/api';
 
 export default function RegisteredParticipants({ isOpen, onClose }) {
   const [participants, setParticipants] = useState([]);
@@ -189,7 +189,23 @@ export default function RegisteredParticipants({ isOpen, onClose }) {
                     <span>Department: <strong className="text-slate-200">{p.department}</strong></span>
                     <span>Semester: <strong className="text-slate-200">{p.semester}</strong></span>
                     <span>Email: <span className="text-slate-300">{p.email}</span></span>
-                    <span>Phone: <span className="text-slate-300 font-mono">{p.phone}</span></span>
+                    <span>Phone: {(() => {
+                      const phoneVal = p.phone || p.mobile || '';
+                      const waUrl = getWhatsAppUrl(phoneVal);
+                      return waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Chat on WhatsApp (${phoneVal})`}
+                          className="text-emerald-400 hover:underline font-mono font-bold"
+                        >
+                          {phoneVal}
+                        </a>
+                      ) : (
+                        <span className="text-slate-300 font-mono">{phoneVal || 'N/A'}</span>
+                      );
+                    })()}</span>
                   </div>
                 </div>
 

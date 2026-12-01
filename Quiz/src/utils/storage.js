@@ -1005,8 +1005,286 @@ export const exportQuestionsToExcel = (questions) => {
   XLSX.writeFile(workbook, `BattleOfBrains_QuestionBank_${new Date().toISOString().slice(0, 10)}.xlsx`);
 };
 
-// 3. Parse Uploaded Excel (.xlsx / .xls) or CSV File
-export const parseQuestionsFile = async (file, defaultSubject = '', defaultSet = '') => {
+// 2b. Per-Quiz Just-In-Time Excel Template
+export const downloadPerQuizTemplate = (quiz) => {
+  if (!quiz) return;
+  const subj = (quiz.subjectFilter && quiz.subjectFilter !== 'All Subjects')
+    ? quiz.subjectFilter
+    : (quiz.subject && quiz.subject !== 'All Subjects' ? quiz.subject : 'Computer Science');
+  const topics = Array.isArray(quiz.topics) && quiz.topics.length > 0
+    ? quiz.topics
+    : (quiz.questionSet ? [quiz.questionSet] : ['']);
+  const diff = (quiz.difficultyFilter && quiz.difficultyFilter !== 'All Levels')
+    ? quiz.difficultyFilter
+    : 'Moderate';
+  const planned = Math.max(1, Math.min(200, Number(quiz.plannedQuestionCount || quiz.questionCount) || 10));
+
+  const templateRows = [
+    {
+      Subject: subj,
+      Topic_Set: topics[0] || '',
+      Round: 'Round 1 (MCQs)',
+      Question: '[EXAMPLE - Edit or delete this row] Which protocol operates at the Transport Layer and provides reliable delivery?',
+      Option_A: 'TCP',
+      Option_B: 'UDP',
+      Option_C: 'ICMP',
+      Option_D: 'ARP',
+      Correct_Option: 'A',
+      Explanation: 'TCP provides connection-oriented, reliable, ordered byte-stream delivery at Layer 4.',
+      Difficulty: diff,
+    },
+  ];
+
+  for (let i = 0; i < planned; i++) {
+    templateRows.push({
+      Subject: subj,
+      Topic_Set: topics[i % topics.length] || '',
+      Round: 'Round 1 (MCQs)',
+      Question: '',
+      Option_A: '',
+      Option_B: '',
+      Option_C: '',
+      Option_D: '',
+      Correct_Option: '',
+      Explanation: '',
+      Difficulty: diff,
+    });
+  }
+
+  const worksheet = XLSX.utils.json_to_sheet(templateRows);
+  worksheet['!cols'] = [
+    { wch: 26 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 60 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 15 },
+    { wch: 45 },
+    { wch: 14 },
+  ];
+
+  const instructionsRows = [
+    { Rule: 'Quiz Title', Details: quiz.title || '' },
+    { Rule: 'Quiz ID', Details: quiz.id || '' },
+    { Rule: 'Planned Question Count', Details: `Total valid questions must equal ${planned}.` },
+    { Rule: 'Correct_Option', Details: 'Must be A, B, C, or D (or 1-4, or exact matching option text) pointing to a non-empty option.' },
+    { Rule: 'Options', Details: 'At least 2 non-empty options (Option_A and Option_B) are required per question. Empty Option_C/D are allowed.' },
+    { Rule: 'Example Row', Details: 'Row 2 is an example row — replace it with a real question or delete it before importing.' },
+  ];
+  const instructionsSheet = XLSX.utils.json_to_sheet(instructionsRows);
+  instructionsSheet['!cols'] = [{ wch: 26 }, { wch: 80 }];
+
+  const metaSheet = XLSX.utils.json_to_sheet([
+    {
+      quizId: quiz.id || '',
+      quizTitle: quiz.title || '',
+      plannedQuestionCount: planned,
+    },
+  ]);
+
+  const safeTitle = String(quiz.title || 'Quiz').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'Quiz';
+  const safeId = String(quiz.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const fileName = `BOB_Template_${safeTitle}_${safeId}.xlsx`;
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Questions');
+  XLSX.utils.book_append_sheet(workbook, instructionsSheet, 'Instructions');
+  XLSX.utils.book_append_sheet(workbook, metaSheet, 'meta');
+  XLSX.writeFile(workbook, fileName);
+};
+
+// 2c. Export AI-Generated Questions to Template-Format Excel (with Review column)
+export const downloadGeneratedQuestionsExcel = (questions = [], { title = '', quizId = '', subject = '' } = {}) => {
+  const rows = (questions || []).map((q) => {
+    const opts = Array.isArray(q.options) ? q.options : [q.optionA, q.optionB, q.optionC, q.optionD].filter(Boolean);
+    const cIdx = typeof q.correctIndex === 'number' ? q.correctIndex : (typeof q.correct === 'number' ? q.correct : 0);
+    return {
+      Subject: q.subject || subject || 'Computer Science',
+      Topic_Set: q.topic || q.questionSet || '',
+      Round: 'Round 1 (MCQs)',
+      Question: q.question || '',
+      Option_A: opts[0] || '',
+      Option_B: opts[1] || '',
+      Option_C: opts[2] || '',
+      Option_D: opts[3] || '',
+      Correct_Option: ['A', 'B', 'C', 'D'][cIdx] || 'A',
+      Explanation: q.explanation || '',
+      Difficulty: q.difficulty || 'Moderate',
+      Review: q.needsReview ? 'CHECK ANSWER' : '',
+    };
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [
+    { wch: 26 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 60 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 15 },
+    { wch: 45 },
+    { wch: 14 },
+    { wch: 16 },
+  ];
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Questions');
+  if (quizId) {
+    const metaSheet = XLSX.utils.json_to_sheet([
+      {
+        quizId,
+        quizTitle: title || '',
+        plannedQuestionCount: rows.length,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(workbook, metaSheet, 'meta');
+  }
+
+  const safeName = String(title || subject || 'AI_Questions').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'AI_Questions';
+  XLSX.writeFile(workbook, `BOB_AI_${safeName}${quizId ? `_${quizId}` : ''}.xlsx`);
+};
+
+// Shared validator for Excel/CSV question rows (used by both Bank import and JIT Quiz validation/import)
+export const validateQuizQuestionRows = (rawJson, { defaultSubject = '', defaultSet = '', expectedQuizId = '', fileQuizId = '' } = {}) => {
+  const validQuestions = [];
+  const rejected = [];
+  const duplicateRows = [];
+  const seenKeys = new Set();
+  const letterSlotMap = { a: 0, b: 1, c: 2, d: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
+
+  (rawJson || []).forEach((row, index) => {
+    const excelRow = index + 2;
+    const allEmpty = Object.values(row || {}).every((v) => String(v ?? '').trim() === '');
+    if (allEmpty) return;
+
+    const getVal = (keys) => {
+      for (const k of keys) {
+        if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') {
+          return String(row[k]).trim();
+        }
+      }
+      return '';
+    };
+
+    const detectedSubject = getVal(['Subject', 'subject', 'Category', 'category', 'Course']);
+    const subject = detectedSubject || defaultSubject || 'General Computer Science';
+    const detectedSet = getVal(['Topic_Set', 'Topic Set', 'topic_set', 'Topic', 'topic', 'Set', 'set', 'Quiz_Set', 'Date_Set', 'Module']);
+    const questionSet = detectedSet || defaultSet || '';
+    const round = getVal(['Round', 'round', 'Stage', 'stage']) || 'Round 1 (MCQs)';
+    const questionText = getVal(['Question', 'question', 'Question Text', 'QuestionText', 'Statement']);
+    const optA = getVal(['Option_A', 'Option A', 'optionA', 'option_a', 'A', 'a', 'OptA']);
+    const optB = getVal(['Option_B', 'Option B', 'optionB', 'option_b', 'B', 'b', 'OptB']);
+    const optC = getVal(['Option_C', 'Option C', 'optionC', 'option_c', 'C', 'c', 'OptC']);
+    const optD = getVal(['Option_D', 'Option D', 'optionD', 'option_d', 'D', 'd', 'OptD']);
+    const correctRaw = getVal(['Correct_Option', 'Correct Option', 'Correct', 'correct', 'Answer', 'answer']);
+    const explanation = getVal(['Explanation', 'explanation', 'Reason', 'reason', 'Hint', 'hint']);
+    const difficulty = getVal(['Difficulty', 'difficulty', 'Level', 'level']) || 'Moderate';
+
+    // Pre-filled Subject/Topic_Set template rows with no question/options/answer are treated as empty template slots
+    const hasAnyContent = Boolean(questionText || optA || optB || optC || optD || correctRaw || explanation);
+    if (!hasAnyContent) return;
+
+    if (!questionText) {
+      rejected.push({ row: excelRow, reason: 'Missing question text' });
+      return;
+    }
+
+    const rawSlots = [optA, optB, optC, optD].map((v) => String(v || '').trim());
+    const nonEmptySlots = rawSlots
+      .map((text, slotIdx) => ({ text, slotIdx }))
+      .filter((item) => item.text !== '');
+
+    if (nonEmptySlots.length < 2) {
+      rejected.push({ row: excelRow, reason: 'At least 2 non-empty options are required' });
+      return;
+    }
+
+    if (!correctRaw) {
+      rejected.push({ row: excelRow, reason: 'Correct_Option is blank' });
+      return;
+    }
+
+    const normalizedToken = correctRaw
+      .trim()
+      .toLowerCase()
+      .replace(/^option\s*[:\-]?\s*/i, '')
+      .replace(/[\(\)\[\]\.\:\s]/g, '');
+
+    let targetSlotIdx = null;
+    if (Object.prototype.hasOwnProperty.call(letterSlotMap, normalizedToken)) {
+      targetSlotIdx = letterSlotMap[normalizedToken];
+    } else {
+      const lowerCorrect = correctRaw.trim().toLowerCase();
+      const textMatch = nonEmptySlots.find((s) => s.text.toLowerCase() === lowerCorrect);
+      if (textMatch) targetSlotIdx = textMatch.slotIdx;
+    }
+
+    const compactCorrectIdx = targetSlotIdx !== null
+      ? nonEmptySlots.findIndex((s) => s.slotIdx === targetSlotIdx)
+      : -1;
+
+    if (compactCorrectIdx === -1) {
+      rejected.push({
+        row: excelRow,
+        reason: `Invalid or empty Correct_Option "${correctRaw}"`,
+      });
+      return;
+    }
+
+    const dupKey = `${subject.toLowerCase()}::${questionText.toLowerCase()}`;
+    if (seenKeys.has(dupKey)) {
+      duplicateRows.push({ row: excelRow, question: questionText });
+    } else {
+      seenKeys.add(dupKey);
+    }
+
+    const optionsList = nonEmptySlots.map((s) => s.text);
+    const correctLetter = ['A', 'B', 'C', 'D'][compactCorrectIdx];
+
+    validQuestions.push({
+      row: excelRow,
+      subject,
+      round,
+      roundNumber: typeof round === 'string' && round.includes('2') ? 2 : typeof round === 'string' && round.includes('3') ? 3 : typeof round === 'string' && round.includes('4') ? 4 : 1,
+      subjectName: subject,
+      topic: questionSet,
+      questionSet,
+      isActive: true,
+      question: questionText,
+      optionA: optionsList[0] || '',
+      optionB: optionsList[1] || '',
+      optionC: optionsList[2] || '',
+      optionD: optionsList[3] || '',
+      options: optionsList,
+      correct: compactCorrectIdx,
+      correctOption: correctLetter,
+      explanation,
+      difficulty,
+    });
+  });
+
+  const cleanExpectedId = String(expectedQuizId || '').trim();
+  const cleanFileId = String(fileQuizId || '').trim();
+  const quizIdMismatch = Boolean(cleanExpectedId && cleanFileId && cleanExpectedId !== cleanFileId);
+
+  return {
+    validQuestions,
+    rejected,
+    duplicatesCount: duplicateRows.length,
+    duplicateRows,
+    fileQuizId: cleanFileId,
+    quizIdMismatch,
+  };
+};
+
+// 3. Validate a Per-Quiz Excel/CSV file purely in the browser (zero network calls)
+export const validateQuizExcelFile = async (file, { defaultSubject = '', defaultSet = '', expectedQuizId = '' } = {}) => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -1021,82 +1299,19 @@ export const parseQuestionsFile = async (file, defaultSubject = '', defaultSet =
           throw new Error('The uploaded file is empty or contains no readable rows.');
         }
 
-        const parsedQuestions = rawJson.map((row, index) => {
-          // Normalize column names (support 'Subject', 'subject', 'Question', 'question', 'Option_A', 'Option A', etc.)
-          const getVal = (keys) => {
-            for (const k of keys) {
-              if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') {
-                return String(row[k]).trim();
-              }
-            }
-            return '';
-          };
-
-          const detectedSubject = getVal(['Subject', 'subject', 'Category', 'category', 'Course']);
-          const subject = detectedSubject || defaultSubject || 'General Computer Science';
-          const detectedSet = getVal(['Topic_Set', 'Topic Set', 'topic_set', 'Topic', 'topic', 'Set', 'set', 'Quiz_Set', 'Date_Set', 'Module']);
-          const questionSet = detectedSet || defaultSet || '';
-          const round = getVal(['Round', 'round', 'Stage', 'stage']) || 'Round 1 (MCQs)';
-          const questionText = getVal(['Question', 'question', 'Question Text', 'QuestionText', 'Statement']);
-          const optA = getVal(['Option_A', 'Option A', 'optionA', 'option_a', 'A', 'a', 'OptA']);
-          const optB = getVal(['Option_B', 'Option B', 'optionB', 'option_b', 'B', 'b', 'OptB']);
-          const optC = getVal(['Option_C', 'Option C', 'optionC', 'option_c', 'C', 'c', 'OptC']);
-          const optD = getVal(['Option_D', 'Option D', 'optionD', 'option_d', 'D', 'd', 'OptD']);
-          const correctRaw = getVal(['Correct_Option', 'Correct Option', 'Correct', 'correct', 'Answer', 'answer']).toUpperCase();
-          const explanation = getVal(['Explanation', 'explanation', 'Reason', 'reason', 'Hint', 'hint']);
-          const difficulty = getVal(['Difficulty', 'difficulty', 'Level', 'level']) || 'Moderate';
-
-          if (!questionText) {
-            return null; // Skip invalid row without question text
-          }
-
-          let correctIdx = 0;
-          let correctLetter = 'A';
-          if (correctRaw === 'B' || correctRaw === '2' || correctRaw === optB.toUpperCase()) {
-            correctIdx = 1;
-            correctLetter = 'B';
-          } else if (correctRaw === 'C' || correctRaw === '3' || correctRaw === optC.toUpperCase()) {
-            correctIdx = 2;
-            correctLetter = 'C';
-          } else if (correctRaw === 'D' || correctRaw === '4' || correctRaw === optD.toUpperCase()) {
-            correctIdx = 3;
-            correctLetter = 'D';
-          }
-
-          const optionsList = [
-            optA || 'Option A',
-            optB || 'Option B',
-            optC || 'Option C',
-            optD || 'Option D'
-          ];
-
-          return {
-            id: `Q-${Date.now().toString().slice(-4)}-${index + 1}`,
-            subject,
-            round,
-            roundNumber: typeof round === 'string' && round.includes('2') ? 2 : typeof round === 'string' && round.includes('3') ? 3 : typeof round === 'string' && round.includes('4') ? 4 : 1,
-            subjectName: subject,
-            topic: questionSet,
-            questionSet,
-            isActive: true,
-            question: questionText,
-            optionA: optionsList[0],
-            optionB: optionsList[1],
-            optionC: optionsList[2],
-            optionD: optionsList[3],
-            options: optionsList,
-            correct: correctIdx,
-            correctOption: correctLetter,
-            explanation,
-            difficulty
-          };
-        }).filter(Boolean);
-
-        if (parsedQuestions.length === 0) {
-          throw new Error('No valid questions found. Please check column headers (Question, Option_A, Option_B, Option_C, Option_D, Correct_Option).');
+        let fileQuizId = '';
+        if (workbook.Sheets['meta']) {
+          const metaRows = XLSX.utils.sheet_to_json(workbook.Sheets['meta'], { defval: '' });
+          fileQuizId = String(metaRows?.[0]?.quizId || '').trim();
         }
 
-        resolve(parsedQuestions);
+        const report = validateQuizQuestionRows(rawJson, {
+          defaultSubject,
+          defaultSet,
+          expectedQuizId,
+          fileQuizId,
+        });
+        resolve(report);
       } catch (err) {
         reject(err);
       }
@@ -1104,6 +1319,15 @@ export const parseQuestionsFile = async (file, defaultSubject = '', defaultSet =
     reader.onerror = () => reject(new Error('Failed to read file from disk.'));
     reader.readAsArrayBuffer(file);
   });
+};
+
+// 3b. Parse Uploaded Excel (.xlsx / .xls) or CSV File
+export const parseQuestionsFile = async (file, defaultSubject = '', defaultSet = '') => {
+  const report = await validateQuizExcelFile(file, { defaultSubject, defaultSet });
+  return {
+    questions: report.validQuestions,
+    rejected: report.rejected,
+  };
 };
 
 // ==========================================

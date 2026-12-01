@@ -33,15 +33,19 @@ import {
   KeyRound,
   EyeOff,
   Copy,
-  Check
+  Check,
+  MessageCircle
 } from 'lucide-react';
 import { 
   apiGetRegistrations, 
   apiUpdateRegistrationStatus, 
   apiUpdateParticipant, 
   apiDeleteParticipant,
+  apiBulkDeleteParticipants,
+  apiDeleteAllParticipants,
   apiAdminResetStudentPassword,
   adminCan,
+  getWhatsAppUrl,
   apiGetSemesterCohorts,
   apiPromoteStudentSemester,
   apiGetOutboxEmails
@@ -84,6 +88,8 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [actionPrompt, setActionPrompt] = useState(null); // { id, action: 'Reject' | 'Correction_Requested', note: '' }
   const [resetPassModal, setResetPassModal] = useState(null); // { student, newPassword, showPass, saving, error, success, copied }
   const [statusMessage, setStatusMessage] = useState({ text: '', isError: false });
+  const [selectedForBulkDelete, setSelectedForBulkDelete] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const openResetPasswordModal = (student) => {
     setResetPassModal({
@@ -375,7 +381,9 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
     try {
       const res = await apiDeleteParticipant(student.id, student.studentId);
       if (res.success) {
+        const key = getBulkStudentKey(student);
         setStatusMessage({ text: 'Student deleted successfully.', isError: false });
+        setSelectedForBulkDelete((prev) => prev.filter((k) => k !== key));
         setRegistrations((prev) => prev.filter((r) => r.id !== student.id));
         fetchRegistrations();
       } else {
@@ -383,6 +391,79 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       }
     } catch (err) {
       setStatusMessage({ text: err.message, isError: true });
+    }
+  };
+
+  const getBulkStudentKey = (s) => String(s?.id || s?.studentId || '').trim();
+
+  const handleToggleBulkSelect = (student) => {
+    const key = getBulkStudentKey(student);
+    if (!key) return;
+    setSelectedForBulkDelete((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleKeys = registrations.map(getBulkStudentKey).filter(Boolean);
+    if (visibleKeys.length === 0) return;
+    const allSelected = visibleKeys.every((k) => selectedForBulkDelete.includes(k));
+    if (allSelected) {
+      const visibleSet = new Set(visibleKeys);
+      setSelectedForBulkDelete((prev) => prev.filter((k) => !visibleSet.has(k)));
+    } else {
+      setSelectedForBulkDelete((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    const selectedSet = new Set(selectedForBulkDelete);
+    const targets = (allRegistrations.length > 0 ? allRegistrations : registrations).filter(
+      (s) => selectedSet.has(getBulkStudentKey(s))
+    );
+    if (targets.length === 0) return;
+    if (!window.confirm(`Delete ${targets.length} selected student(s)? This cannot be undone.`)) return;
+
+    setBulkDeleting(true);
+    try {
+      const res = await apiBulkDeleteParticipants(targets);
+      if (res.success) {
+        setStatusMessage({ text: res.message || `${targets.length} student(s) deleted successfully.`, isError: false });
+        setSelectedForBulkDelete([]);
+        setRegistrations((prev) => prev.filter((r) => !selectedSet.has(getBulkStudentKey(r))));
+        setAllRegistrations((prev) => prev.filter((r) => !selectedSet.has(getBulkStudentKey(r))));
+        fetchRegistrations();
+      } else {
+        setStatusMessage({ text: res.error || 'Bulk delete failed.', isError: true });
+      }
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'Bulk delete failed.', isError: true });
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleDeleteAllStudents = async () => {
+    const source = allRegistrations.length > 0 ? allRegistrations : registrations;
+    if (source.length === 0) return;
+    if (!window.confirm(`WARNING: Are you sure you want to delete ALL ${source.length} student registrations? This cannot be undone.`)) return;
+
+    setBulkDeleting(true);
+    try {
+      const res = await apiDeleteAllParticipants(source);
+      if (res.success) {
+        setStatusMessage({ text: res.message || 'All students deleted successfully.', isError: false });
+        setSelectedForBulkDelete([]);
+        setRegistrations([]);
+        setAllRegistrations([]);
+        fetchRegistrations();
+      } else {
+        setStatusMessage({ text: res.error || 'Failed to delete all students.', isError: true });
+      }
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'Failed to delete all students.', isError: true });
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -499,7 +580,19 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {canManageStudents && statsSource.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteAllStudents}
+                    disabled={bulkDeleting}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600/10 hover:bg-rose-600/20 text-rose-500 border border-rose-500/30 text-xs font-heading font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    title="Delete all registered students"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{bulkDeleting ? 'Deleting...' : `Delete All (${statsSource.length})`}</span>
+                  </button>
+                )}
                 <button
                   onClick={exportCSV}
                   className="px-3.5 py-2 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/30 text-xs font-heading font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -633,12 +726,57 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
             </div>
           </div>
 
+          {/* Bulk Selection Toolbar */}
+          {canManageStudents && selectedForBulkDelete.length > 0 && (
+            <div className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+              isDark ? 'bg-rose-950/30 border-rose-500/40 text-rose-200' : 'bg-rose-50 border-rose-300 text-rose-900'
+            }`}>
+              <div className="flex items-center gap-2 text-xs font-heading font-bold">
+                <CheckSquare className="w-4 h-4 text-rose-500" />
+                <span>{selectedForBulkDelete.length} student(s) selected</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedForBulkDelete([])}
+                  disabled={bulkDeleting}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                    isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  Clear Selection
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBulkDeleteSelected}
+                  disabled={bulkDeleting}
+                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-heading font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedForBulkDelete.length})`}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Registrations Data Table */}
           <div className={`rounded-2xl border-2 overflow-hidden shadow-lg ${isDark ? 'border-slate-800 bg-[#090f1d]' : 'border-slate-300 bg-white'}`}>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm border-collapse">
                 <thead>
                   <tr className={`border-b ${isDark ? 'border-slate-800 bg-black/40 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+                    {canManageStudents && (
+                      <th className="p-3.5 w-10 text-center">
+                        <input
+                          type="checkbox"
+                          checked={registrations.length > 0 && registrations.every((s) => selectedForBulkDelete.includes(getBulkStudentKey(s)))}
+                          onChange={handleToggleSelectAllVisible}
+                          aria-label="Select all visible students"
+                          className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                          title="Select / Deselect All"
+                        />
+                      </th>
+                    )}
                     <th className="p-3.5 font-heading font-bold">Pass Reference</th>
                     <th className="p-3.5 font-heading font-bold">Student Name & ID</th>
                     <th className="p-3.5 font-heading font-bold">Institution / Campus</th>
@@ -650,7 +788,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 <tbody className="divide-y divide-white/5">
                   {registrations.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-8 text-center text-slate-500">
+                      <td colSpan={canManageStudents ? 7 : 6} className="p-8 text-center text-slate-500">
                         No student registrations match current filter criteria.
                       </td>
                     </tr>
@@ -665,15 +803,32 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                         (student.id && student.id.toLowerCase() === hTerm) ||
                         (student.email && student.email.toLowerCase() === hTerm)
                       );
+                      const studentKey = getBulkStudentKey(student);
+                      const isBulkChecked = selectedForBulkDelete.includes(studentKey);
+                      const phoneDisplay = student.phone || student.mobile || '';
+                      const waUrl = getWhatsAppUrl(phoneDisplay);
                       return (
                         <tr
                           key={student.id || student.studentId}
                           className={`border-b transition-colors ${
-                            isHighlighted
-                              ? isDark ? 'border-emerald-500/60 bg-emerald-500/15 text-white ring-1 ring-emerald-500/40' : 'border-emerald-500 bg-emerald-50 text-slate-900 ring-1 ring-emerald-500/50'
-                              : isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'
+                            isBulkChecked
+                              ? isDark ? 'border-rose-500/50 bg-rose-950/25 text-white' : 'border-rose-300 bg-rose-50/70 text-slate-900'
+                              : isHighlighted
+                                ? isDark ? 'border-emerald-500/60 bg-emerald-500/15 text-white ring-1 ring-emerald-500/40' : 'border-emerald-500 bg-emerald-50 text-slate-900 ring-1 ring-emerald-500/50'
+                                : isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'
                           }`}
                         >
+                          {canManageStudents && (
+                            <td className="p-3.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isBulkChecked}
+                                onChange={() => handleToggleBulkSelect(student)}
+                                aria-label={`Select ${student.fullName}`}
+                                className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                              />
+                            </td>
+                          )}
                           <td className="p-3.5 font-mono font-black text-blue-600 dark:text-blue-400">
                             <div className="flex items-center gap-1.5">
                               <span>{student.id}</span>
@@ -687,6 +842,26 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                           <td className="p-3.5">
                             <div className={`font-heading font-black text-sm ${isDark ? 'text-white' : 'text-slate-950'}`}>{student.fullName}</div>
                             <div className={`text-xs font-mono font-bold ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{student.studentId}</div>
+                            {phoneDisplay && (
+                              waUrl ? (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Open WhatsApp chat with ${phoneDisplay}`}
+                                  className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-bold transition-colors ${
+                                    isDark
+                                      ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 border border-emerald-500/30'
+                                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                                  }`}
+                                >
+                                  <MessageCircle className="w-3 h-3 shrink-0" />
+                                  <span>{phoneDisplay}</span>
+                                </a>
+                              ) : (
+                                <div className={`mt-0.5 text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>{phoneDisplay}</div>
+                              )
+                            )}
                           </td>
                           <td className="p-3.5">
                             <div className={`truncate max-w-[160px] font-bold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>{student.universityName || 'COMSATS Islamabad'}</div>
@@ -1327,9 +1502,26 @@ COMSATS University Islamabad`
                 <span className="text-slate-400">Official Email:</span>
                 <span className="font-mono text-[11px]">{viewStudent.email}</span>
               </div>
-              <div className="flex justify-between border-b border-white/5 pb-1.5">
+              <div className="flex justify-between items-center border-b border-white/5 pb-1.5">
                 <span className="text-slate-400">Contact Number:</span>
-                <span className="font-mono text-[11px]">{viewStudent.phone}</span>
+                {(() => {
+                  const phoneVal = viewStudent.phone || viewStudent.mobile || '';
+                  const waUrl = getWhatsAppUrl(phoneVal);
+                  return waUrl ? (
+                    <a
+                      href={waUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Chat on WhatsApp (${phoneVal})`}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-mono text-[11px] font-bold transition-colors"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      <span>{phoneVal}</span>
+                    </a>
+                  ) : (
+                    <span className="font-mono text-[11px]">{phoneVal || 'N/A'}</span>
+                  );
+                })()}
               </div>
               <div className="flex justify-between border-b border-white/5 pb-1.5">
                 <span className="text-slate-400">Degree & Semester:</span>

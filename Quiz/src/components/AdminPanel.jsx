@@ -107,12 +107,14 @@ import {
   apiUpdateParticipant, 
   apiDeleteParticipant, 
   apiDeleteAllParticipants, 
+  getWhatsAppUrl,
   apiGetQuestions, 
   apiCreateQuestion,
   apiUpdateQuestion,
   apiDeleteQuestion,
+  apiDeleteQuestionsByIds,
   apiDeleteQuestions,
-  apiSaveQuestions,
+  apiImportQuestions,
   apiGetProctorAlerts,
   apiAcknowledgeProctorAlert,
   apiDismissAllProctorAlerts,
@@ -124,7 +126,11 @@ import {
   apiGetLiveStudentLogins,
   apiGetRegistrationNotifications,
   apiDismissRegistrationNotification,
-  apiUpdateRegistrationStatus
+  apiUpdateRegistrationStatus,
+  apiAdminGetAiProvider,
+  apiAdminSaveAiProvider,
+  apiAdminRemoveAiProvider,
+  apiAdminTestAiProvider,
 } from '../utils/api';
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import RegistrationManager from './admin/RegistrationManager';
@@ -132,6 +138,7 @@ import TeamsManager from './admin/TeamsManager';
 import ResultsManagement from './admin/ResultsManagement';
 import AnnouncementsManager from './admin/AnnouncementsManager';
 import AuditLogsViewer from './admin/AuditLogsViewer';
+import AiGenerateModal from './admin/AiGenerateModal';
 import EncryptedVaultManager from './admin/EncryptedVaultManager';
 import RetakePermissionsManager from './admin/RetakePermissionsManager';
 import SubAdminManager from './admin/SubAdminManager';
@@ -176,6 +183,7 @@ export default function AdminPanel({
     audit: ['view_audit_logs'],
     general: ['manage_settings'],
     rules: ['manage_settings'],
+    aiProvider: 'super',
     subadmins: 'super',
     security: 'super',
   };
@@ -596,8 +604,47 @@ export default function AdminPanel({
   const [subjectActionMsg, setSubjectActionMsg] = useState({ text: '', isError: false });
   const [isEditingQuestion, setIsEditingQuestion] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(null);
+  const [questionModalError, setQuestionModalError] = useState('');
   const [isUploadingQuestions, setIsUploadingQuestions] = useState(false);
-  const [questionStatusMessage, setQuestionStatusMessage] = useState({ text: '', isError: false });
+  const [questionStatusMessage, setQuestionStatusMessage] = useState({ text: '', isError: false, rejectedRows: [] });
+  const [showBankAiModal, setShowBankAiModal] = useState(false);
+
+  // Settings -> AI Provider state (Super Admin only)
+  const [aiProviderForm, setAiProviderForm] = useState({
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    apiKey: '',
+    configured: false,
+    keyLast4: '',
+    updatedAt: null,
+  });
+  const [aiProviderLoading, setAiProviderLoading] = useState(false);
+  const [aiProviderBusy, setAiProviderBusy] = useState(false);
+  const [aiProviderMsg, setAiProviderMsg] = useState({ text: '', isError: false });
+
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || !isSuperAdmin || activeTab !== 'aiProvider') return;
+    let cancelled = false;
+    setAiProviderLoading(true);
+    apiAdminGetAiProvider().then((res) => {
+      if (cancelled) return;
+      if (res.success) {
+        setAiProviderForm((prev) => ({
+          ...prev,
+          provider: res.provider || prev.provider,
+          model: res.model || prev.model,
+          apiKey: '',
+          configured: Boolean(res.configured),
+          keyLast4: res.keyLast4 || '',
+          updatedAt: res.updatedAt || null,
+        }));
+      }
+      setAiProviderLoading(false);
+    }).catch(() => {
+      if (!cancelled) setAiProviderLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [isOpen, isAuthenticated, isSuperAdmin, activeTab]);
 
   // Deduplicate live login cards so student appears only ONCE
   const uniqueLiveStudentLogins = useMemo(() => {
@@ -1203,11 +1250,21 @@ export default function AdminPanel({
 
   // Subject helpers
   const persistSubjectsList = async (updatedSubjects, flashText = '') => {
+    try {
+      const res = await apiSaveCompetition({ details, subjects: updatedSubjects, rounds, rules });
+      if (!res || res.success === false) {
+        const errMsg = res?.error || 'Failed to save subjects on the server.';
+        setSubjectActionMsg({ text: errMsg, isError: true });
+        return { success: false, error: errMsg };
+      }
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to save subjects on the server.';
+      setSubjectActionMsg({ text: errMsg, isError: true });
+      return { success: false, error: errMsg };
+    }
+
     setSubjects(updatedSubjects);
     saveStoredSubjects(updatedSubjects);
-    try {
-      await apiSaveCompetition({ details, subjects: updatedSubjects, rounds, rules });
-    } catch {}
     onDataUpdated && onDataUpdated({
       details,
       subjects: updatedSubjects,
@@ -1219,16 +1276,18 @@ export default function AdminPanel({
       setSubjectActionMsg({ text: flashText, isError: false });
       setTimeout(() => setSubjectActionMsg((m) => (m.text === flashText ? { text: '', isError: false } : m)), 4000);
     }
+    return { success: true };
   };
 
-  const ensureSubjectsRegistered = async (candidateNames = []) => {
+  const ensureSubjectsRegistered = async (candidateNames = [], baseSubjects = subjects) => {
     const cleanNames = [...new Set(
       (candidateNames || [])
         .map((n) => String(n || '').trim())
         .filter(Boolean)
     )];
-    if (cleanNames.length === 0) return [];
-    const existingKeys = new Set((subjects || []).map((s) => String(s?.name || '').trim().toLowerCase()));
+    if (cleanNames.length === 0) return { added: [], subjects: baseSubjects || [] };
+    const currentList = Array.isArray(baseSubjects) ? baseSubjects : [];
+    const existingKeys = new Set(currentList.map((s) => String(s?.name || '').trim().toLowerCase()));
     const added = [];
     cleanNames.forEach((name) => {
       if (!existingKeys.has(name.toLowerCase())) {
@@ -1237,7 +1296,7 @@ export default function AdminPanel({
         const codePrefix = name.split(/\s+/).filter(Boolean).slice(0, 3).map((w) => w[0]).join('').toUpperCase() || 'SUB';
         added.push({
           id: `${slug}_${Date.now().toString().slice(-3)}`,
-          code: `${codePrefix}-${100 + subjects.length + added.length + 1}`,
+          code: `${codePrefix}-${100 + currentList.length + added.length + 1}`,
           name,
           icon: 'Code2',
           difficulty: 'Moderate',
@@ -1248,10 +1307,35 @@ export default function AdminPanel({
       }
     });
     if (added.length > 0) {
-      const merged = [...(subjects || []), ...added];
-      await persistSubjectsList(merged);
+      const merged = [...currentList, ...added];
+      const saveRes = await persistSubjectsList(merged, `Registered ${added.length} subject(s).`);
+      if (!saveRes.success) return { added: [], subjects: currentList, error: saveRes.error };
+      return { added, subjects: merged };
     }
-    return added;
+    return { added: [], subjects: currentList };
+  };
+
+  const syncTopicsToSubjects = async (subjectTopicPairs = [], baseSubjects = subjects) => {
+    const list = Array.isArray(baseSubjects) ? baseSubjects.map((s) => ({
+      ...s,
+      topics: Array.isArray(s.topics) ? [...s.topics] : [],
+    })) : [];
+    let changed = false;
+    for (const { subject, topic } of subjectTopicPairs) {
+      const cleanSubj = String(subject || '').trim().toLowerCase();
+      const cleanTopic = String(topic || '').trim();
+      if (!cleanSubj || !cleanTopic) continue;
+      const target = list.find((s) => String(s?.name || '').trim().toLowerCase() === cleanSubj);
+      if (!target) continue;
+      const hasTopic = target.topics.some((t) => String(t || '').trim().toLowerCase() === cleanTopic.toLowerCase());
+      if (!hasTopic) {
+        target.topics.push(cleanTopic);
+        changed = true;
+      }
+    }
+    if (changed) {
+      await persistSubjectsList(list);
+    }
   };
 
   const updateSubject = (index, field, value) => {
@@ -1302,13 +1386,46 @@ export default function AdminPanel({
     };
 
     const nextSubjects = [...(subjects || []), newSubj];
-    await persistSubjectsList(nextSubjects, `Subject "${cleanName}" added and saved!`);
+    const saveRes = await persistSubjectsList(nextSubjects, `Subject "${cleanName}" added and saved!`);
+    if (!saveRes.success) return;
     setShowAddSubjectModal(false);
     if (isEditingQuestion && editingQuestion) {
       setEditingQuestion({ ...editingQuestion, subject: cleanName });
     } else if (activeTab === 'questions') {
       setQuestionSubjectFilter(cleanName);
     }
+  };
+
+  const reloadQuestionsFromServer = async () => {
+    const fresh = await apiGetQuestions();
+    if (Array.isArray(fresh)) {
+      setQuestions(fresh);
+      saveStoredQuestions(fresh);
+    }
+    return fresh;
+  };
+
+  const normalizeClientQuestionRecord = (q) => {
+    const opts = Array.isArray(q.options) && q.options.length > 0
+      ? q.options
+      : [q.optionA, q.optionB, q.optionC, q.optionD].map((o) => String(o || '').trim()).filter(Boolean);
+    const subj = String(q.subject || q.subjectName || 'General Computer Science').trim();
+    const qSet = String(q.questionSet || q.topic || '').trim();
+    const cIdx = typeof q.correct === 'number' ? q.correct : 0;
+    return {
+      ...q,
+      subject: subj,
+      subjectName: subj,
+      topic: qSet,
+      questionSet: qSet,
+      options: opts,
+      optionA: opts[0] || '',
+      optionB: opts[1] || '',
+      optionC: opts[2] || '',
+      optionD: opts[3] || '',
+      correct: cIdx,
+      correctOption: q.correctOption || ['A', 'B', 'C', 'D'][cIdx] || 'A',
+    };
   };
 
   const handleDeleteSubjectByName = async (subjectName) => {
@@ -1325,21 +1442,31 @@ export default function AdminPanel({
       : `Delete subject "${sName}"?`;
     if (!window.confirm(msg)) return;
 
+    if (qCount > 0) {
+      const delRes = await apiDeleteQuestions({ subject: sName });
+      if (!delRes || !delRes.success) {
+        setQuestionStatusMessage({
+          text: delRes?.error || `Failed to delete questions for "${sName}".`,
+          isError: true,
+          rejectedRows: [],
+        });
+        return;
+      }
+      await reloadQuestionsFromServer();
+      setSelectedQuestionIds([]);
+    }
+
     const nextSubjects = (subjects || []).filter(
       (s) => String(s?.name || '').trim().toLowerCase() !== lowerTarget
     );
-    await persistSubjectsList(nextSubjects, `Subject "${sName}" deleted.`);
-
-    if (qCount > 0) {
-      const remainingQuestions = (questions || []).filter(
-        (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() !== lowerTarget
-      );
-      setQuestions(remainingQuestions);
-      saveStoredQuestions(remainingQuestions);
-      setSelectedQuestionIds([]);
-      try {
-        await apiDeleteQuestions({ subject: sName });
-      } catch {}
+    const subjSaveRes = await persistSubjectsList(nextSubjects, `Subject "${sName}" deleted.`);
+    if (!subjSaveRes.success) {
+      setQuestionStatusMessage({
+        text: subjSaveRes.error || `Failed to delete subject "${sName}".`,
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
     }
 
     if (questionSubjectFilter.toLowerCase() === lowerTarget) {
@@ -1350,8 +1477,9 @@ export default function AdminPanel({
         ? `Deleted subject "${sName}" along with ${qCount} question(s).`
         : `Deleted subject "${sName}".`,
       isError: false,
+      rejectedRows: [],
     });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 4000);
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 4000);
   };
 
   const handleDeleteSubject = async (idx, subjectObj) => {
@@ -1367,33 +1495,43 @@ export default function AdminPanel({
 
   const handleRemoveDuplicateQuestions = async () => {
     const seen = new Set();
-    const unique = [];
-    let removed = 0;
+    const duplicateIds = [];
     for (const q of (questions || [])) {
       const key = `${String(q.subject || q.subjectName || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`;
       if (seen.has(key)) {
-        removed += 1;
+        if (q.id) duplicateIds.push(q.id);
       } else {
         seen.add(key);
-        unique.push(q);
       }
     }
-    if (removed === 0) return;
-    if (!window.confirm(`Remove ${removed} duplicate question(s) from the Question Bank?`)) return;
-    setQuestions(unique);
-    saveStoredQuestions(unique);
+    if (duplicateIds.length === 0) return;
+    if (!window.confirm(`Remove ${duplicateIds.length} duplicate question(s) from the Question Bank?`)) return;
+
+    const res = await apiDeleteQuestionsByIds(duplicateIds);
+    if (!res || !res.success) {
+      setQuestionStatusMessage({
+        text: res?.error || 'Failed to remove duplicate questions.',
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
+    }
+
     setSelectedQuestionIds([]);
-    try {
-      await apiSaveQuestions(unique, { replaceAll: true });
-    } catch {}
-    setQuestionStatusMessage({ text: `Removed ${removed} duplicate question(s).`, isError: false });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 4000);
+    await reloadQuestionsFromServer();
+    setQuestionStatusMessage({
+      text: `Removed ${res.removed ?? duplicateIds.length} duplicate question(s).`,
+      isError: false,
+      rejectedRows: [],
+    });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 4000);
   };
 
   const handleClearAllSubjects = async () => {
     if (!subjects.length) return;
     if (!window.confirm(`Warning: Remove ALL ${subjects.length} subjects? You can add new custom subjects anytime.`)) return;
-    await persistSubjectsList([], 'All subjects cleared. Add your new subjects below.');
+    const res = await persistSubjectsList([], 'All subjects cleared. Add your new subjects below.');
+    if (!res?.success) return;
     setQuestionSubjectFilter('All');
   };
 
@@ -1457,18 +1595,21 @@ export default function AdminPanel({
 
     setIsUploadingQuestions(true);
     const subLabel = fallbackSub ? ` (default: "${fallbackSub}")` : '';
-    setQuestionStatusMessage({ 
-      text: `Strict Security Ingestion: Encrypting with AES-256-GCM & importing "${file.name}"${subLabel}...`, 
+    setQuestionStatusMessage({
+      text: `Parsing & importing "${file.name}"${subLabel}...`,
       isError: false,
-      isEncrypted: false 
+      isEncrypted: false,
+      rejectedRows: [],
     });
 
     try {
-      const parsed = await parseQuestionsFile(
+      const parseResult = await parseQuestionsFile(
         file,
         fallbackSub,
-        questionSetFilter !== 'All' ? questionSetFilter : ''
+        questionSetFilter !== 'All' && questionSetFilter !== '__untagged__' ? questionSetFilter : ''
       );
+      const parsed = Array.isArray(parseResult) ? parseResult : (parseResult?.questions || []);
+      const clientRejected = Array.isArray(parseResult?.rejected) ? parseResult.rejected : [];
 
       // Deduplicate against existing questions by normalized subject + statement
       const existingKeys = new Set(
@@ -1488,21 +1629,37 @@ export default function AdminPanel({
         }
       }
 
+      let importedCount = 0;
+      let serverRejected = [];
       if (uniqueNew.length > 0) {
-        const updatedList = [...uniqueNew, ...questions];
-        setQuestions(updatedList);
-        saveStoredQuestions(updatedList);
+        const importRes = await apiImportQuestions(uniqueNew);
+        if (!importRes || !importRes.success) {
+          setQuestionStatusMessage({
+            text: importRes?.error || 'Server rejected question import. No changes were saved.',
+            isError: true,
+            isEncrypted: false,
+            rejectedRows: clientRejected.slice(0, 10),
+          });
+          return;
+        }
+        importedCount = typeof importRes.count === 'number' ? importRes.count : uniqueNew.length;
+        serverRejected = Array.isArray(importRes.rejected) ? importRes.rejected : [];
 
-        // Auto-register any new subjects from Excel into Subjects catalog
-        await ensureSubjectsRegistered(uniqueNew.map((q) => q.subject));
-
-        try {
-          await apiSaveQuestions(uniqueNew);
-        } catch {}
+        // Reload authoritative bank from server and register new subjects/topics
+        await reloadQuestionsFromServer();
+        const regResult = await ensureSubjectsRegistered(uniqueNew.map((q) => q.subject));
+        const pairs = uniqueNew
+          .filter((q) => String(q.questionSet || q.topic || '').trim() !== '')
+          .map((q) => ({ subject: q.subject, topic: q.questionSet || q.topic }));
+        if (pairs.length > 0) {
+          await syncTopicsToSubjects(pairs, regResult.subjects);
+        }
       }
 
+      const allRejected = [...clientRejected, ...serverRejected];
+
       // Build subject summary and auto-focus filter so newly imported questions are immediately visible
-      const importedSubjects = [...new Set(parsed.map((q) => String(q.subject || '').trim()).filter(Boolean))];
+      const importedSubjects = [...new Set(uniqueNew.map((q) => String(q.subject || '').trim()).filter(Boolean))];
       if (importedSubjects.length > 0) {
         const currentFilterMatches = questionSubjectFilter === 'All' || importedSubjects.some(
           (s) => s.toLowerCase() === questionSubjectFilter.toLowerCase()
@@ -1515,31 +1672,38 @@ export default function AdminPanel({
       }
 
       let encryptedDocRecord = null;
-      try {
-        encryptedDocRecord = await apiUploadEncryptedDocument(file, {
-          category: 'BANK_SOLUTION_QUESTION_TEMPLATE',
-          authorizedRoles: ['CHIEF_PROCTOR', 'EXAM_CONTROLLER']
-        });
-      } catch (vaultErr) {
-        console.warn('API vault upload note:', vaultErr);
+      if (importedCount > 0) {
+        try {
+          encryptedDocRecord = await apiUploadEncryptedDocument(file, {
+            category: 'BANK_SOLUTION_QUESTION_TEMPLATE',
+            authorizedRoles: ['CHIEF_PROCTOR', 'EXAM_CONTROLLER']
+          });
+        } catch (vaultErr) {
+          console.warn('API vault upload note:', vaultErr);
+        }
       }
 
-      const subjSummary = importedSubjects.join(', ');
-      const dupNote = skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicates skipped)` : '';
-      setQuestionStatusMessage({ 
-        text: `Imported ${uniqueNew.length} new question(s)${dupNote} under [${subjSummary}] from "${file.name}". Encrypted with AES-256-GCM (SHA-256: ${encryptedDocRecord?.sha256Hash ? (encryptedDocRecord.sha256Hash.slice(0, 14) + '...') : 'Verified'}).`,
-        isEncrypted: true,
+      const summaryText = `Imported ${importedCount}, skipped ${skippedDuplicates} duplicates, rejected ${allRejected.length} rows` +
+        (importedSubjects.length > 0 ? ` under [${importedSubjects.join(', ')}]` : '') +
+        ` from "${file.name}".` +
+        (encryptedDocRecord?.sha256Hash ? ` Encrypted SHA-256: ${encryptedDocRecord.sha256Hash.slice(0, 14)}...` : '');
+
+      setQuestionStatusMessage({
+        text: summaryText,
+        isEncrypted: Boolean(encryptedDocRecord),
         docName: file.name,
         sha256: encryptedDocRecord?.sha256Hash || '',
         docId: encryptedDocRecord?.id,
-        count: uniqueNew.length, 
-        isError: false 
+        count: importedCount,
+        rejectedRows: allRejected.slice(0, 10),
+        totalRejected: allRejected.length,
+        isError: importedCount === 0 && allRejected.length > 0 && skippedDuplicates === 0,
       });
-      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 7000);
     } catch (err) {
-      setQuestionStatusMessage({ 
-        text: `Import failed: ${err.message || 'Invalid file format'}`, 
-        isError: true 
+      setQuestionStatusMessage({
+        text: `Import failed: ${err.message || 'Invalid file format'}`,
+        isError: true,
+        rejectedRows: [],
       });
     } finally {
       setIsUploadingQuestions(false);
@@ -1591,7 +1755,8 @@ export default function AdminPanel({
   const openAddQuestion = (defaultSubject = '', defaultDifficulty = '') => {
     const activeFilterSub = questionSubjectFilter !== 'All' ? questionSubjectFilter : '';
     const activeFilterDiff = questionDifficultyFilter !== 'All' ? questionDifficultyFilter : 'Moderate';
-    const activeFilterSet = questionSetFilter !== 'All' ? questionSetFilter : '';
+    const activeFilterSet = questionSetFilter !== 'All' && questionSetFilter !== '__untagged__' ? questionSetFilter : '';
+    setQuestionModalError('');
     setEditingQuestion({
       ...emptyQuestion,
       subject: defaultSubject || activeFilterSub || (subjects[0] ? subjects[0].name : ''),
@@ -1607,6 +1772,9 @@ export default function AdminPanel({
     const rawDiff = String(q.difficulty || 'Moderate').trim();
     const normDiff = rawDiff.toLowerCase() === 'easy' ? 'Easy' : (rawDiff.toLowerCase() === 'advance' || rawDiff.toLowerCase() === 'advanced' || rawDiff.toLowerCase() === 'hard') ? 'Advance' : 'Moderate';
     const qSet = String(q.questionSet || q.topic || '').trim();
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const cIdx = typeof q.correct === 'number' ? q.correct : 0;
+    setQuestionModalError('');
     setEditingQuestion({
       ...q,
       subject: q.subject || q.subjectName || (subjects[0]?.name || ''),
@@ -1614,39 +1782,61 @@ export default function AdminPanel({
       topic: qSet,
       round: q.round || 'Round 1 (MCQs)',
       difficulty: q.difficulty === 'Hard' ? 'Hard' : normDiff,
-      optionA: q.optionA || (q.options && q.options[0]) || '',
-      optionB: q.optionB || (q.options && q.options[1]) || '',
-      optionC: q.optionC || (q.options && q.options[2]) || '',
-      optionD: q.optionD || (q.options && q.options[3]) || '',
-      correctOption: q.correctOption || (typeof q.correct === 'number' ? ['A', 'B', 'C', 'D'][q.correct] : 'A')
+      optionA: opts[0] ?? q.optionA ?? '',
+      optionB: opts[1] ?? q.optionB ?? '',
+      optionC: opts[2] ?? q.optionC ?? '',
+      optionD: opts[3] ?? q.optionD ?? '',
+      correctOption: ['A', 'B', 'C', 'D'][cIdx] || q.correctOption || 'A'
     });
     setIsEditingQuestion(true);
   };
 
   const closeQuestionModal = () => {
+    setQuestionModalError('');
     setIsEditingQuestion(false);
     setEditingQuestion(null);
   };
 
   const saveQuestionRecord = async ({ keepOpenForNext = false } = {}) => {
-    if (!editingQuestion || !editingQuestion.question.trim()) return;
-    const chosenSubject = String(editingQuestion.subject || '').trim();
-    if (!chosenSubject) {
-      setQuestionStatusMessage({ text: 'Please select or add a subject before saving.', isError: true });
+    if (!editingQuestion) return;
+    setQuestionModalError('');
+
+    const cleanQuestion = String(editingQuestion.question || '').trim();
+    if (!cleanQuestion) {
+      setQuestionModalError('Question statement cannot be empty.');
       return;
     }
 
-    let correctIdx = 0;
-    if (editingQuestion.correctOption === 'B') correctIdx = 1;
-    else if (editingQuestion.correctOption === 'C') correctIdx = 2;
-    else if (editingQuestion.correctOption === 'D') correctIdx = 3;
+    const chosenSubject = String(editingQuestion.subject || '').trim();
+    if (!chosenSubject) {
+      setQuestionModalError('Please select or add a subject before saving.');
+      return;
+    }
 
-    const optList = [
-      editingQuestion.optionA.trim() || 'Option A',
-      editingQuestion.optionB.trim() || 'Option B',
-      editingQuestion.optionC.trim() || 'Option C',
-      editingQuestion.optionD.trim() || 'Option D'
-    ];
+    const rawSlots = [
+      editingQuestion.optionA,
+      editingQuestion.optionB,
+      editingQuestion.optionC,
+      editingQuestion.optionD,
+    ].map((v) => String(v || '').trim());
+
+    const nonEmptySlots = rawSlots
+      .map((text, slotIdx) => ({ text, slotIdx }))
+      .filter((item) => item.text !== '');
+
+    if (nonEmptySlots.length < 2) {
+      setQuestionModalError('Please fill at least 2 answer options.');
+      return;
+    }
+
+    const chosenSlotIdx = { A: 0, B: 1, C: 2, D: 3 }[editingQuestion.correctOption] ?? 0;
+    if (!rawSlots[chosenSlotIdx]) {
+      setQuestionModalError(`Option ${editingQuestion.correctOption || 'A'} is marked as the correct answer, so it cannot be empty.`);
+      return;
+    }
+
+    const optList = nonEmptySlots.map((item) => item.text);
+    const correctIdx = nonEmptySlots.findIndex((item) => item.slotIdx === chosenSlotIdx);
 
     const roundStr = editingQuestion.round || 'Round 1 (MCQs)';
     const roundNum = typeof roundStr === 'string' && roundStr.includes('2') ? 2 : typeof roundStr === 'string' && roundStr.includes('3') ? 3 : typeof roundStr === 'string' && roundStr.includes('4') ? 4 : 1;
@@ -1655,16 +1845,17 @@ export default function AdminPanel({
     const cleanSetTag = String(editingQuestion.questionSet || editingQuestion.topic || '').trim();
     const finalizedQ = {
       ...editingQuestion,
+      question: cleanQuestion,
       subject: chosenSubject,
       subjectName: chosenSubject,
       subjectId: matchingSubj?.id || editingQuestion.subjectId || chosenSubject.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
       questionSet: cleanSetTag,
       topic: cleanSetTag,
       options: optList,
-      optionA: optList[0],
-      optionB: optList[1],
-      optionC: optList[2],
-      optionD: optList[3],
+      optionA: optList[0] || '',
+      optionB: optList[1] || '',
+      optionC: optList[2] || '',
+      optionD: optList[3] || '',
       correct: correctIdx,
       correctOption: ['A', 'B', 'C', 'D'][correctIdx],
       round: roundStr,
@@ -1673,32 +1864,29 @@ export default function AdminPanel({
       isActive: true
     };
 
-    await ensureSubjectsRegistered([chosenSubject]);
+    const res = editingQuestion.id
+      ? await apiUpdateQuestion(editingQuestion.id, finalizedQ)
+      : await apiCreateQuestion(finalizedQ);
 
-    let updated;
-    if (editingQuestion.id) {
-      let savedRecord = finalizedQ;
-      try {
-        const res = await apiUpdateQuestion(editingQuestion.id, finalizedQ);
-        if (res && res.success && res.question) savedRecord = { ...finalizedQ, ...res.question };
-      } catch {}
-      updated = questions.map((q) => (q.id === editingQuestion.id ? savedRecord : q));
-    } else {
-      let newRecord = {
-        ...finalizedQ,
-        id: `Q-${Date.now().toString().slice(-4)}-${questions.length + 1}`
-      };
-      try {
-        const res = await apiCreateQuestion(finalizedQ);
-        if (res && res.success && res.question) {
-          newRecord = { ...finalizedQ, ...res.question };
-        }
-      } catch {}
-      updated = [newRecord, ...questions];
+    if (!res || !res.success || !res.question) {
+      const errMsg = res?.error || 'Failed to save question on the server.';
+      setQuestionModalError(errMsg);
+      setQuestionStatusMessage({ text: errMsg, isError: true, rejectedRows: [] });
+      return;
     }
+
+    const serverSaved = normalizeClientQuestionRecord(res.question);
+    const updated = editingQuestion.id
+      ? questions.map((q) => (q.id === editingQuestion.id ? serverSaved : q))
+      : [serverSaved, ...questions];
 
     setQuestions(updated);
     saveStoredQuestions(updated);
+
+    const regResult = await ensureSubjectsRegistered([chosenSubject]);
+    if (cleanSetTag) {
+      await syncTopicsToSubjects([{ subject: chosenSubject, topic: cleanSetTag }], regResult.subjects);
+    }
 
     if (keepOpenForNext) {
       setEditingQuestion({
@@ -1709,12 +1897,12 @@ export default function AdminPanel({
         round: roundStr,
         difficulty: finalizedQ.difficulty,
       });
-      setQuestionStatusMessage({ text: `Question added to "${chosenSubject}"! Ready for next question.`, isError: false });
-      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+      setQuestionStatusMessage({ text: `Question added to "${chosenSubject}"! Ready for next question.`, isError: false, rejectedRows: [] });
+      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
     } else {
       closeQuestionModal();
-      setQuestionStatusMessage({ text: 'Question saved successfully in the database!', isError: false });
-      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+      setQuestionStatusMessage({ text: 'Question saved successfully in the database!', isError: false, rejectedRows: [] });
+      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
     }
   };
 
@@ -1725,35 +1913,44 @@ export default function AdminPanel({
 
   const handleDeleteQuestion = async (id) => {
     if (!window.confirm('Are you sure you want to delete this question?')) return;
+    const res = await apiDeleteQuestion(id);
+    if (!res || !res.success) {
+      setQuestionStatusMessage({
+        text: res?.error || 'Failed to delete question.',
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
+    }
     const updated = questions.filter((q) => q.id !== id);
     setQuestions(updated);
     saveStoredQuestions(updated);
     setSelectedQuestionIds((prev) => prev.filter((x) => x !== id));
-    try {
-      const res = await apiDeleteQuestion(id);
-      if (!res || res.success === false) {
-        await apiSaveQuestions(updated, { replaceAll: true });
-      }
-    } catch {}
+    setQuestionStatusMessage({ text: 'Question deleted from Question Bank.', isError: false, rejectedRows: [] });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
   };
 
   const handleDeleteSelectedQuestions = async () => {
     if (!selectedQuestionIds.length) return;
     if (!window.confirm(`Delete ${selectedQuestionIds.length} selected question(s)?`)) return;
-    const idSet = new Set(selectedQuestionIds);
-    const updated = questions.filter((q) => !idSet.has(q.id));
-    setQuestions(updated);
-    saveStoredQuestions(updated);
+    const countRequested = selectedQuestionIds.length;
+    const res = await apiDeleteQuestionsByIds(selectedQuestionIds);
+    if (!res || !res.success) {
+      setQuestionStatusMessage({
+        text: res?.error || 'Failed to delete selected questions.',
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
+    }
     setSelectedQuestionIds([]);
-    try {
-      if (updated.length === 0) {
-        await apiDeleteQuestions();
-      } else {
-        await apiSaveQuestions(updated, { replaceAll: true });
-      }
-    } catch {}
-    setQuestionStatusMessage({ text: `Removed ${idSet.size} selected question(s).`, isError: false });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    await reloadQuestionsFromServer();
+    setQuestionStatusMessage({
+      text: `Removed ${res.removed ?? countRequested} selected question(s).`,
+      isError: false,
+      rejectedRows: [],
+    });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
   };
 
   const handleDeleteSubjectQuestions = async (subjectName) => {
@@ -1763,41 +1960,57 @@ export default function AdminPanel({
     ).length;
     if (!count) return;
     if (!window.confirm(`Delete all ${count} questions under "${subjectName}"?`)) return;
-    const updated = questions.filter(
-      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() !== subjectName.trim().toLowerCase()
-    );
-    setQuestions(updated);
-    saveStoredQuestions(updated);
+    const res = await apiDeleteQuestions({ subject: subjectName });
+    if (!res || !res.success) {
+      setQuestionStatusMessage({
+        text: res?.error || `Failed to delete questions for "${subjectName}".`,
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
+    }
     setSelectedQuestionIds([]);
-    try {
-      await apiDeleteQuestions({ subject: subjectName });
-    } catch {}
-    setQuestionStatusMessage({ text: `Deleted ${count} questions from "${subjectName}".`, isError: false });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    await reloadQuestionsFromServer();
+    setQuestionStatusMessage({
+      text: `Deleted ${res.removed ?? count} questions from "${subjectName}".`,
+      isError: false,
+      rejectedRows: [],
+    });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
   };
 
   const handleDeleteAllQuestions = async () => {
     if (!questions.length) return;
-    if (!window.confirm(`Warning: Are you sure you want to delete all ${questions.length} questions from the Question Bank?`)) return;
-    setQuestions([]);
-    saveStoredQuestions([]);
+    const typed = window.prompt(
+      `WARNING: Are you sure you want to delete ALL ${questions.length} questions from every subject in the Question Bank?\n\nType DELETE to confirm:`
+    );
+    if (typed !== 'DELETE') return;
+    const res = await apiDeleteQuestions();
+    if (!res || !res.success) {
+      setQuestionStatusMessage({
+        text: res?.error || 'Failed to clear Question Bank.',
+        isError: true,
+        rejectedRows: [],
+      });
+      return;
+    }
     setSelectedQuestionIds([]);
-    try {
-      await apiDeleteQuestions();
-    } catch {}
-    setQuestionStatusMessage({ text: 'All questions cleared from Question Bank.', isError: false });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    await reloadQuestionsFromServer();
+    setQuestionStatusMessage({ text: 'All questions cleared from Question Bank.', isError: false, rejectedRows: [] });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
   };
 
-  // Unique subjects combining configured Subjects + any subject present in questions
+  // Registered subjects + any unregistered subjects present only in questions
   const questionSubjectTabs = useMemo(() => {
     const counts = new Map();
     const canonicalNames = new Map();
+    const registeredKeys = new Set();
 
     (subjects || []).forEach((s) => {
       const name = String(s?.name || '').trim();
       if (!name) return;
       const key = name.toLowerCase();
+      registeredKeys.add(key);
       canonicalNames.set(key, name);
       if (!counts.has(key)) counts.set(key, { total: 0, easy: 0, moderate: 0, advance: 0 });
     });
@@ -1817,9 +2030,20 @@ export default function AdminPanel({
 
     return Array.from(canonicalNames.entries()).map(([key, name]) => ({
       name,
+      isRegistered: registeredKeys.has(key),
       ...(counts.get(key) || { total: 0, easy: 0, moderate: 0, advance: 0 }),
     }));
   }, [subjects, questions]);
+
+  const registeredSubjectTabs = useMemo(
+    () => questionSubjectTabs.filter((s) => s.isRegistered),
+    [questionSubjectTabs]
+  );
+
+  const unregisteredSubjectTabs = useMemo(
+    () => questionSubjectTabs.filter((s) => !s.isRegistered),
+    [questionSubjectTabs]
+  );
 
   const duplicateQuestionsCount = useMemo(() => {
     const seen = new Set();
@@ -1832,20 +2056,69 @@ export default function AdminPanel({
     return dups;
   }, [questions]);
 
-  // Available Set / Topic / Date tags for the currently selected Subject
-  const availableSetsForSubject = useMemo(() => {
+  // Available Set / Topic / Date tags & untagged count for the currently selected Subject
+  const { availableSetsForSubject, untaggedCountForSubject, subjectTotalCount } = useMemo(() => {
     const map = new Map();
+    let untagged = 0;
+    let total = 0;
+
+    if (questionSubjectFilter !== 'All') {
+      const subjObj = (subjects || []).find(
+        (s) => String(s?.name || '').trim().toLowerCase() === questionSubjectFilter.toLowerCase()
+      );
+      if (subjObj && Array.isArray(subjObj.topics)) {
+        subjObj.topics.forEach((t) => {
+          const clean = String(t || '').trim();
+          if (!clean) return;
+          const key = clean.toLowerCase();
+          if (!map.has(key)) map.set(key, { name: clean, count: 0 });
+        });
+      }
+    }
+
     (questions || []).forEach((q) => {
       const qSubj = String(q.subject || q.subjectName || '').trim();
       if (questionSubjectFilter !== 'All' && qSubj.toLowerCase() !== questionSubjectFilter.toLowerCase()) return;
+      total += 1;
       const tag = String(q.questionSet || q.topic || '').trim();
-      if (!tag) return;
+      if (!tag) {
+        untagged += 1;
+        return;
+      }
       const key = tag.toLowerCase();
       if (!map.has(key)) map.set(key, { name: tag, count: 0 });
       map.get(key).count += 1;
     });
+
+    return {
+      availableSetsForSubject: Array.from(map.values()),
+      untaggedCountForSubject: untagged,
+      subjectTotalCount: total,
+    };
+  }, [questions, subjects, questionSubjectFilter]);
+
+  // Topic suggestions for the Add/Edit Question modal: selected subject's configured topics + tags already used by its questions
+  const modalTopicSuggestions = useMemo(() => {
+    if (!editingQuestion) return [];
+    const chosenSubj = String(editingQuestion.subject || '').trim().toLowerCase();
+    const map = new Map();
+    if (chosenSubj) {
+      const subjObj = (subjects || []).find(
+        (s) => String(s?.name || '').trim().toLowerCase() === chosenSubj
+      );
+      (subjObj?.topics || []).forEach((t) => {
+        const clean = String(t || '').trim();
+        if (clean && !map.has(clean.toLowerCase())) map.set(clean.toLowerCase(), clean);
+      });
+    }
+    (questions || []).forEach((q) => {
+      const qSubj = String(q.subject || q.subjectName || '').trim().toLowerCase();
+      if (chosenSubj && qSubj !== chosenSubj) return;
+      const tag = String(q.questionSet || q.topic || '').trim();
+      if (tag && !map.has(tag.toLowerCase())) map.set(tag.toLowerCase(), tag);
+    });
     return Array.from(map.values());
-  }, [questions, questionSubjectFilter]);
+  }, [editingQuestion?.subject, subjects, questions]);
 
   useEffect(() => {
     setQuestionSetFilter('All');
@@ -1866,7 +2139,11 @@ export default function AdminPanel({
         (q.id && q.id.toLowerCase().includes(search));
 
       const matchesSub = questionSubjectFilter === 'All' || qSubj.toLowerCase() === questionSubjectFilter.toLowerCase();
-      const matchesSet = questionSetFilter === 'All' || qSet.toLowerCase() === questionSetFilter.toLowerCase();
+      const matchesSet = questionSetFilter === 'All'
+        ? true
+        : questionSetFilter === '__untagged__'
+          ? qSet === ''
+          : qSet.toLowerCase() === questionSetFilter.toLowerCase();
       const matchesRound = questionRoundFilter === 'All' || qRound === questionRoundFilter || qRound.includes(questionRoundFilter);
       return matchesSearch && matchesSub && matchesSet && matchesRound;
     });
@@ -1960,6 +2237,7 @@ export default function AdminPanel({
     { id: 'audit', group: 'Security & Settings', label: 'Audit Logs', icon: ShieldCheck, badge: null },
     { id: 'general', group: 'Security & Settings', label: 'General & Campus', icon: Building2, badge: null },
     { id: 'rules', group: 'Security & Settings', label: 'Rules & Penalties', icon: Scale, badge: null },
+    { id: 'aiProvider', group: 'Security & Settings', label: 'AI Provider', icon: Sparkles, badge: null },
     { id: 'subadmins', group: 'Security & Settings', label: 'Sub-Admins', icon: UserCog, badge: null },
     { id: 'security', group: 'Security & Settings', label: 'Security & Passcode', icon: KeyRound, badge: null },
   ].filter((tab) => isTabAllowed(tab.id));
@@ -3660,6 +3938,7 @@ export default function AdminPanel({
                     const easyCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Easy')).length;
                     const modCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Moderate')).length;
                     const advCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Advance')).length;
+                    const untaggedSubjectCount = subjectQuestions.filter((q) => !String(q.questionSet || q.topic || '').trim()).length;
 
                     return (
                       <div key={s.id || idx} className={`p-4 rounded-2xl border space-y-3 hover:border-indigo-500/50 transition-colors ${cardTheme}`}>
@@ -3764,6 +4043,7 @@ export default function AdminPanel({
                             <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500">E: {easyCount}</span>
                             <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-500">M: {modCount}</span>
                             <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500">Adv: {advCount}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400">Untagged: {untaggedSubjectCount}</span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -3829,7 +4109,7 @@ export default function AdminPanel({
                       {questions.length} Questions
                     </span>
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-indigo-500/15 text-indigo-500 border border-indigo-500/25">
-                      {questionSubjectTabs.length} Subjects
+                      {subjects.length} Subjects
                     </span>
                   </div>
                   <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -3881,6 +4161,16 @@ export default function AdminPanel({
 
                   <button
                     type="button"
+                    onClick={() => setShowBankAiModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-purple-600 dark:text-purple-300 bg-purple-500/10 border border-purple-500/30 hover:bg-purple-500/20 transition-all cursor-pointer"
+                    title="Generate questions with AI and download as Excel"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Generate with AI</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => openAddQuestion(questionSubjectFilter === 'All' ? '' : questionSubjectFilter, questionDifficultyFilter === 'All' ? 'Moderate' : questionDifficultyFilter)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-heading font-bold text-white bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 shadow-sm transition-all cursor-pointer"
                   >
@@ -3892,13 +4182,23 @@ export default function AdminPanel({
 
               {/* Status Message */}
               {questionStatusMessage.text && (
-                questionStatusMessage.isEncrypted ? (
-                  <div className="p-3.5 rounded-xl border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-bold">
+                <div className={`p-3.5 rounded-xl border space-y-2 ${
+                  questionStatusMessage.isError
+                    ? 'bg-rose-500/10 border-rose-500/40 text-rose-500'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold">
+                      {questionStatusMessage.isError ? (
+                        <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                      ) : questionStatusMessage.isEncrypted ? (
                         <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span>{questionStatusMessage.text}</span>
-                      </div>
+                      ) : (
+                        <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" />
+                      )}
+                      <span>{questionStatusMessage.text}</span>
+                    </div>
+                    {questionStatusMessage.isEncrypted && !questionStatusMessage.isError && (
                       <button
                         type="button"
                         onClick={() => setActiveTab('encryptedVault')}
@@ -3907,18 +4207,24 @@ export default function AdminPanel({
                         <span>Open Vault</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
+                    )}
+                  </div>
+                  {Array.isArray(questionStatusMessage.rejectedRows) && questionStatusMessage.rejectedRows.length > 0 && (
+                    <div className="pt-2 border-t border-rose-500/20 text-[11px] space-y-1 text-rose-600 dark:text-rose-300">
+                      <div className="font-bold">
+                        Rejected rows (showing {questionStatusMessage.rejectedRows.length}
+                        {questionStatusMessage.totalRejected > questionStatusMessage.rejectedRows.length
+                          ? ` of ${questionStatusMessage.totalRejected}`
+                          : ''}):
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 font-mono">
+                        {questionStatusMessage.rejectedRows.map((rej, rIdx) => (
+                          <li key={rIdx}>Row {rej.row}: {rej.reason}</li>
+                        ))}
+                      </ul>
                     </div>
-                  </div>
-                ) : (
-                  <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                    questionStatusMessage.isError 
-                      ? 'bg-rose-500/10 border border-rose-500/40 text-rose-500 font-bold' 
-                      : 'bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-bold'
-                  }`}>
-                    {questionStatusMessage.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
-                    <span>{questionStatusMessage.text}</span>
-                  </div>
-                )
+                  )}
+                </div>
               )}
 
               {/* Compact AES-256-GCM Security Bar */}
@@ -4029,7 +4335,7 @@ export default function AdminPanel({
                     </span>
                   </button>
 
-                  {questionSubjectTabs.map((sub) => {
+                  {registeredSubjectTabs.map((sub) => {
                     const active = questionSubjectFilter.toLowerCase() === sub.name.toLowerCase();
                     return (
                       <div
@@ -4074,6 +4380,69 @@ export default function AdminPanel({
                     );
                   })}
 
+                  {unregisteredSubjectTabs.map((sub) => {
+                    const active = questionSubjectFilter.toLowerCase() === sub.name.toLowerCase();
+                    return (
+                      <div
+                        key={`unreg-${sub.name}`}
+                        className={`inline-flex items-center rounded-xl text-xs font-heading font-bold transition-all border border-dashed ${
+                          active
+                            ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                            : isDark
+                              ? 'bg-amber-950/20 border-amber-500/40 text-amber-300 hover:border-amber-400'
+                              : 'bg-amber-50 border-amber-300 text-amber-800 hover:border-amber-400'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setQuestionSubjectFilter(sub.name)}
+                          className="pl-3 pr-1.5 py-1.5 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>{sub.name}</span>
+                          <span className={`text-[9px] uppercase font-mono px-1.5 py-0.5 rounded ${
+                            active ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                          }`}>
+                            Unregistered
+                          </span>
+                          <span className={`text-[10px] font-mono px-1.5 rounded-full ${
+                            active ? 'bg-white/20 text-white' : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                          }`}>
+                            {sub.total}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            const res = await ensureSubjectsRegistered([sub.name]);
+                            if (!res.error) {
+                              setQuestionStatusMessage({
+                                text: `Subject "${sub.name}" registered in Subjects catalog.`,
+                                isError: false,
+                                rejectedRows: [],
+                              });
+                              setTimeout(() => setQuestionStatusMessage({ text: '', isError: false, rejectedRows: [] }), 3500);
+                            } else {
+                              setQuestionStatusMessage({
+                                text: res.error,
+                                isError: true,
+                                rejectedRows: [],
+                              });
+                            }
+                          }}
+                          className={`px-2 py-1 mr-1 rounded-lg text-[10px] font-mono font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-white/20 hover:bg-white/30 text-white'
+                              : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                          }`}
+                          title={`Register "${sub.name}" in Subjects catalog`}
+                        >
+                          Register
+                        </button>
+                      </div>
+                    );
+                  })}
+
                   <button
                     type="button"
                     onClick={openAddSubjectModal}
@@ -4085,6 +4454,60 @@ export default function AdminPanel({
                     <span>New Subject</span>
                   </button>
                 </div>
+
+                {/* Per-topic filter chips when a subject is selected */}
+                {questionSubjectFilter !== 'All' && (
+                  <div className={`pt-2 border-t flex flex-wrap items-center gap-1.5 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+                      Topics:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuestionSetFilter('All')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-heading font-bold border transition-all cursor-pointer ${
+                        questionSetFilter === 'All'
+                          ? 'bg-purple-600 text-white border-purple-600'
+                          : isDark
+                            ? 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      All · {subjectTotalCount}
+                    </button>
+                    {availableSetsForSubject.map((st) => {
+                      const isTopicSelected = questionSetFilter.toLowerCase() === st.name.toLowerCase();
+                      return (
+                        <button
+                          key={st.name}
+                          type="button"
+                          onClick={() => setQuestionSetFilter(isTopicSelected ? 'All' : st.name)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-heading font-bold border transition-all cursor-pointer ${
+                            isTopicSelected
+                              ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                              : isDark
+                                ? 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-purple-500/50'
+                                : 'bg-purple-50/60 border-purple-200 text-purple-800 hover:border-purple-400'
+                          }`}
+                        >
+                          {st.name} · {st.count}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setQuestionSetFilter(questionSetFilter === '__untagged__' ? 'All' : '__untagged__')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-heading font-bold border transition-all cursor-pointer ${
+                        questionSetFilter === '__untagged__'
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                          : isDark
+                            ? 'bg-amber-950/20 border-amber-500/30 text-amber-300 hover:border-amber-400'
+                            : 'bg-amber-50 border-amber-200 text-amber-800 hover:border-amber-400'
+                      }`}
+                    >
+                      Untagged · {untaggedCountForSubject}
+                    </button>
+                  </div>
+                )}
 
                 {/* Search + Topic/Set + Difficulty Pills + Round + View Mode */}
                 <div className={`pt-2.5 border-t flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
@@ -4121,6 +4544,9 @@ export default function AdminPanel({
                           {st.name} ({st.count})
                         </option>
                       ))}
+                      {untaggedCountForSubject > 0 && (
+                        <option value="__untagged__">Untagged ({untaggedCountForSubject})</option>
+                      )}
                     </select>
 
                     <div className={`inline-flex items-center p-0.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
@@ -4204,15 +4630,28 @@ export default function AdminPanel({
                       </button>
                     )}
 
-                    {questions.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleDeleteAllQuestions}
-                        className="text-[11px] text-rose-500 hover:text-rose-400 font-bold px-2 py-1 rounded hover:bg-rose-500/10 transition-colors cursor-pointer"
-                        title="Clear all questions from Question Bank"
-                      >
-                        Clear All ({questions.length})
-                      </button>
+                    {questionSubjectFilter !== 'All' ? (
+                      subjectTotalCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSubjectQuestions(questionSubjectFilter)}
+                          className="text-[11px] text-rose-500 hover:text-rose-400 font-bold px-2 py-1 rounded hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          title={`Clear all questions in ${questionSubjectFilter}`}
+                        >
+                          Clear {questionSubjectFilter} ({subjectTotalCount})
+                        </button>
+                      )
+                    ) : (
+                      questions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleDeleteAllQuestions}
+                          className="text-[11px] text-rose-500 hover:text-rose-400 font-bold px-2 py-1 rounded hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          title="Clear all questions from Question Bank"
+                        >
+                          Clear All ({questions.length})
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -4414,7 +4853,7 @@ export default function AdminPanel({
                             { letter: 'B', text: optB },
                             { letter: 'C', text: optC },
                             { letter: 'D', text: optD }
-                          ].map((opt) => {
+                          ].filter((opt) => String(opt.text || '').trim() !== '').map((opt) => {
                             const isCorrect = correctLetter === opt.letter;
                             return (
                               <div
@@ -4889,7 +5328,23 @@ export default function AdminPanel({
                           {/* Contact Info */}
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <div className={isDark ? 'text-slate-300' : 'text-slate-700'}>{p.email}</div>
-                            <div className="text-[11px] text-slate-500 font-mono">{p.phone}</div>
+                            {(() => {
+                              const phoneVal = p.phone || p.mobile || '';
+                              const waUrl = getWhatsAppUrl(phoneVal);
+                              return waUrl ? (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Open WhatsApp chat with ${phoneVal}`}
+                                  className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-mono font-bold mt-0.5"
+                                >
+                                  <span>{phoneVal}</span>
+                                </a>
+                              ) : (
+                                <div className="text-[11px] text-slate-500 font-mono">{phoneVal}</div>
+                              );
+                            })()}
                           </td>
 
                           {/* Enrolled Date */}
@@ -4979,6 +5434,211 @@ export default function AdminPanel({
 
           {activeTab === 'subadmins' && isSuperAdmin && (
             <SubAdminManager isDark={isDark} />
+          )}
+
+          {activeTab === 'aiProvider' && isSuperAdmin && (
+            <div className="space-y-6 max-w-2xl">
+              <div className={`pb-3 border-b ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+                <h1 className={`text-xl sm:text-2xl font-heading font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                  <Sparkles className="w-6 h-6 text-purple-500" />
+                  <span>Settings → AI Provider</span>
+                </h1>
+                <p className={`text-xs sm:text-sm mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Configure an encrypted server-side AI provider key (AES-256-GCM) for generating draft Excel question sheets. Super Admin only.
+                </p>
+              </div>
+
+              {aiProviderMsg.text && (
+                <div className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                  aiProviderMsg.isError ? 'bg-rose-500/10 border-rose-500/40 text-rose-500' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-500'
+                }`}>
+                  {aiProviderMsg.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
+                  <span>{aiProviderMsg.text}</span>
+                </div>
+              )}
+
+              <div className={`p-6 rounded-2xl border space-y-5 ${cardTheme}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-500 uppercase tracking-wider">Stored Key Status: </span>
+                    {aiProviderForm.configured ? (
+                      <span className="font-mono font-bold text-emerald-500">
+                        Configured (••••{aiProviderForm.keyLast4})
+                      </span>
+                    ) : (
+                      <span className="font-mono font-bold text-amber-500">Not configured</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiProviderLoading}
+                    onClick={async () => {
+                      setAiProviderLoading(true);
+                      const res = await apiAdminGetAiProvider();
+                      setAiProviderLoading(false);
+                      if (res.success) {
+                        setAiProviderForm((prev) => ({
+                          ...prev,
+                          provider: res.provider || 'gemini',
+                          model: res.model || 'gemini-2.5-flash',
+                          configured: Boolean(res.configured),
+                          keyLast4: res.keyLast4 || '',
+                          updatedAt: res.updatedAt || null,
+                          apiKey: '',
+                        }));
+                      }
+                    }}
+                    className="text-xs font-bold text-blue-500 hover:underline cursor-pointer"
+                  >
+                    {aiProviderLoading ? 'Refreshing...' : 'Refresh Status'}
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAiProviderBusy(true);
+                    setAiProviderMsg({ text: '', isError: false });
+                    const res = await apiAdminSaveAiProvider({
+                      provider: aiProviderForm.provider,
+                      model: aiProviderForm.model,
+                      apiKey: aiProviderForm.apiKey,
+                    });
+                    setAiProviderBusy(false);
+                    if (res.success) {
+                      setAiProviderForm((prev) => ({
+                        ...prev,
+                        provider: res.provider,
+                        model: res.model,
+                        configured: Boolean(res.configured),
+                        keyLast4: res.keyLast4 || '',
+                        updatedAt: res.updatedAt || null,
+                        apiKey: '',
+                      }));
+                      setAiProviderMsg({ text: 'AI Provider configuration encrypted and saved on the server.', isError: false });
+                    } else {
+                      setAiProviderMsg({ text: res.error || 'Failed to save AI provider.', isError: true });
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 mb-1">Provider</label>
+                      <select
+                        value={aiProviderForm.provider}
+                        onChange={(e) => {
+                          const nextProv = e.target.value;
+                          const defaults = {
+                            gemini: 'gemini-2.5-flash',
+                            openai: 'gpt-4o-mini',
+                            anthropic: 'claude-3-5-sonnet-latest',
+                          };
+                          setAiProviderForm((prev) => ({
+                            ...prev,
+                            provider: nextProv,
+                            model: defaults[nextProv] || prev.model,
+                          }));
+                        }}
+                        className={`w-full px-3 py-2.5 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
+                      >
+                        <option value="gemini">Google Gemini (gemini)</option>
+                        <option value="openai">OpenAI (openai)</option>
+                        <option value="anthropic">Anthropic Claude (anthropic)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 mb-1">Model Name</label>
+                      <input
+                        type="text"
+                        value={aiProviderForm.model}
+                        onChange={(e) => setAiProviderForm((prev) => ({ ...prev, model: e.target.value }))}
+                        placeholder="e.g. gemini-2.5-flash, gpt-4o-mini, claude-3-5-sonnet-latest"
+                        className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1">
+                      API Key {aiProviderForm.configured ? '(leave blank to keep existing key)' : '(required)'}
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={aiProviderForm.apiKey}
+                      onChange={(e) => setAiProviderForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                      placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste provider API key...'}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                    <button
+                      type="submit"
+                      disabled={aiProviderBusy}
+                      className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-heading font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{aiProviderBusy ? 'Saving...' : 'Save AI Settings'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={aiProviderBusy}
+                      onClick={async () => {
+                        setAiProviderBusy(true);
+                        setAiProviderMsg({ text: '', isError: false });
+                        const res = await apiAdminTestAiProvider({
+                          provider: aiProviderForm.provider,
+                          model: aiProviderForm.model,
+                          apiKey: aiProviderForm.apiKey || undefined,
+                        });
+                        setAiProviderBusy(false);
+                        if (res.success) {
+                          setAiProviderMsg({ text: `${res.message} (${res.latencyMs}ms)`, isError: false });
+                        } else {
+                          setAiProviderMsg({ text: res.error || 'Connection test failed.', isError: true });
+                        }
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 text-blue-400 border border-blue-500/30 text-xs font-heading font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Test connection
+                    </button>
+
+                    {aiProviderForm.configured && (
+                      <button
+                        type="button"
+                        disabled={aiProviderBusy}
+                        onClick={async () => {
+                          if (!window.confirm('Remove the stored AI Provider API key from the server?')) return;
+                          setAiProviderBusy(true);
+                          const res = await apiAdminRemoveAiProvider();
+                          setAiProviderBusy(false);
+                          if (res.success) {
+                            setAiProviderForm((prev) => ({
+                              ...prev,
+                              configured: false,
+                              keyLast4: '',
+                              updatedAt: null,
+                              apiKey: '',
+                            }));
+                            setAiProviderMsg({ text: 'Stored AI API key removed from server.', isError: false });
+                          } else {
+                            setAiProviderMsg({ text: res.error || 'Failed to remove key.', isError: true });
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-rose-600/15 hover:bg-rose-600/25 text-rose-400 border border-rose-500/30 text-xs font-heading font-bold cursor-pointer disabled:opacity-50 ml-auto"
+                      >
+                        Remove key
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+            </div>
           )}
 
           {/* =========================================================================
@@ -5105,6 +5765,17 @@ export default function AdminPanel({
         </main>
       </div>
 
+      <AiGenerateModal
+        isOpen={showBankAiModal}
+        onClose={() => setShowBankAiModal(false)}
+        isDark={isDark}
+        initialSubject={questionSubjectFilter === 'All' ? '' : questionSubjectFilter}
+        initialTopics={questionSetFilter === 'All' || questionSetFilter === '__untagged__' ? [] : [questionSetFilter]}
+        initialDifficulty={questionDifficultyFilter === 'All' ? 'Moderate' : questionDifficultyFilter}
+        initialCount={10}
+        subjects={subjects}
+      />
+
       {/* =========================================================================
           QUESTION EDIT / ADD MODAL (REQUESTED BY USER)
           ========================================================================= */}
@@ -5137,6 +5808,12 @@ export default function AdminPanel({
 
             {/* Form */}
             <form onSubmit={handleSaveQuestion} className="space-y-4">
+              {questionModalError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-500 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{questionModalError}</span>
+                </div>
+              )}
               
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {/* Subject Selector with quick New Subject button */}
@@ -5153,9 +5830,11 @@ export default function AdminPanel({
                   </div>
                   <select
                     value={editingQuestion.subject}
-                    onChange={(e) => setEditingQuestion({ ...editingQuestion, subject: e.target.value })}
+                    onChange={(e) => {
+                      setQuestionModalError('');
+                      setEditingQuestion({ ...editingQuestion, subject: e.target.value });
+                    }}
                     className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                    required
                   >
                     <option value="">-- Select Subject --</option>
                     {subjects.map((s, idx) => (
@@ -5174,7 +5853,6 @@ export default function AdminPanel({
                     value={editingQuestion.round}
                     onChange={(e) => setEditingQuestion({ ...editingQuestion, round: e.target.value })}
                     className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                    required
                   >
                     <option value="Round 1 (MCQs)">Round 1 (MCQs)</option>
                     <option value="Round 2 (Core Concepts)">Round 2 (Core Concepts)</option>
@@ -5225,8 +5903,8 @@ export default function AdminPanel({
                   className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                 />
                 <datalist id="subject-set-suggestions">
-                  {availableSetsForSubject.map((st) => (
-                    <option key={st.name} value={st.name} />
+                  {modalTopicSuggestions.map((topicName) => (
+                    <option key={topicName} value={topicName} />
                   ))}
                 </datalist>
               </div>
@@ -5237,16 +5915,18 @@ export default function AdminPanel({
                 <textarea
                   rows={3}
                   value={editingQuestion.question}
-                  onChange={(e) => setEditingQuestion({ ...editingQuestion, question: e.target.value })}
+                  onChange={(e) => {
+                    setQuestionModalError('');
+                    setEditingQuestion({ ...editingQuestion, question: e.target.value });
+                  }}
                   placeholder="Enter full question statement..."
                   className={`w-full px-3.5 py-2.5 rounded-xl border text-xs leading-relaxed focus:outline-none ${inputTheme}`}
-                  required
                 />
               </div>
 
               {/* 4 Options */}
               <div className="space-y-2.5">
-                <label className="block text-xs font-bold text-slate-500">Multiple Choice Options (A, B, C, D)</label>
+                <label className="block text-xs font-bold text-slate-500">Multiple Choice Options (at least 2 required)</label>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -5256,10 +5936,12 @@ export default function AdminPanel({
                     <input
                       type="text"
                       value={editingQuestion.optionA}
-                      onChange={(e) => setEditingQuestion({ ...editingQuestion, optionA: e.target.value })}
+                      onChange={(e) => {
+                        setQuestionModalError('');
+                        setEditingQuestion({ ...editingQuestion, optionA: e.target.value });
+                      }}
                       placeholder="Answer option A..."
                       className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                      required
                     />
                   </div>
 
@@ -5270,38 +5952,44 @@ export default function AdminPanel({
                     <input
                       type="text"
                       value={editingQuestion.optionB}
-                      onChange={(e) => setEditingQuestion({ ...editingQuestion, optionB: e.target.value })}
+                      onChange={(e) => {
+                        setQuestionModalError('');
+                        setEditingQuestion({ ...editingQuestion, optionB: e.target.value });
+                      }}
                       placeholder="Answer option B..."
                       className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                      required
                     />
                   </div>
 
                   <div>
                     <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono font-bold text-slate-500">
-                      <span>Option C:</span>
+                      <span>Option C (optional):</span>
                     </div>
                     <input
                       type="text"
                       value={editingQuestion.optionC}
-                      onChange={(e) => setEditingQuestion({ ...editingQuestion, optionC: e.target.value })}
-                      placeholder="Answer option C..."
+                      onChange={(e) => {
+                        setQuestionModalError('');
+                        setEditingQuestion({ ...editingQuestion, optionC: e.target.value });
+                      }}
+                      placeholder="Answer option C (optional)..."
                       className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                      required
                     />
                   </div>
 
                   <div>
                     <div className="flex items-center gap-1.5 mb-1 text-[11px] font-mono font-bold text-slate-500">
-                      <span>Option D:</span>
+                      <span>Option D (optional):</span>
                     </div>
                     <input
                       type="text"
                       value={editingQuestion.optionD}
-                      onChange={(e) => setEditingQuestion({ ...editingQuestion, optionD: e.target.value })}
-                      placeholder="Answer option D..."
+                      onChange={(e) => {
+                        setQuestionModalError('');
+                        setEditingQuestion({ ...editingQuestion, optionD: e.target.value });
+                      }}
+                      placeholder="Answer option D (optional)..."
                       className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                      required
                     />
                   </div>
                 </div>

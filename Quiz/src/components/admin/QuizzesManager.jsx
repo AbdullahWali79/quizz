@@ -17,6 +17,12 @@ import {
   Shuffle,
   UserCheck,
   Search,
+  Download,
+  Upload,
+  FileCheck2,
+  Sparkles,
+  CopyPlus,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   apiAdminListQuizzes,
@@ -25,10 +31,20 @@ import {
   apiAdminStartQuiz,
   apiAdminStopQuiz,
   apiAdminDeleteQuiz,
+  apiAdminBulkDeleteQuizzes,
+  apiAdminDeleteAllQuizzes,
+  apiAdminImportAndStartQuiz,
+  apiAdminImportQuizQuestions,
+  apiAdminCopyQuizToBank,
   apiGetCompetition,
   apiGetQuestions,
   apiGetParticipants,
 } from '../../utils/api';
+import {
+  downloadPerQuizTemplate,
+  validateQuizExcelFile,
+} from '../../utils/storage';
+import AiGenerateModal from './AiGenerateModal';
 
 // <input type="datetime-local"> works in the browser's local time (PKT for the admins)
 const toLocalInput = (iso) => {
@@ -44,6 +60,7 @@ const formatWhen = (iso) =>
 
 const STATE_STYLES = {
   LIVE: 'bg-emerald-500/15 text-emerald-600 border-emerald-500/40',
+  AWAITING_QUESTIONS: 'bg-amber-500/15 text-amber-600 border-amber-500/40',
   UPCOMING: 'bg-amber-500/15 text-amber-600 border-amber-500/40',
   ENDED: 'bg-slate-500/15 text-slate-500 border-slate-500/30',
 };
@@ -209,12 +226,16 @@ export default function QuizzesManager({ isDark = true }) {
   const [participants, setParticipants] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
+  const [selectedQuizIds, setSelectedQuizIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [message, setMessage] = useState({ text: '', isError: false });
 
   const [form, setForm] = useState({
     title: '',
+    questionSource: 'bank',
     subject: 'all',
     questionSet: 'all',
+    topicsText: '',
     difficulty: 'All',
     questionCount: 14,
     startNow: false,
@@ -229,6 +250,9 @@ export default function QuizzesManager({ isDark = true }) {
   const [breakdown, setBreakdown] = useState(null);
 
   const [editing, setEditing] = useState(null); // { id, title, startAt, endAt, audience, shuffleQuestions, shuffleOptions }
+  const [validationReportModal, setValidationReportModal] = useState(null); // { quiz, fileName, report }
+  const [importModal, setImportModal] = useState(null); // { quiz, mode: 'start'|'scheduled', fileName, report, extendEndTime, submitting, serverResult, mismatchInfo }
+  const [aiModalQuiz, setAiModalQuiz] = useState(null);
 
   const card = isDark ? 'bg-slate-900/90 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900 shadow-sm';
   const input = isDark
@@ -310,7 +334,12 @@ export default function QuizzesManager({ isDark = true }) {
   const handleCreate = async (e) => {
     e.preventDefault();
     setBreakdown(null);
-    if (!form.startNow && !form.startAt) {
+    const isImport = form.questionSource === 'import';
+    if (isImport && !form.startAt) {
+      flash('Start date & time is required for import-at-start quizzes.', true);
+      return;
+    }
+    if (!isImport && !form.startNow && !form.startAt) {
       flash('Choose a start date & time, or tick "Start immediately".', true);
       return;
     }
@@ -323,13 +352,19 @@ export default function QuizzesManager({ isDark = true }) {
       return;
     }
     setCreating(true);
-    const startIso = form.startNow ? new Date().toISOString() : fromLocalInput(form.startAt);
+    const startIso = !isImport && form.startNow ? new Date().toISOString() : fromLocalInput(form.startAt);
+    const topics = isImport
+      ? form.topicsText.split(',').map((t) => t.trim()).filter(Boolean)
+      : (form.questionSet && form.questionSet !== 'all' ? [form.questionSet] : []);
     const res = await apiAdminCreateQuiz({
       title: form.title,
+      questionSource: form.questionSource,
       subject: form.subject,
-      questionSet: form.questionSet,
+      questionSet: isImport ? (topics[0] || '') : form.questionSet,
+      topics,
       difficulty: form.difficulty,
       questionCount: Number(form.questionCount),
+      plannedQuestionCount: Number(form.questionCount),
       startAt: startIso,
       endAt: fromLocalInput(form.endAt),
       timePerQuestionSeconds: Number(form.timePerQuestionSeconds),
@@ -339,12 +374,127 @@ export default function QuizzesManager({ isDark = true }) {
     });
     setCreating(false);
     if (res.success) {
-      flash(`"${res.quiz?.title}" created. ${form.startNow ? 'It is live now.' : 'Students will be able to join when it starts.'}`);
-      setForm((f) => ({ ...f, title: '', startAt: '', endAt: '', startNow: false }));
+      flash(
+        isImport
+          ? `"${res.quiz?.title}" scheduled (Just-in-time import). Download its template and import questions at start time.`
+          : `"${res.quiz?.title}" created. ${form.startNow ? 'It is live now.' : 'Students will be able to join when it starts.'}`
+      );
+      setForm((f) => ({ ...f, title: '', topicsText: '', startAt: '', endAt: '', startNow: false }));
       load(true);
     } else {
       flash(res.error || 'Failed to create quiz.', true);
       if (res.subjectBreakdown) setBreakdown(res.subjectBreakdown);
+    }
+  };
+
+  // Pure client-side validation (no network call)
+  const handleValidateFileOnly = async (e, quiz) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !quiz) return;
+    try {
+      const report = await validateQuizExcelFile(file, {
+        defaultSubject: quiz.subjectFilter !== 'All Subjects' ? quiz.subjectFilter : '',
+        defaultSet: quiz.topics?.[0] || quiz.questionSet || '',
+        expectedQuizId: quiz.id,
+      });
+      setValidationReportModal({ quiz, fileName: file.name, report });
+    } catch (err) {
+      flash(err?.message || 'Could not parse file.', true);
+    }
+  };
+
+  const openImportDialog = (quiz, mode = 'start') => {
+    if (mode === 'scheduled') {
+      const ok = window.confirm(
+        'Warning: Importing now will store the questions on the server before the quiz starts. Are you sure you want to continue?'
+      );
+      if (!ok) return;
+    }
+    setImportModal({
+      quiz,
+      mode,
+      fileName: '',
+      report: null,
+      parseError: '',
+      extendEndTime: true,
+      submitting: false,
+      serverError: '',
+      mismatchInfo: null,
+    });
+  };
+
+  const handleImportDialogFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !importModal?.quiz) return;
+    const quiz = importModal.quiz;
+    try {
+      const report = await validateQuizExcelFile(file, {
+        defaultSubject: quiz.subjectFilter !== 'All Subjects' ? quiz.subjectFilter : '',
+        defaultSet: quiz.topics?.[0] || quiz.questionSet || '',
+        expectedQuizId: quiz.id,
+      });
+      setImportModal((prev) => prev ? {
+        ...prev,
+        fileName: file.name,
+        report,
+        parseError: '',
+        serverError: '',
+        mismatchInfo: null,
+      } : prev);
+    } catch (err) {
+      setImportModal((prev) => prev ? {
+        ...prev,
+        fileName: file.name,
+        report: null,
+        parseError: err?.message || 'Could not parse Excel/CSV file.',
+      } : prev);
+    }
+  };
+
+  const submitImportDialog = async (allowCountMismatch = false) => {
+    if (!importModal?.quiz || !importModal?.report) return;
+    const { quiz, mode, report, extendEndTime } = importModal;
+    if (report.rejected.length > 0) {
+      setImportModal((prev) => prev ? { ...prev, serverError: 'Fix rejected rows in the file before importing.' } : prev);
+      return;
+    }
+    if (report.validQuestions.length === 0) {
+      setImportModal((prev) => prev ? { ...prev, serverError: 'No valid questions found in the file.' } : prev);
+      return;
+    }
+    setImportModal((prev) => prev ? { ...prev, submitting: true, serverError: '', mismatchInfo: null } : prev);
+    const payload = {
+      questions: report.validQuestions,
+      allowCountMismatch,
+      extendEndTime: mode === 'start' ? Boolean(extendEndTime) : false,
+    };
+    const res = mode === 'start'
+      ? await apiAdminImportAndStartQuiz(quiz.id, payload)
+      : await apiAdminImportQuizQuestions(quiz.id, payload);
+
+    if (res.success) {
+      setImportModal(null);
+      flash(
+        mode === 'start'
+          ? `"${quiz.title}" imported ${res.importedCount} question(s) and is now LIVE.`
+          : `"${quiz.title}" imported ${res.importedCount} question(s). It will open at its scheduled start time.`
+      );
+      load(true);
+    } else if (res.status === 409 && res.expected !== undefined && res.got !== undefined) {
+      setImportModal((prev) => prev ? {
+        ...prev,
+        submitting: false,
+        mismatchInfo: { expected: res.expected, got: res.got },
+        serverError: res.error || `Expected ${res.expected} questions, got ${res.got}.`,
+      } : prev);
+    } else {
+      setImportModal((prev) => prev ? {
+        ...prev,
+        submitting: false,
+        serverError: res.error || 'Import failed.',
+      } : prev);
     }
   };
 
@@ -360,9 +510,67 @@ export default function QuizzesManager({ isDark = true }) {
     }
   };
 
-  const handleDelete = (quiz) => {
+  const handleDelete = async (quiz) => {
     if (!window.confirm(`Delete "${quiz.title}"? Students will no longer see it. Their past attempts and results are kept.`)) return;
-    runAction(quiz.id, () => apiAdminDeleteQuiz(quiz.id), 'Quiz deleted.');
+    setBusyId(quiz.id);
+    const res = await apiAdminDeleteQuiz(quiz.id);
+    setBusyId(null);
+    if (res.success) {
+      setQuizzes((prev) => prev.filter((q) => q.id !== quiz.id));
+      setSelectedQuizIds((prev) => prev.filter((id) => id !== quiz.id));
+      flash('Quiz deleted.');
+      load(true);
+    } else {
+      flash(res.error || 'Failed to delete quiz.', true);
+    }
+  };
+
+  const toggleSelectQuiz = (id) => {
+    setSelectedQuizIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllQuizzes = () => {
+    if (quizzes.length === 0) return;
+    if (selectedQuizIds.length === quizzes.length) {
+      setSelectedQuizIds([]);
+    } else {
+      setSelectedQuizIds(quizzes.map((q) => q.id));
+    }
+  };
+
+  const handleBulkDeleteQuizzes = async () => {
+    if (selectedQuizIds.length === 0) return;
+    if (!window.confirm(`Delete ${selectedQuizIds.length} selected quiz(zes)? Students' past attempts and results are kept.`)) return;
+    setBulkDeleting(true);
+    const res = await apiAdminBulkDeleteQuizzes(selectedQuizIds);
+    setBulkDeleting(false);
+    if (res.success) {
+      const idSet = new Set(selectedQuizIds);
+      setQuizzes((prev) => prev.filter((q) => !idSet.has(q.id)));
+      setSelectedQuizIds([]);
+      flash(`Deleted ${res.removed ?? idSet.size} quiz(zes).`);
+      load(true);
+    } else {
+      flash(res.error || 'Failed to delete selected quizzes.', true);
+    }
+  };
+
+  const handleDeleteAllQuizzes = async () => {
+    if (quizzes.length === 0) return;
+    if (!window.confirm(`Delete ALL ${quizzes.length} quizzes? Students will no longer see any of them. Their past attempts and results are kept.`)) return;
+    setBulkDeleting(true);
+    const res = await apiAdminDeleteAllQuizzes();
+    setBulkDeleting(false);
+    if (res.success) {
+      setQuizzes([]);
+      setSelectedQuizIds([]);
+      flash(`Deleted all ${res.removed ?? ''} quizzes.`);
+      load(true);
+    } else {
+      flash(res.error || 'Failed to delete all quizzes.', true);
+    }
   };
 
   const handleSaveEdit = async () => {
@@ -384,6 +592,7 @@ export default function QuizzesManager({ isDark = true }) {
 
   const counts = {
     LIVE: quizzes.filter((q) => q.state === 'LIVE').length,
+    AWAITING_QUESTIONS: quizzes.filter((q) => q.state === 'AWAITING_QUESTIONS').length,
     UPCOMING: quizzes.filter((q) => q.state === 'UPCOMING').length,
     ENDED: quizzes.filter((q) => q.state === 'ENDED').length,
   };
@@ -396,11 +605,14 @@ export default function QuizzesManager({ isDark = true }) {
           <span>Quizzes</span>
         </h1>
         <p className={`text-xs sm:text-sm mt-1 ${muted}`}>
-          Create as many quizzes as you need and assign each one to all students, a batch, or specific students. Assigned students
+          Create bank-based or just-in-time import quizzes and assign each one to all students, a batch, or specific students. Assigned students
           can take a quiz once while it is live, and need your approval (Retake Permissions tab) to retake it or take one they missed.
         </p>
         <div className="flex flex-wrap gap-2 mt-3 text-[11px] font-bold">
           <span className={`px-2.5 py-1 rounded-full border ${STATE_STYLES.LIVE}`}>{counts.LIVE} Live</span>
+          {counts.AWAITING_QUESTIONS > 0 && (
+            <span className={`px-2.5 py-1 rounded-full border ${STATE_STYLES.AWAITING_QUESTIONS}`}>{counts.AWAITING_QUESTIONS} Awaiting Questions</span>
+          )}
           <span className={`px-2.5 py-1 rounded-full border ${STATE_STYLES.UPCOMING}`}>{counts.UPCOMING} Upcoming</span>
           <span className={`px-2.5 py-1 rounded-full border ${STATE_STYLES.ENDED}`}>{counts.ENDED} Ended</span>
         </div>
@@ -417,10 +629,37 @@ export default function QuizzesManager({ isDark = true }) {
 
       {/* Create quiz */}
       <form onSubmit={handleCreate} className={`p-5 rounded-2xl border space-y-4 ${card}`}>
-        <h2 className="font-heading font-bold text-sm flex items-center gap-2">
-          <PlusCircle className="w-4 h-4 text-blue-500" />
-          <span>Create New Quiz</span>
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-heading font-bold text-sm flex items-center gap-2">
+            <PlusCircle className="w-4 h-4 text-blue-500" />
+            <span>Create New Quiz</span>
+          </h2>
+          <div className={`inline-flex p-1 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
+            <button
+              type="button"
+              onClick={() => setForm((f) => ({ ...f, questionSource: 'bank' }))}
+              className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
+                form.questionSource === 'bank' ? 'bg-blue-600 text-white' : muted
+              }`}
+            >
+              From Question Bank
+            </button>
+            <button
+              type="button"
+              onClick={() => setForm((f) => ({ ...f, questionSource: 'import', startNow: false }))}
+              className={`px-3 py-1 rounded-lg cursor-pointer transition-colors ${
+                form.questionSource === 'import' ? 'bg-purple-600 text-white' : muted
+              }`}
+            >
+              Just-in-time Import (at start)
+            </button>
+          </div>
+        </div>
+        {form.questionSource === 'import' && (
+          <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-purple-950/20 border-purple-500/30 text-purple-200' : 'bg-purple-50 border-purple-200 text-purple-900'}`}>
+            Questions will <strong>not</strong> be stored on the server when creating this quiz. Download its Excel template, prepare questions offline, and use <strong>Import &amp; Start</strong> when it is time to begin.
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <label className="sm:col-span-2 space-y-1">
             <span className={`text-[11px] font-bold uppercase ${muted}`}>Title</span>
@@ -435,7 +674,9 @@ export default function QuizzesManager({ isDark = true }) {
             />
           </label>
           <label className="space-y-1">
-            <span className={`text-[11px] font-bold uppercase ${muted}`}>Questions (Avail: {matchingQuestionsCount})</span>
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>
+              {form.questionSource === 'import' ? 'Planned Questions (1-200)' : `Questions (Avail: ${matchingQuestionsCount})`}
+            </span>
             <input
               type="number"
               min={1}
@@ -470,19 +711,32 @@ export default function QuizzesManager({ isDark = true }) {
               ))}
             </select>
           </label>
-          <label className="space-y-1">
-            <span className={`text-[11px] font-bold uppercase ${muted}`}>Set / Topic / Date</span>
-            <select
-              value={form.questionSet}
-              onChange={(e) => setForm({ ...form, questionSet: e.target.value })}
-              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
-            >
-              <option value="all">All Sets / Topics</option>
-              {setTopicOptions.map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-          </label>
+          {form.questionSource === 'import' ? (
+            <label className="space-y-1">
+              <span className={`text-[11px] font-bold uppercase ${muted}`}>Topics (comma separated)</span>
+              <input
+                type="text"
+                placeholder="e.g. SQL Injection, XSS"
+                value={form.topicsText}
+                onChange={(e) => setForm({ ...form, topicsText: e.target.value })}
+                className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
+              />
+            </label>
+          ) : (
+            <label className="space-y-1">
+              <span className={`text-[11px] font-bold uppercase ${muted}`}>Set / Topic / Date</span>
+              <select
+                value={form.questionSet}
+                onChange={(e) => setForm({ ...form, questionSet: e.target.value })}
+                className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
+              >
+                <option value="all">All Sets / Topics</option>
+                {setTopicOptions.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="space-y-1">
             <span className={`text-[11px] font-bold uppercase ${muted}`}>Difficulty Level</span>
             <select
@@ -497,13 +751,16 @@ export default function QuizzesManager({ isDark = true }) {
             </select>
           </label>
           <label className="space-y-1">
-            <span className={`text-[11px] font-bold uppercase ${muted}`}>Starts at</span>
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>
+              Starts at {form.questionSource === 'import' ? '*' : ''}
+            </span>
             <input
               type="datetime-local"
-              disabled={form.startNow}
+              required={form.questionSource === 'import'}
+              disabled={form.questionSource === 'bank' && form.startNow}
               value={form.startAt}
               onChange={(e) => setForm({ ...form, startAt: e.target.value })}
-              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input} ${form.startNow ? 'opacity-50' : ''}`}
+              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input} ${form.questionSource === 'bank' && form.startNow ? 'opacity-50' : ''}`}
             />
           </label>
           <label className="space-y-1">
@@ -515,15 +772,17 @@ export default function QuizzesManager({ isDark = true }) {
               className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
             />
           </label>
-          <label className="sm:col-span-2 flex items-center gap-2 text-sm cursor-pointer self-end pb-2.5">
-            <input
-              type="checkbox"
-              checked={form.startNow}
-              onChange={(e) => setForm({ ...form, startNow: e.target.checked })}
-              className="w-4 h-4 accent-blue-600"
-            />
-            <span>Start immediately</span>
-          </label>
+          {form.questionSource === 'bank' && (
+            <label className="sm:col-span-2 flex items-center gap-2 text-sm cursor-pointer self-end pb-2.5">
+              <input
+                type="checkbox"
+                checked={form.startNow}
+                onChange={(e) => setForm({ ...form, startNow: e.target.checked })}
+                className="w-4 h-4 accent-blue-600"
+              />
+              <span>Start immediately</span>
+            </label>
+          )}
         </div>
         <div className={`p-3 rounded-xl border space-y-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
           <div className={`text-[11px] font-bold uppercase flex items-center gap-1.5 ${muted}`}>
@@ -592,19 +851,56 @@ export default function QuizzesManager({ isDark = true }) {
 
       {/* Quiz list */}
       <div className={`p-5 rounded-2xl border space-y-4 ${card}`}>
-        <div className="flex items-center justify-between">
-          <h2 className="font-heading font-bold text-sm flex items-center gap-2">
-            <ListChecks className="w-4 h-4 text-blue-500" />
-            <span>All Quizzes ({quizzes.length})</span>
-          </h2>
-          <button
-            type="button"
-            onClick={() => load()}
-            className={`p-2 rounded-lg cursor-pointer ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
-            title="Refresh"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            {quizzes.length > 0 && (
+              <input
+                type="checkbox"
+                checked={quizzes.length > 0 && selectedQuizIds.length === quizzes.length}
+                onChange={toggleSelectAllQuizzes}
+                aria-label="Select all quizzes"
+                title="Select / Deselect All Quizzes"
+                className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+              />
+            )}
+            <h2 className="font-heading font-bold text-sm flex items-center gap-2">
+              <ListChecks className="w-4 h-4 text-blue-500" />
+              <span>All Quizzes ({quizzes.length})</span>
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedQuizIds.length > 0 && (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDeleteQuizzes}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{bulkDeleting ? 'Deleting…' : `Delete Selected (${selectedQuizIds.length})`}</span>
+              </button>
+            )}
+            {quizzes.length > 0 && (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleDeleteAllQuizzes}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-60 text-rose-500 border border-rose-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                title="Delete all quizzes"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{bulkDeleting ? 'Deleting…' : `Delete All (${quizzes.length})`}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => load()}
+              className={`p-2 rounded-lg cursor-pointer ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
+              title="Refresh"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         {!loading && quizzes.length === 0 && <p className={`text-sm ${muted}`}>No quizzes yet. Create the first one above.</p>}
@@ -613,11 +909,24 @@ export default function QuizzesManager({ isDark = true }) {
           {quizzes.map((quiz) => {
             const isEditing = editing?.id === quiz.id;
             const busy = busyId === quiz.id;
+            const isSelected = selectedQuizIds.includes(quiz.id);
             return (
-              <div key={quiz.id} className={`p-4 rounded-xl border space-y-3 ${isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'}`}>
+              <div key={quiz.id} className={`p-4 rounded-xl border space-y-3 ${
+                isSelected
+                  ? isDark ? 'border-rose-500/50 bg-rose-950/20' : 'border-rose-300 bg-rose-50/50'
+                  : isDark ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'
+              }`}>
                 {!isEditing ? (
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectQuiz(quiz.id)}
+                        aria-label={`Select ${quiz.title}`}
+                        className="mt-1 w-4 h-4 rounded accent-rose-600 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-heading font-bold text-sm">{quiz.title}</span>
                         <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black ${STATE_STYLES[quiz.state] || ''}`}>
@@ -663,8 +972,72 @@ export default function QuizzesManager({ isDark = true }) {
                         </span>
                       </div>
                     </div>
+                    </div>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {quiz.state !== 'LIVE' && (
+                      {quiz.questionSource === 'import' && !quiz.hasQuestions && quiz.state !== 'ENDED' && (() => {
+                        const startMs = quiz.startAt ? new Date(quiz.startAt).getTime() : null;
+                        const canImportAndStart = !startMs || Date.now() >= (startMs - 30 * 60 * 1000);
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => downloadPerQuizTemplate(quiz)}
+                              className="px-2.5 py-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border border-blue-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                              title="Download per-quiz Excel template"
+                            >
+                              <Download className="w-3.5 h-3.5" /> Download template
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAiModalQuiz(quiz)}
+                              className="px-2.5 py-1.5 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 border border-purple-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                              title="Generate questions with AI and download as Excel"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" /> Generate with AI
+                            </button>
+                            <label className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer">
+                              <FileCheck2 className="w-3.5 h-3.5" /> Validate file
+                              <input
+                                type="file"
+                                accept=".xlsx,.xls,.csv"
+                                onChange={(e) => handleValidateFileOnly(e, quiz)}
+                                className="hidden"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              disabled={!canImportAndStart || busy}
+                              onClick={() => openImportDialog(quiz, 'start')}
+                              title={canImportAndStart ? 'Import questions and start quiz now' : 'Enabled 30 minutes before startAt'}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Upload className="w-3.5 h-3.5" /> Import &amp; Start
+                            </button>
+                            {quiz.state === 'UPCOMING' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => openImportDialog(quiz, 'scheduled')}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-bold cursor-pointer"
+                                title="Import questions now and start automatically at start time"
+                              >
+                                Import now, start at start time
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
+                      {quiz.questionSource === 'import' && quiz.state === 'ENDED' && quiz.hasQuestions && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => runAction(quiz.id, () => apiAdminCopyQuizToBank(quiz.id), 'Quiz questions copied to Question Bank.')}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <CopyPlus className="w-3.5 h-3.5" /> Copy questions to bank
+                        </button>
+                      )}
+                      {quiz.state !== 'LIVE' && (quiz.questionSource !== 'import' || quiz.hasQuestions) && (
                         <button
                           type="button"
                           disabled={busy}
@@ -796,6 +1169,204 @@ export default function QuizzesManager({ isDark = true }) {
           })}
         </div>
       </div>
+
+      {/* Browser-only File Validation Report Modal */}
+      {validationReportModal && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className={`w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border p-5 sm:p-6 shadow-2xl space-y-4 ${card}`}>
+            <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="w-5 h-5 text-amber-400" />
+                <div>
+                  <h3 className="font-heading font-black text-base">Local File Validation Report</h3>
+                  <p className={`text-xs ${muted}`}>{validationReportModal.fileName} • Checked in browser (no upload)</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setValidationReportModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const r = validationReportModal.report;
+              const expected = validationReportModal.quiz.plannedQuestionCount || validationReportModal.quiz.questionCount;
+              return (
+                <div className="space-y-3 text-xs">
+                  {r.quizIdMismatch && (
+                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-500 font-bold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>Quiz ID mismatch: file meta says "{r.fileQuizId}", expected "{validationReportModal.quiz.id}".</span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <span className={muted}>Valid Rows</span>
+                      <div className="text-lg font-mono font-black text-emerald-500">{r.validQuestions.length}</div>
+                    </div>
+                    <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <span className={muted}>Planned</span>
+                      <div className="text-lg font-mono font-black">{expected}</div>
+                    </div>
+                    <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <span className={muted}>Rejected</span>
+                      <div className="text-lg font-mono font-black text-rose-500">{r.rejected.length}</div>
+                    </div>
+                    <div className={`p-3 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                      <span className={muted}>Duplicates</span>
+                      <div className="text-lg font-mono font-black text-amber-500">{r.duplicatesCount}</div>
+                    </div>
+                  </div>
+                  {r.rejected.length > 0 && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 space-y-1">
+                      <div className="font-bold">Rejected Rows ({r.rejected.length}):</div>
+                      <ul className="list-disc pl-4 font-mono space-y-0.5 max-h-40 overflow-y-auto">
+                        {r.rejected.map((rej, idx) => (
+                          <li key={idx}>Row {rej.row}: {rej.reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {r.duplicateRows.length > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 space-y-1">
+                      <div className="font-bold">Duplicate Statements inside File ({r.duplicateRows.length}):</div>
+                      <ul className="list-disc pl-4 font-mono space-y-0.5 max-h-32 overflow-y-auto">
+                        {r.duplicateRows.map((d, idx) => (
+                          <li key={idx}>Row {d.row}: {d.question}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Import & Start / Scheduled Import Modal */}
+      {importModal && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className={`w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border p-5 sm:p-6 shadow-2xl space-y-4 ${card}`}>
+            <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-emerald-500" />
+                <div>
+                  <h3 className="font-heading font-black text-base">
+                    {importModal.mode === 'start' ? 'Import Questions & Start Quiz' : 'Import Questions (Start at Scheduled Time)'}
+                  </h3>
+                  <p className={`text-xs ${muted}`}>{importModal.quiz.title} • Planned: {importModal.quiz.plannedQuestionCount || importModal.quiz.questionCount} questions</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setImportModal(null)} className="text-slate-400 hover:text-white cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <label className={`flex flex-col items-center justify-center p-5 rounded-xl border-2 border-dashed cursor-pointer transition-colors ${
+                isDark ? 'border-slate-700 hover:border-emerald-500 bg-slate-950/40' : 'border-slate-300 hover:border-emerald-500 bg-slate-50'
+              }`}>
+                <Upload className="w-6 h-6 text-emerald-500 mb-1.5" />
+                <span className="text-xs font-bold">{importModal.fileName || 'Click to choose Excel (.xlsx / .xls) or CSV file'}</span>
+                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportDialogFile} className="hidden" />
+              </label>
+
+              {importModal.parseError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-bold">
+                  {importModal.parseError}
+                </div>
+              )}
+
+              {importModal.report && (
+                <div className="space-y-2.5 text-xs">
+                  {importModal.report.quizIdMismatch && (
+                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-500 font-bold">
+                      Warning: This file's meta quizId ("{importModal.report.fileQuizId}") does not match "{importModal.quiz.id}".
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-3 font-bold">
+                    <span className="text-emerald-500">Valid: {importModal.report.validQuestions.length}</span>
+                    <span className={muted}>Planned: {importModal.quiz.plannedQuestionCount || importModal.quiz.questionCount}</span>
+                    <span className={importModal.report.rejected.length ? 'text-rose-500' : muted}>Rejected: {importModal.report.rejected.length}</span>
+                    <span className={importModal.report.duplicatesCount ? 'text-amber-500' : muted}>Duplicates: {importModal.report.duplicatesCount}</span>
+                  </div>
+                  {importModal.report.rejected.length > 0 && (
+                    <ul className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 list-disc pl-6 font-mono space-y-0.5 max-h-36 overflow-y-auto">
+                      {importModal.report.rejected.map((rej, idx) => (
+                        <li key={idx}>Row {rej.row}: {rej.reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {importModal.mode === 'start' && (
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={importModal.extendEndTime}
+                    onChange={(e) => setImportModal((prev) => prev ? { ...prev, extendEndTime: e.target.checked } : prev)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  <span>Extend end time by the delay (if starting after scheduled start time)</span>
+                </label>
+              )}
+
+              {importModal.serverError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-bold space-y-2">
+                  <div>{importModal.serverError}</div>
+                  {importModal.mismatchInfo && (
+                    <button
+                      type="button"
+                      disabled={importModal.submitting}
+                      onClick={() => submitImportDialog(true)}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Start with {importModal.mismatchInfo.got} questions
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setImportModal(null)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'}`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!importModal.report || importModal.report.rejected.length > 0 || importModal.report.validQuestions.length === 0 || importModal.submitting}
+                  onClick={() => submitImportDialog(false)}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {importModal.submitting
+                    ? 'Importing…'
+                    : importModal.mode === 'start'
+                      ? 'Import & Start now'
+                      : 'Import questions'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Generate with AI Modal */}
+      <AiGenerateModal
+        isOpen={Boolean(aiModalQuiz)}
+        onClose={() => setAiModalQuiz(null)}
+        isDark={isDark}
+        initialSubject={aiModalQuiz?.subjectFilter || ''}
+        initialTopics={aiModalQuiz?.topics || []}
+        initialDifficulty={aiModalQuiz?.difficultyFilter || 'Moderate'}
+        initialCount={aiModalQuiz?.plannedQuestionCount || aiModalQuiz?.questionCount || 10}
+        quizId={aiModalQuiz?.id || ''}
+        quizTitle={aiModalQuiz?.title || ''}
+        subjects={subjectsCatalog}
+      />
     </div>
   );
 }

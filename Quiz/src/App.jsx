@@ -22,11 +22,10 @@ import {
   getStoredParticipants,
   getStoredTheme,
   setStoredTheme,
-  saveStoredQuestions,
   getAdminAuth,
   getLoggedInStudent
 } from './utils/storage';
-import { apiGetCompetition, apiGetParticipants, apiGetQuestions } from './utils/api';
+import { apiGetCompetition, apiGetParticipants } from './utils/api';
 import { LogIn } from 'lucide-react';
 
 class ErrorBoundary extends React.Component {
@@ -101,10 +100,9 @@ export default function App() {
     let isMounted = true;
     const fetchCentralData = async () => {
       try {
-        const [compData, candidates, serverQuestions] = await Promise.all([
+        const [compData, candidates] = await Promise.all([
           apiGetCompetition(),
           apiGetParticipants(),
-          apiGetQuestions()
         ]);
         if (!isMounted) return;
         if (compData) {
@@ -115,9 +113,6 @@ export default function App() {
         }
         if (candidates && Array.isArray(candidates)) {
           setParticipants(candidates);
-        }
-        if (Array.isArray(serverQuestions)) {
-          saveStoredQuestions(serverQuestions);
         }
       } catch {}
     };
