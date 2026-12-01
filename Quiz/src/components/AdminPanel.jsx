@@ -196,6 +196,9 @@ export default function AdminPanel({
     return rule.some((p) => can(p));
   }
 
+  // null = unknown, otherwise { cloudSync, serverless, changesPersist } from the server
+  const [storageStatus, setStorageStatus] = useState(null);
+
   // Keep the admin's permissions current (the super admin can change or disable a sub-admin at any time)
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -204,6 +207,7 @@ export default function AdminPanel({
       const res = await apiGetAdminMe();
       if (cancelled) return;
       if (res.success) {
+        if (res.storage) setStorageStatus(res.storage);
         setAdminProfileState(getAdminProfile());
       } else if (res.accountDisabled) {
         setAdminProfile(null);
@@ -2836,7 +2840,22 @@ export default function AdminPanel({
 
         {/* MAIN CONTENT WORKSPACE VIEWPORT */}
         <main className={`flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 flex flex-col space-y-6 ${isDark ? 'bg-[#070b14]' : 'bg-slate-50/70'}`}>
-          
+
+          {/* Server storage is temporary: deletes / new questions will not stick */}
+          {storageStatus && storageStatus.changesPersist === false && (
+            <div className="p-4 rounded-2xl border-2 border-rose-500 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-xs sm:text-sm shrink-0 space-y-1">
+              <div className="font-heading font-black text-sm">⚠ Changes are NOT being saved permanently</div>
+              <div>
+                The server has no cloud database connection (Supabase sync is off). Deleting or adding subjects,
+                questions, quizzes or students may look done, then come back or disappear on the next request.
+              </div>
+              <div className="font-semibold">
+                Fix: in Vercel → Project → Settings → Environment Variables, set SUPABASE_URL and
+                SUPABASE_SERVICE_ROLE_KEY (the service_role key from Supabase → Project Settings → API), then redeploy.
+              </div>
+            </div>
+          )}
+
           {/* Top Saved Changes / Approval Banner Notification */}
           {saveAlert && (
             <div className={`p-4 rounded-2xl border text-xs sm:text-sm flex items-center justify-between shadow-xl animate-fadeIn shrink-0 ${

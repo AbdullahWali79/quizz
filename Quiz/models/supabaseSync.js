@@ -5,15 +5,14 @@ import { createClient } from '@supabase/supabase-js';
 // Tables including app_state_backup, competition_settings, participants, questions, quiz_attempts,
 // scoring_events, results, and buzzer_events store sensitive credentials, answers, and PII and MUST NEVER
 // receive anon/public RLS policies. Only the server service role (which bypasses RLS) may access them.
-const SUPABASE_URL = process.env.SUPABASE_URL || '';
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-
 let supabaseClient = null;
 let warnedMissingSupabaseConfig = false;
 
 export function getSupabaseServerClient() {
   if (supabaseClient) return supabaseClient;
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+  const supabaseUrl = process.env.SUPABASE_URL || '';
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  if (!supabaseUrl || !serviceRoleKey) {
     if (!warnedMissingSupabaseConfig) {
       warnedMissingSupabaseConfig = true;
       console.warn('⚠️ Supabase cloud sync disabled: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server (anon/publishable keys are not permitted).');
@@ -21,7 +20,7 @@ export function getSupabaseServerClient() {
     return null;
   }
   try {
-    supabaseClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    supabaseClient = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false }
     });
   } catch (err) {

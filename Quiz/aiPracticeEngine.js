@@ -240,7 +240,10 @@ async function callGeminiWithKey(prompt, rawKey) {
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiKey,
+        },
         body: bodyPayload,
         signal: AbortSignal.timeout(10000)
       });

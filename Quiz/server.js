@@ -1,3 +1,4 @@
+import './utils/loadLocalEnv.js';
 import express from 'express';
 import cors from 'cors';
 import fs from 'fs';
@@ -1873,6 +1874,13 @@ app.get('/api/admin/me', requireAdmin, (req, res) => {
     },
     permissionCatalog: ADMIN_PERMISSIONS,
     defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
+    // On Vercel every server instance has its own temporary copy of the database. Without
+    // Supabase cloud sync, changes (deletes, new questions, attempts) are lost or come back.
+    storage: {
+      cloudSync: Boolean(getSupabaseServerClient()),
+      serverless: Boolean(process.env.VERCEL),
+      changesPersist: Boolean(getSupabaseServerClient()) || !process.env.VERCEL,
+    },
   });
 });
 
@@ -9327,19 +9335,30 @@ function extractJsonPayload(rawText) {
   return JSON.parse(cleaned);
 }
 
+function normalizePastedApiKey(raw) {
+  let k = String(raw || '').trim();
+  if (k.startsWith('[') && k.endsWith(']')) {
+    k = k.slice(1, -1).trim();
+  }
+  if ((k.startsWith('"') && k.endsWith('"')) || (k.startsWith("'") && k.endsWith("'"))) {
+    k = k.slice(1, -1).trim();
+  }
+  return k;
+}
+
 async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt }) {
   const cleanProvider = String(provider || 'gemini').toLowerCase().trim();
   const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider] || '').trim();
-  const cleanKey = String(apiKey || '').trim();
+  const cleanKey = normalizePastedApiKey(apiKey);
   if (!cleanKey) throw new Error('API key is missing.');
 
   if (cleanProvider === 'gemini') {
-    const isVertexKey = cleanKey.startsWith('AQ.');
+    const isAqKey = cleanKey.startsWith('AQ.');
     const modelId = cleanModel || 'gemini-2.5-flash';
-    const endpoints = isVertexKey
+    const endpoints = isAqKey
       ? [
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
         ]
       : [
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -9355,7 +9374,10 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
     for (const url of endpoints) {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey,
+        },
         body,
         signal: AbortSignal.timeout(30000),
       });
