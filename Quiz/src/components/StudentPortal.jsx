@@ -119,6 +119,7 @@ import {
   playDisqualificationSiren,
   startContinuousExamBeep,
   stopContinuousExamBeep,
+  unlockExamAudio,
 } from '../utils/soundEffects';
 import mascotSkyImg from '../assets/mascot-sky.jpg';
 import StudentQuizList from './StudentQuizList';
@@ -151,6 +152,16 @@ export default function StudentPortal({
       setCurrentUser(getLoggedInStudent());
     }
   }, [isOpen]);
+
+  // Isolate logged-in Student Portal from public-landing CSS overrides while keeping Student Theme clean
+  useEffect(() => {
+    if (isOpen && currentUser) {
+      document.body.classList.add('student-mode');
+    } else {
+      document.body.classList.remove('student-mode');
+    }
+    return () => document.body.classList.remove('student-mode');
+  }, [isOpen, currentUser]);
 
   const handleToggleThemeClick = () => {
     if (onToggleTheme) {
@@ -208,10 +219,15 @@ export default function StudentPortal({
   const [selectedAttemptForView, setSelectedAttemptForView] = useState(null);
   const [showTranscriptModal, setShowTranscriptModal] = useState(false);
   const [retakePermissionInfo, setRetakePermissionInfo] = useState({ hasPermission: false, permission: null });
+  const [isFinalizingQuiz, setIsFinalizingQuiz] = useState(false);
+  const [showFinishConfirmModal, setShowFinishConfirmModal] = useState(false);
+  const showFinishConfirmRef = useRef(false);
+  const pendingLastQuestionActionRef = useRef(null);
   const activeQuizAttemptRef = useRef(null);
   activeQuizAttemptRef.current = activeQuizAttempt;
   const submitQueueRef = useRef(Promise.resolve());
   const answeredQuestionIdsRef = useRef(new Set());
+  const recordedAnswersRef = useRef([]);
   // Tracks the stepKey (`${qIndex}:${qId}`) of the question currently being processed.
   // Lets the timer auto-advance verify it's firing for the same step it captured.
   const processingStepKeyRef = useRef(null);
@@ -499,11 +515,14 @@ export default function StudentPortal({
     };
   }, []);
 
-  // Full Screen Request Helper
+  // Full Screen Request Helper (supports desktop & mobile Android/WebKit browsers)
   const requestFullScreen = async () => {
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
+      const docEl = document.documentElement;
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+      if (!fsEl && req) {
+        await Promise.resolve(req.call(docEl));
         setIsFullScreen(true);
       }
     } catch {}
@@ -511,8 +530,10 @@ export default function StudentPortal({
 
   const exitFullScreen = async () => {
     try {
-      if (document.fullscreenElement && document.exitFullscreen) {
-        await document.exitFullscreen();
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (fsEl && exit) {
+        await Promise.resolve(exit.call(document));
         setIsFullScreen(false);
       }
     } catch {}
@@ -597,10 +618,16 @@ export default function StudentPortal({
     };
 
     const handleFullscreenChange = () => {
-      const inFull = !!document.fullscreenElement;
+      const inFull = !!(document.fullscreenElement || document.webkitFullscreenElement);
       setIsFullScreen(inFull);
       if (!inFull && activeQuizAttemptRef.current && !quizEndingRef.current && !examLockRef.current?.locked) {
         reportSwitch("Full-screen lockdown mode exited during LIVE quiz attempt!", "FULLSCREEN_EXIT");
+      }
+    };
+
+    const handlePageHide = () => {
+      if (activeQuizAttemptRef.current && !quizEndingRef.current && !examLockRef.current?.locked) {
+        reportSwitch("Left or minimized the exam page during LIVE quiz attempt!", "PAGE_HIDE");
       }
     };
 
@@ -645,7 +672,9 @@ export default function StudentPortal({
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("pagehide", handlePageHide);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
     window.addEventListener("keydown", handleKeyBlock, true);
     window.addEventListener("keypress", handleKeyBlock, true);
     window.addEventListener("keyup", handleKeyBlock, true);
@@ -657,7 +686,9 @@ export default function StudentPortal({
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("pagehide", handlePageHide);
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
       window.removeEventListener("keydown", handleKeyBlock, true);
       window.removeEventListener("keypress", handleKeyBlock, true);
       window.removeEventListener("keyup", handleKeyBlock, true);
@@ -1047,7 +1078,7 @@ export default function StudentPortal({
     const timerStepKey = q ? `${currentQIndex}:${q.id}` : null;
 
     const timer = setInterval(() => {
-      if (examLockRef.current?.locked) return;
+      if (examLockRef.current?.locked || showFinishConfirmRef.current) return;
       remaining -= 1;
       if (remaining <= 0) {
         clearInterval(timer);
@@ -1287,7 +1318,8 @@ export default function StudentPortal({
 
   const confirmQuizRulesAndStart = () => {
     if (!quizRulesAccepted) return;
-    // Request full screen inside the click itself (browsers only allow it during a user gesture)
+    // Unlock audio & request fullscreen inside the user gesture (critical for iOS Safari & Android Chrome)
+    unlockExamAudio();
     requestFullScreen();
     setShowQuizRulesModal(false);
     handleStartAttempt(pendingQuizRound, pendingQuizId);
@@ -1305,8 +1337,13 @@ export default function StudentPortal({
     examLockRef.current = null;
     stopContinuousExamBeep();
     quizEndingRef.current = false;
+    setIsFinalizingQuiz(false);
+    setShowFinishConfirmModal(false);
+    showFinishConfirmRef.current = false;
+    pendingLastQuestionActionRef.current = null;
     submitQueueRef.current = Promise.resolve();
     answeredQuestionIdsRef.current = new Set();
+    recordedAnswersRef.current = [];
     processingStepKeyRef.current = null;
     finishingAttemptRef.current = false;
     localScoreRef.current = 0;
@@ -1469,21 +1506,85 @@ export default function StudentPortal({
     setSelectedOption(idx);
   };
 
+  const openFinishConfirmation = (pendingAction = { type: 'early_finish' }) => {
+    pendingLastQuestionActionRef.current = pendingAction;
+    showFinishConfirmRef.current = true;
+    setShowFinishConfirmModal(true);
+  };
+
+  const cancelFinishConfirmation = () => {
+    pendingLastQuestionActionRef.current = null;
+    showFinishConfirmRef.current = false;
+    setShowFinishConfirmModal(false);
+  };
+
+  const confirmAndFinalizeQuiz = async () => {
+    const pending = pendingLastQuestionActionRef.current;
+    pendingLastQuestionActionRef.current = null;
+    showFinishConfirmRef.current = false;
+    setShowFinishConfirmModal(false);
+
+    if (pending && pending.questionId && !answeredQuestionIdsRef.current.has(pending.stepKey)) {
+      answeredQuestionIdsRef.current.add(pending.stepKey);
+      processingStepKeyRef.current = pending.stepKey;
+      if (pending.type === 'skip') {
+        if (!recordedAnswersRef.current.some((a) => a.questionId === pending.questionId)) {
+          recordedAnswersRef.current = [
+            ...recordedAnswersRef.current,
+            { questionId: pending.questionId, selectedOptionIndex: null, isSkipped: true },
+          ];
+        }
+        skippedCountRef.current += 1;
+        setSkippedAnswersCount((prev) => prev + 1);
+      } else if (pending.type === 'submit') {
+        if (!recordedAnswersRef.current.some((a) => a.questionId === pending.questionId)) {
+          recordedAnswersRef.current = [
+            ...recordedAnswersRef.current,
+            { questionId: pending.questionId, selectedOptionIndex: pending.chosenOption, isSkipped: false },
+          ];
+        }
+      }
+    }
+
+    quizEndingRef.current = true;
+    await exitFullScreen();
+    await handleFinishAttempt(false);
+  };
+
   const handleSubmitAnswer = async () => {
     if (selectedOption === null || !activeQuizAttempt || isSubmittingAnswer || finishingAttemptRef.current) return;
     const currentQ = activeQuizAttempt.questions[currentQIndex];
     const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
     if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
 
-    // Claim this step — prevents timer auto-advance from double-firing
-    answeredQuestionIdsRef.current.add(stepKey);
-    processingStepKeyRef.current = stepKey;
-
     const attemptId = activeQuizAttempt.id;
     const questionId = currentQ.id;
     const chosenOption = selectedOption;
     const timeSpent = (activeQuizAttempt.timeLimitSeconds || 15) - quizTimeRemaining;
     const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
+
+    // On the last question, ask student to confirm finalizing (so they can review if time remains)
+    if (isLastQuestion) {
+      openFinishConfirmation({
+        type: 'submit',
+        questionId,
+        chosenOption,
+        stepKey,
+      });
+      return;
+    }
+
+    // Claim this step — prevents timer auto-advance from double-firing
+    answeredQuestionIdsRef.current.add(stepKey);
+    processingStepKeyRef.current = stepKey;
+
+    // Record answer locally so /api/quiz/finish can reconcile all answers atomically even across serverless instances
+    if (!recordedAnswersRef.current.some((a) => a.questionId === questionId)) {
+      recordedAnswersRef.current = [
+        ...recordedAnswersRef.current,
+        { questionId, selectedOptionIndex: chosenOption, isSkipped: false },
+      ];
+    }
 
     const submitTask = async () => {
       let res = await apiSubmitQuizAnswer(attemptId, questionId, chosenOption, timeSpent);
@@ -1493,7 +1594,7 @@ export default function StudentPortal({
 
       if (res && res.success) {
         if (res.isCorrect) {
-          const pts = res.pointsAwarded || 10;
+          const pts = res.pointsAwarded || 1;
           localScoreRef.current += pts;
           correctCountRef.current += 1;
           setLocalScore((prev) => prev + pts);
@@ -1510,23 +1611,11 @@ export default function StudentPortal({
       return res;
     };
 
-    if (!isLastQuestion) {
-      // Advance UI immediately on button press while persisting the answer in the background queue
-      setSelectedOption(null);
-      setCurrentQIndex((prev) => prev + 1);
-      setQuizTimeRemaining(activeQuizAttempt.timeLimitSeconds || 15);
-      enqueueQuizSubmission(submitTask);
-      return;
-    }
-
-    // Last question: wait for all queued submissions so every answer is recorded before finishing
-    setIsSubmittingAnswer(true);
-    try {
-      await enqueueQuizSubmission(submitTask);
-    } catch {} finally {
-      setIsSubmittingAnswer(false);
-    }
-    await handleFinishAttempt(false);
+    // Advance UI immediately on button press while persisting the answer in the background queue
+    setSelectedOption(null);
+    setCurrentQIndex((prev) => prev + 1);
+    setQuizTimeRemaining(activeQuizAttempt.timeLimitSeconds || 15);
+    enqueueQuizSubmission(submitTask);
   };
 
   // timerStepKey: passed by the timer to verify it's auto-advancing the same question it started on.
@@ -1536,19 +1625,35 @@ export default function StudentPortal({
     const currentQ = activeQuizAttempt.questions[currentQIndex];
     const stepKey = currentQ ? `${currentQIndex}:${currentQ.id}` : null;
 
-    // If the timer fires but the step key doesn't match the current question, ignore it.
-    // This prevents a stale timer callback from skipping a question the student already answered.
-    if (timerStepKey !== null && timerStepKey !== stepKey) return;
+    // If the timer fires (string stepKey) but the step key doesn't match the current question, ignore it.
+    if (typeof timerStepKey === 'string' && timerStepKey !== stepKey) return;
 
     if (!currentQ || answeredQuestionIdsRef.current.has(stepKey)) return;
+
+    const attemptId = activeQuizAttempt.id;
+    const questionId = currentQ.id;
+    const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
+
+    // On manual click on the last question, ask confirmation before closing quiz (timer expiry finishes automatically)
+    if (isLastQuestion && typeof timerStepKey !== 'string') {
+      openFinishConfirmation({
+        type: 'skip',
+        questionId,
+        stepKey,
+      });
+      return;
+    }
 
     // Claim this step
     answeredQuestionIdsRef.current.add(stepKey);
     processingStepKeyRef.current = stepKey;
 
-    const attemptId = activeQuizAttempt.id;
-    const questionId = currentQ.id;
-    const isLastQuestion = currentQIndex + 1 >= activeQuizAttempt.questions.length;
+    if (!recordedAnswersRef.current.some((a) => a.questionId === questionId)) {
+      recordedAnswersRef.current = [
+        ...recordedAnswersRef.current,
+        { questionId, selectedOptionIndex: null, isSkipped: true },
+      ];
+    }
 
     skippedCountRef.current += 1;
     setSkippedAnswersCount((prev) => prev + 1);
@@ -1563,12 +1668,8 @@ export default function StudentPortal({
       return;
     }
 
-    setIsSubmittingAnswer(true);
-    try {
-      await enqueueQuizSubmission(skipTask);
-    } catch {} finally {
-      setIsSubmittingAnswer(false);
-    }
+    quizEndingRef.current = true;
+    await exitFullScreen();
     await handleFinishAttempt(false);
   };
 
@@ -1585,16 +1686,24 @@ export default function StudentPortal({
     quizEndingRef.current = true; // our own full-screen exit below must not count as a violation
     exitFullScreen();
 
-    // Flush any in-flight background answer/skip submissions before finalizing on the server
+    // Immediately return user from fullscreen lockdown view to normal portal view while finalizing
+    activeQuizAttemptRef.current = null;
+    setActiveQuizAttempt(null);
+    setIsSubmittingAnswer(false);
+    setIsFinalizingQuiz(true);
+
+    const answersSnapshot = [...(recordedAnswersRef.current || [])];
+
+    // Briefly wait up to 1.5s for any in-flight single requests, then reconcile all answers in one atomic /finish call
     try {
       await Promise.race([
         submitQueueRef.current.catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 6000)),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     } catch {}
 
     const totalQForReport = attemptSnapshot.questions?.length || 0;
-    const answeredForReport = answeredQuestionIdsRef.current.size || (correctCountRef.current + incorrectCountRef.current + skippedCountRef.current);
+    const answeredForReport = answersSnapshot.length || answeredQuestionIdsRef.current.size || (correctCountRef.current + incorrectCountRef.current + skippedCountRef.current);
     const buildSummaryMeta = (res) => {
       const answeredCount = typeof res?.answeredCount === 'number' ? res.answeredCount : answeredForReport;
       const unansweredCount = typeof res?.unansweredCount === 'number'
@@ -1631,15 +1740,15 @@ export default function StudentPortal({
     try {
       const res = termination
         ? await apiTerminateQuizAttempt(attemptSnapshot.id, termination.reason, termination.infractionType)
-        : await apiFinishQuizAttempt(attemptSnapshot.id);
+        : await apiFinishQuizAttempt(attemptSnapshot.id, answersSnapshot);
       const meta = buildSummaryMeta(res);
-      const earnedScore = (res && typeof res.finalScore === 'number' && !attemptSnapshot.isLocalFallback)
+      const earnedScore = (res && typeof res.finalScore === 'number')
         ? res.finalScore
-        : ((res && typeof res.finalScore === 'number' && res.finalScore > 0) ? res.finalScore : localScoreRef.current);
+        : localScoreRef.current;
       const finalScore = disqualified ? 0 : earnedScore;
       const totalQ = attemptSnapshot.questions?.length || 1;
-      const maxScore = totalQ * 10;
-      const percentage = Math.round((finalScore / (maxScore || 1)) * 100);
+      const maxScore = totalQ;
+      const percentage = Math.round(((typeof meta.correctCount === 'number' ? meta.correctCount : finalScore) / (totalQ || 1)) * 100);
       const nowIso = new Date().toISOString();
 
       // Read past attempts history
@@ -1679,6 +1788,7 @@ export default function StudentPortal({
         } catch {}
       }
 
+      setIsFinalizingQuiz(false);
       setQuizResultSummary(summary);
       setSelectedAttemptForView(summary);
 
@@ -1689,8 +1799,6 @@ export default function StudentPortal({
         ...(prev || {}),
         totalScore: (prev?.totalScore || 0) + finalScore,
       }));
-      activeQuizAttemptRef.current = null;
-      setActiveQuizAttempt(null);
       showTerminationPopup(finalScore, meta.answeredCount, meta.unansweredCount);
       checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
       loadStudentDashboardData();
@@ -1698,8 +1806,8 @@ export default function StudentPortal({
       const meta = buildSummaryMeta(null);
       const finalScore = disqualified ? 0 : localScoreRef.current;
       const totalQ = attemptSnapshot.questions?.length || 1;
-      const maxScore = totalQ * 10;
-      const percentage = Math.round((finalScore / (maxScore || 1)) * 100);
+      const maxScore = totalQ;
+      const percentage = Math.round(((typeof meta.correctCount === 'number' ? meta.correctCount : finalScore) / (totalQ || 1)) * 100);
       const nowIso = new Date().toISOString();
 
       const historyKey = currentUser?.studentId ? `bob_student_history_${currentUser.studentId}` : null;
@@ -1738,13 +1846,12 @@ export default function StudentPortal({
         } catch {}
       }
 
+      setIsFinalizingQuiz(false);
       setQuizResultSummary(summary);
       setSelectedAttemptForView(summary);
       if (currentUser?.studentId) {
         localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(summary));
       }
-      activeQuizAttemptRef.current = null;
-      setActiveQuizAttempt(null);
       showTerminationPopup(finalScore, meta.answeredCount, meta.unansweredCount);
       checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
     }
@@ -2026,7 +2133,7 @@ export default function StudentPortal({
      SCREEN 2: PROPER FULL-SCREEN STUDENT DASHBOARD (MATCHING ADMIN DASHBOARD)
      ========================================================================= */
   return (
-    <div className={`fixed inset-0 z-50 flex flex-col h-screen w-screen overflow-hidden font-sans transition-colors ${
+    <div className={`fixed inset-0 z-50 flex flex-col h-[100dvh] w-screen overflow-hidden font-sans transition-colors ${
       isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900'
     }`}>
       
@@ -2158,6 +2265,14 @@ export default function StudentPortal({
       {/* 2. MAIN BODY (SIDEBAR + CONTENT VIEWPORT) */}
       <div className="flex-1 flex overflow-hidden relative">
 
+        {/* Mobile Drawer Backdrop */}
+        {mobileSidebarOpen && (
+          <div
+            onClick={() => setMobileSidebarOpen(false)}
+            className="md:hidden fixed inset-0 z-30 bg-slate-950/50"
+          />
+        )}
+
         {/* LEFT SIDEBAR NAVIGATION */}
         <aside className={`
           fixed md:relative inset-y-0 left-0 z-40 md:z-10
@@ -2235,18 +2350,24 @@ export default function StudentPortal({
             <div className="space-y-4 max-w-6xl mx-auto">
               
               {/* Solid Compact Summary Header */}
-              <div className="rounded-xl p-4 sm:p-5 bg-slate-900 border border-slate-800 text-white">
+              <div className={`rounded-xl p-4 sm:p-5 border ${
+                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+              }`}>
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
-                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-slate-400 mb-1">
+                    <div className={`text-[10px] font-mono font-bold uppercase tracking-wider mb-1 ${
+                      isDark ? 'text-slate-400' : 'text-slate-500'
+                    }`}>
                       COMSATS Computing Championship 2026
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-heading font-black text-white">
+                    <h2 className={`text-xl sm:text-2xl font-heading font-black ${
+                      isDark ? 'text-white' : 'text-slate-900'
+                    }`}>
                       {currentUser.fullName}
                     </h2>
                     <div className="flex flex-wrap items-center gap-2 mt-1">
-                      <p className="text-xs text-slate-300">
-                        ID: <span className="font-mono text-white font-bold">{currentUser.studentId}</span> • {currentUser.degreeProgram || currentUser.department} ({currentUser.semester || '4th Semester'})
+                      <p className={`text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        ID: <span className={`font-mono font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>{currentUser.studentId}</span> • {currentUser.degreeProgram || currentUser.department} ({currentUser.semester || '4th Semester'})
                       </p>
                       {(() => {
                         const isStudentApproved = 
@@ -2439,25 +2560,31 @@ export default function StudentPortal({
               </div>
 
               {/* Compact AI Practice Quick Access */}
-              <div className="rounded-xl p-4 sm:p-5 bg-slate-900 border border-slate-800 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              <div className={`rounded-xl p-4 sm:p-5 border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
+                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+              }`}>
                 <div className="flex items-start sm:items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-blue-400 shrink-0">
+                  <div className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-slate-800 border-slate-700 text-blue-400' : 'bg-blue-50 border-blue-200 text-blue-700'
+                  }`}>
                     <Sparkles className="w-5 h-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h4 className="font-heading font-black text-base text-white">AI Practice Questions</h4>
+                      <h4 className={`font-heading font-black text-base ${isDark ? 'text-white' : 'text-slate-900'}`}>AI Practice Questions</h4>
                       <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-600 text-white">
                         BYOK + BUILT-IN
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                       Practice non-repeating CS questions with your own free Gemini API key or built-in engine.
                     </p>
-                    <div className="flex flex-wrap items-center gap-4 mt-1.5 text-[11px] font-mono text-slate-400">
-                      <span>Attempted: <strong className="text-white">{practiceStats?.totalAttempted || 0}</strong></span>
-                      <span>Accuracy: <strong className="text-emerald-400">{practiceStats?.accuracyPercentage || 0}%</strong></span>
-                      <span>XP: <strong className="text-amber-400">{practiceStats?.practicePoints || 0} pts</strong></span>
+                    <div className={`flex flex-wrap items-center gap-4 mt-1.5 text-[11px] font-mono ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}>
+                      <span>Attempted: <strong className={isDark ? 'text-white' : 'text-slate-900'}>{practiceStats?.totalAttempted || 0}</strong></span>
+                      <span>Accuracy: <strong className={isDark ? 'text-emerald-400' : 'text-emerald-700'}>{practiceStats?.accuracyPercentage || 0}%</strong></span>
+                      <span>XP: <strong className={isDark ? 'text-amber-400' : 'text-amber-700'}>{practiceStats?.practicePoints || 0} pts</strong></span>
                     </div>
                   </div>
                 </div>
@@ -2482,16 +2609,22 @@ export default function StudentPortal({
             <div className="space-y-4 max-w-6xl mx-auto">
               
               {/* Compact Solid Header & Stats Bar */}
-              <div className="rounded-xl p-4 sm:p-5 bg-slate-900 border border-slate-800 text-white space-y-4">
+              <div className={`rounded-xl p-4 sm:p-5 border space-y-4 ${
+                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
+              }`}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-400 mb-0.5">
+                    <div className={`text-[10px] font-mono font-bold uppercase tracking-wider mb-0.5 ${
+                      isDark ? 'text-blue-400' : 'text-blue-700'
+                    }`}>
                       Adaptive Practice Engine
                     </div>
-                    <h2 className="text-lg sm:text-xl font-heading font-black text-white">
+                    <h2 className={`text-lg sm:text-xl font-heading font-black ${
+                      isDark ? 'text-white' : 'text-slate-900'
+                    }`}>
                       AI Practice Questions
                     </h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                       Non-repeating Computer Science MCQs with instant explanations.
                     </p>
                   </div>
@@ -2499,7 +2632,11 @@ export default function StudentPortal({
                   <button
                     type="button"
                     onClick={handleResetPracticeHistory}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer border border-slate-700 self-start sm:self-auto shrink-0"
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer border self-start sm:self-auto shrink-0 ${
+                      isDark
+                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
+                    }`}
                     title="Reset your practice history"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -2507,26 +2644,44 @@ export default function StudentPortal({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-800 text-xs">
-                  <div className="p-2.5 rounded-lg bg-slate-800 border border-slate-700">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Attempted</span>
-                    <strong className="text-lg font-mono font-black text-white">{practiceStats.totalAttempted}</strong>
-                    <span className="text-[10px] text-slate-400 ml-1.5">({practiceStats.correctCount} correct)</span>
+                <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t text-xs ${
+                  isDark ? 'border-slate-800' : 'border-slate-200'
+                }`}>
+                  <div className={`p-2.5 rounded-lg border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}>Attempted</span>
+                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{practiceStats.totalAttempted}</strong>
+                    <span className={`text-[10px] ml-1.5 font-medium ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>({practiceStats.correctCount} correct)</span>
                   </div>
 
-                  <div className="p-2.5 rounded-lg bg-slate-800 border border-slate-700">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Accuracy</span>
-                    <strong className="text-lg font-mono font-black text-emerald-400">{practiceStats.accuracyPercentage}%</strong>
+                  <div className={`p-2.5 rounded-lg border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}>Accuracy</span>
+                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>{practiceStats.accuracyPercentage}%</strong>
                   </div>
 
-                  <div className="p-2.5 rounded-lg bg-slate-800 border border-slate-700">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Current Streak</span>
-                    <strong className="text-lg font-mono font-black text-amber-400">{practiceStats.currentStreak}</strong>
+                  <div className={`p-2.5 rounded-lg border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}>Current Streak</span>
+                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-amber-400' : 'text-amber-700'}`}>{practiceStats.currentStreak}</strong>
                   </div>
 
-                  <div className="p-2.5 rounded-lg bg-slate-800 border border-slate-700">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Practice XP</span>
-                    <strong className="text-lg font-mono font-black text-blue-400">{practiceStats.practicePoints} pts</strong>
+                  <div className={`p-2.5 rounded-lg border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider block ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}>Practice XP</span>
+                    <strong className={`text-lg font-mono font-black ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>{practiceStats.practicePoints} pts</strong>
                   </div>
                 </div>
               </div>
@@ -2935,8 +3090,8 @@ export default function StudentPortal({
                             disabled={practiceSelectedOption === null || practiceSubmitting}
                             className={`w-full sm:w-auto px-6 py-3 rounded-xl font-heading font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
                               practiceSelectedOption !== null && !practiceSubmitting
-                                ? 'bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-600/30 cursor-pointer hover:scale-105'
-                                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                                ? 'bg-blue-600 hover:bg-blue-500 text-white cursor-pointer'
+                                : 'bg-slate-200 text-slate-600 cursor-not-allowed'
                             }`}
                           >
                             {practiceSubmitting ? (
@@ -2957,7 +3112,7 @@ export default function StudentPortal({
                           type="button"
                           onClick={() => loadNextPracticeQuestion()}
                           disabled={practiceLoading}
-                          className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-heading font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/30 hover:scale-105 transition-all cursor-pointer"
+                          className="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                         >
                           <span>Next Practice Question</span>
                           <ArrowRight className="w-4 h-4" />
@@ -3529,34 +3684,43 @@ export default function StudentPortal({
 
                 {/* ACTIVE QUIZ QUESTION CARD — FULL-WINDOW LOCKDOWN MODE */}
                 {activeQuizAttempt && (
-                  <div className="fixed inset-0 z-[75] flex flex-col bg-slate-950/95 backdrop-blur-xl overflow-y-auto select-none">
-                    {/* Locked Exam Top Bar (No navigation links; mouse-only exam + Logout) */}
-                    <div className="h-14 px-4 sm:px-8 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between text-white shrink-0">
-                      <div className="flex items-center gap-2.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-                        <span className="font-heading font-black text-xs sm:text-sm tracking-wide">
+                  <div className="fixed inset-0 z-[75] h-[100dvh] flex flex-col bg-slate-950 overflow-y-auto select-none">
+                    {/* Locked Exam Top Bar (No navigation links; mouse/touch exam + Logout) */}
+                    <div className="min-h-14 py-2 px-3 sm:px-6 border-b border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-white shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                        <span className="font-heading font-black text-xs sm:text-sm tracking-wide truncate max-w-[180px] sm:max-w-xs">
                           {activeQuizAttempt.quizTitle || 'LIVE PROCTORED QUIZ'}
                         </span>
-                        <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-[10px] font-mono font-bold" style={{ color: '#fde68a' }}>
-                          KEYBOARD DISABLED • FULLSCREEN LOCKED
+                        <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-mono font-bold" style={{ color: '#fde68a' }}>
+                          KEYBOARD DISABLED • LOCKED
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {!isFullScreen && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!isFullScreen && typeof document !== 'undefined' && (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen) && (
                           <button
                             type="button"
                             onClick={requestFullScreen}
-                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Maximize2 className="w-3.5 h-3.5" />
-                            <span>Re-enter Fullscreen</span>
+                            <span className="hidden sm:inline">Re-enter Fullscreen</span>
+                            <span className="sm:hidden">Fullscreen</span>
                           </button>
                         )}
                         <button
                           type="button"
+                          onClick={() => openFinishConfirmation({ type: 'early_finish' })}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Finish Quiz</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleLogout}
-                          className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                         >
                           <LogOut className="w-3.5 h-3.5" />
                           <span>Logout</span>
@@ -3564,51 +3728,50 @@ export default function StudentPortal({
                       </div>
                     </div>
 
-                    <div className="flex-1 flex items-center justify-center p-4 sm:p-8">
-                      <div className="w-full max-w-4xl p-6 sm:p-8 rounded-3xl bg-white border-2 border-sky-300 shadow-2xl space-y-6 text-slate-900 animate-fadeIn">
+                    <div className="flex-1 flex items-start sm:items-center justify-center p-3 sm:p-6">
+                      <div className="w-full max-w-4xl p-4 sm:p-6 rounded-xl bg-white border border-slate-200 shadow-2xl space-y-4 sm:space-y-5 text-slate-900">
                     {/* Top Bar with Timer */}
-                    <div className="flex items-center justify-between pb-4 border-b-2 border-sky-100">
-                      <div className="text-xs font-mono text-slate-700 font-bold flex items-center gap-2">
-                        <span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 font-black">
-                          Question {currentQIndex + 1} of {activeQuizAttempt.questions?.length || 5}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                      <div className="text-xs font-mono text-slate-700 font-bold flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-1 rounded bg-blue-100 text-blue-800 font-black">
+                          Q {currentQIndex + 1} / {activeQuizAttempt.questions?.length || 5}
                         </span>
-                        <span className="text-slate-400">•</span>
-                        <span className="text-slate-600 font-bold">
+                        <span className="text-slate-600 font-bold truncate max-w-[160px] sm:max-w-none">
                           {activeQuizAttempt.questions?.[currentQIndex]?.subject || 'Computer Science'}
                         </span>
                       </div>
-                      <div className={`px-4 py-2 rounded-xl font-mono text-xs font-black flex items-center gap-2 ${
+                      <div className={`px-3 py-1.5 rounded-lg font-mono text-xs font-black flex items-center gap-1.5 ${
                         quizTimeRemaining <= 10 
-                          ? 'bg-rose-100 text-rose-800 border-2 border-rose-300 animate-pulse' 
-                          : 'bg-blue-50 text-blue-800 border-2 border-blue-200'
+                          ? 'bg-rose-100 text-rose-800 border border-rose-300 animate-pulse' 
+                          : 'bg-blue-50 text-blue-800 border border-blue-200'
                       }`}>
-                        <Clock className="w-4 h-4 text-blue-600" />
-                        <span>{quizTimeRemaining}s Remaining</span>
+                        <Clock className="w-3.5 h-3.5 text-blue-600" />
+                        <span>{quizTimeRemaining}s</span>
                       </div>
                     </div>
 
                     {/* Live Countdown Progress Bar */}
-                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                    <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                       <div 
                         className={`h-full transition-all duration-1000 ${
-                          quizTimeRemaining <= 5 ? 'bg-gradient-to-r from-amber-500 to-rose-600 animate-pulse' : 'bg-gradient-to-r from-sky-500 to-blue-600'
+                          quizTimeRemaining <= 5 ? 'bg-rose-600' : 'bg-blue-600'
                         }`}
                         style={{ width: `${Math.max(0, Math.min(100, (quizTimeRemaining / (activeQuizAttempt.timeLimitSeconds || 15)) * 100))}%` }}
                       />
                     </div>
 
                     {/* Question Text */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-mono font-bold text-blue-700 uppercase tracking-wider">
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono font-bold text-blue-700 uppercase tracking-wider">
                         Round 0{activeQuizAttempt.roundNumber || 1} • Screening MCQs
                       </div>
-                      <h3 className="text-lg sm:text-xl font-heading font-black text-slate-900 leading-snug select-none">
+                      <h3 className="text-base sm:text-lg font-heading font-black text-slate-900 leading-snug select-none break-words">
                         {activeQuizAttempt.questions?.[currentQIndex]?.question || 'Loading question...'}
                       </h3>
                     </div>
 
                     {/* Multiple Choice Options */}
-                    <div className="space-y-3 pt-2">
+                    <div className="space-y-2.5 pt-1">
                       {(activeQuizAttempt.questions?.[currentQIndex]?.options || []).map((opt, oIdx) => {
                         const isSelected = selectedOption === oIdx;
                         const letter = ['A', 'B', 'C', 'D'][oIdx] || `${oIdx + 1}`;
@@ -3617,45 +3780,97 @@ export default function StudentPortal({
                             key={`${currentQIndex}-${oIdx}`}
                             type="button"
                             onClick={() => handleSelectOption(oIdx)}
-                            className={`w-full p-4 rounded-2xl border-2 text-left flex items-center gap-3.5 transition-colors duration-150 cursor-pointer shadow-sm ${
+                            className={`w-full p-3.5 rounded-xl border-2 text-left flex items-center gap-3 transition-colors duration-150 cursor-pointer touch-manipulation ${
                               isSelected 
-                                ? 'bg-blue-50 border-blue-600 text-slate-900 ring-2 ring-blue-500/30' 
-                                : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-sky-50 hover:border-sky-300'
+                                ? 'bg-blue-50 border-blue-600 text-slate-900' 
+                                : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100 hover:border-slate-300'
                             }`}
                           >
-                            <span className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 shadow-sm ${
+                            <span className={`w-7 h-7 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${
                               isSelected ? 'bg-blue-600 text-white' : 'bg-white text-slate-700 border border-slate-300'
                             }`}>
                               {letter}
                             </span>
-                            <span className="text-sm font-bold text-slate-800 flex-1">{opt}</span>
-                            {isSelected && <Check className="w-5 h-5 text-blue-600 shrink-0" />}
+                            <span className="text-xs sm:text-sm font-bold text-slate-800 flex-1 break-words">{opt}</span>
+                            {isSelected && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
                           </button>
                         );
                       })}
                     </div>
 
                     {/* Bottom Controls */}
-                    <div className="flex items-center justify-between pt-4 border-t-2 border-sky-100">
+                    <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-200">
                       <button
                         type="button"
-                        onClick={handleSkipQuestion}
-                        disabled={isSubmittingAnswer}
-                        className="px-4 py-2.5 rounded-xl border-2 border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-black transition-colors duration-150 cursor-pointer"
+                        onClick={() => handleSkipQuestion(null)}
+                        disabled={isSubmittingAnswer || showFinishConfirmModal}
+                        className="w-full sm:w-auto px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold transition-colors cursor-pointer touch-manipulation"
                       >
-                        {isSubmittingAnswer ? 'Finalizing...' : 'Skip Question (0 pts)'}
+                        {isSubmittingAnswer
+                          ? 'Finalizing...'
+                          : currentQIndex + 1 >= (activeQuizAttempt.questions?.length || 1)
+                            ? 'Skip & Finish Quiz (0 pts)'
+                            : 'Skip Question (0 pts)'}
                       </button>
                       <button
                         type="button"
                         onClick={handleSubmitAnswer}
-                        disabled={selectedOption === null || isSubmittingAnswer}
-                        className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-heading font-black text-xs shadow-lg shadow-blue-600/30 transition-all duration-150 cursor-pointer"
+                        disabled={selectedOption === null || isSubmittingAnswer || showFinishConfirmModal}
+                        className="w-full sm:w-auto px-6 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 active:scale-[0.98] disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-heading font-bold text-xs transition-all cursor-pointer touch-manipulation"
                       >
-                        {isSubmittingAnswer ? 'Finalizing...' : 'Submit Answer →'}
+                        {isSubmittingAnswer
+                          ? 'Finalizing...'
+                          : currentQIndex + 1 >= (activeQuizAttempt.questions?.length || 1)
+                            ? 'Finish & Submit Quiz →'
+                            : 'Submit Answer →'}
                       </button>
                     </div>
                       </div>
                     </div>
+
+                    {/* In-App Finalize Confirmation Modal (no window.confirm, keeps zero-blur safety) */}
+                    {showFinishConfirmModal && (
+                      <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
+                        <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 p-5 sm:p-6 shadow-2xl space-y-4 text-slate-900">
+                          <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-lg bg-emerald-100 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                              <CheckCircle2 className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1">
+                              <h4 className="font-heading font-black text-base text-slate-900">
+                                Confirm &amp; Submit Quiz?
+                              </h4>
+                              <p className="text-xs text-slate-600 leading-relaxed">
+                                Are you sure you want to close and finalize this quiz now? Full-screen exam mode will exit back to your portal and your official score will be calculated immediately.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center justify-between font-mono">
+                            <span>Question {currentQIndex + 1} / {activeQuizAttempt.questions?.length || 1}</span>
+                            <span>Time left: <strong>{quizTimeRemaining}s</strong></span>
+                          </div>
+
+                          <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={cancelFinishConfirmation}
+                              className="flex-1 py-2.5 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-heading font-bold text-xs cursor-pointer"
+                            >
+                              Cancel (Keep Checking)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={confirmAndFinalizeQuiz}
+                              className="flex-1 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs cursor-pointer flex items-center justify-center gap-1.5"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>Yes, Confirm &amp; Close Quiz</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3748,23 +3963,23 @@ export default function StudentPortal({
                       <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200">
                         <span className="text-[11px] font-bold text-slate-500 block">Total Marks:</span>
                         <strong className="text-xl sm:text-2xl font-heading font-black text-blue-700">
-                          {activeDisplayResult.score} <span className="text-xs text-slate-500 font-normal font-sans">/ {activeDisplayResult.maxScore || (activeDisplayResult.totalQuestions || 5) * 10}</span>
+                          {activeDisplayResult.score} <span className="text-xs text-slate-500 font-normal font-sans">/ {activeDisplayResult.maxScore || activeDisplayResult.totalQuestions || 14}</span>
                         </strong>
                       </div>
 
                       <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200">
                         <span className="text-[11px] font-bold text-slate-500 block">Percentage:</span>
                         <strong className="text-xl sm:text-2xl font-heading font-black text-emerald-700">
-                          {activeDisplayResult.percentage ?? Math.round((activeDisplayResult.score / (((activeDisplayResult.totalQuestions || 5) * 10) || 1)) * 100)}%
+                          {activeDisplayResult.percentage ?? Math.round((activeDisplayResult.score / ((activeDisplayResult.maxScore || activeDisplayResult.totalQuestions || 14) || 1)) * 100)}%
                         </strong>
                       </div>
 
                       <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200">
                         <span className="text-[11px] font-bold text-slate-500 block">Correct MCQs:</span>
                         <strong className="text-xl sm:text-2xl font-heading font-black text-emerald-600">
-                          {activeDisplayResult.correctCount ?? Math.floor(activeDisplayResult.score / 10)}
+                          {activeDisplayResult.correctCount ?? activeDisplayResult.score ?? 0}
                         </strong>
-                        <span className="text-[10px] text-slate-500 block font-medium">out of {activeDisplayResult.totalQuestions || 5} questions</span>
+                        <span className="text-[10px] text-slate-500 block font-medium">out of {activeDisplayResult.totalQuestions || 14} questions</span>
                       </div>
 
                       <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200">
@@ -3849,8 +4064,21 @@ export default function StudentPortal({
                   </div>
                 )}
 
+                {/* CLEAN PORTAL FINALIZING CARD (NORMAL VIEW AFTER EXITING FULLSCREEN) */}
+                {isFinalizingQuiz && !activeQuizAttempt && (
+                  <div className="p-8 rounded-xl bg-white border border-slate-200 text-center space-y-3 text-slate-900">
+                    <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                    <h3 className="font-heading font-black text-base text-slate-900">
+                      Calculating Official Score &amp; Saving Quiz...
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      You have exited full-screen exam mode. Your answers are being verified and scored.
+                    </p>
+                  </div>
+                )}
+
                 {/* ANNOUNCEMENTS + ALL QUIZZES: immediately shown on login */}
-                {!activeQuizAttempt && !activeDisplayResult && (
+                {!activeQuizAttempt && !activeDisplayResult && !isFinalizingQuiz && (
                   <div className="space-y-4">
                     {announcements && announcements.length > 0 && (
                       <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5 text-slate-900">
@@ -4120,20 +4348,20 @@ export default function StudentPortal({
       {/* ======================================================== */}
       {showInviteModal && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-          <div className="w-full max-w-lg rounded-3xl bg-white border-2 border-sky-300 p-6 sm:p-8 shadow-2xl relative space-y-5 text-slate-900">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-6 sm:p-7 shadow-2xl relative space-y-5 text-slate-900">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-blue-400" />
-                <h3 className="font-heading font-black text-slate-900 text-lg">Send Team Member Invitation (Teammate must Accept)</h3>
+                <UserPlus className="w-5 h-5 text-blue-600" />
+                <h3 className="font-heading font-black text-slate-900 text-base sm:text-lg">Send Team Member Invitation</h3>
               </div>
-              <button onClick={() => setShowInviteModal(false)} className="text-slate-400 hover:text-white p-1">
+              <button onClick={() => setShowInviteModal(false)} className="text-slate-500 hover:text-slate-900 p-1 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {partnerFeedback.message && (
-              <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                partnerFeedback.isError ? 'bg-rose-500/15 border border-rose-500/30 text-rose-300' : 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
+              <div className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${
+                partnerFeedback.isError ? 'bg-rose-50 border-rose-300 text-rose-800' : 'bg-emerald-50 border-emerald-300 text-emerald-800'
               }`}>
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{partnerFeedback.message}</span>
@@ -4222,7 +4450,7 @@ export default function StudentPortal({
                 <button
                   type="button"
                   onClick={() => setShowInviteModal(false)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold hover:bg-slate-800"
+                  className="px-4 py-2.5 rounded-lg border border-slate-300 bg-slate-100 text-slate-800 text-xs font-bold hover:bg-slate-200 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -4305,7 +4533,7 @@ export default function StudentPortal({
       {/* ======================================================== */}
       {showViolationModal && (
         <div className="fixed inset-0 z-70 flex items-center justify-center p-4 sm:p-6 bg-slate-950/85 backdrop-blur-xl animate-fadeIn">
-          <div className="relative w-full max-w-lg bg-gradient-to-b from-[#180e14] via-[#120a10] to-[#0c050a] border border-rose-500/40 rounded-3xl p-6 sm:p-8 shadow-[0_25px_70px_rgba(244,63,94,0.35)] text-center space-y-6 overflow-hidden ring-1 ring-rose-500/20">
+          <div className="proctor-modal-container relative w-full max-w-lg bg-gradient-to-b from-[#180e14] via-[#120a10] to-[#0c050a] border border-rose-500/40 rounded-3xl p-6 sm:p-8 shadow-[0_25px_70px_rgba(244,63,94,0.35)] text-center space-y-6 overflow-hidden ring-1 ring-rose-500/20">
 
             {/* Ambient Red Glow */}
             <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-72 h-44 bg-rose-600/25 rounded-full blur-3xl pointer-events-none" />

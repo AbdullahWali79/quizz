@@ -1747,9 +1747,36 @@ export async function apiSkipQuizQuestion(attemptId, questionId) {
   }
 }
 
-export async function apiFinishQuizAttempt(attemptId) {
+export async function apiFinishQuizAttempt(attemptId, recordedAnswers = []) {
   if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
-    return { success: true, finalScore: 0, message: 'Quiz completed successfully.' };
+    let score = 0;
+    let correctCount = 0;
+    let incorrectCount = 0;
+    let skippedCount = 0;
+    if (Array.isArray(recordedAnswers)) {
+      for (const ans of recordedAnswers) {
+        if (ans?.isSkipped || ans?.selectedOptionIndex === null || ans?.selectedOptionIndex === undefined) {
+          skippedCount += 1;
+        } else {
+          const ev = evaluateLocalQuizAnswer(ans.questionId, ans.selectedOptionIndex);
+          if (ev?.isCorrect) {
+            correctCount += 1;
+            score += 1;
+          } else {
+            incorrectCount += 1;
+          }
+        }
+      }
+    }
+    return {
+      success: true,
+      finalScore: score,
+      correctCount,
+      incorrectCount,
+      skippedCount,
+      answeredCount: recordedAnswers.length,
+      message: 'Quiz completed successfully.'
+    };
   }
 
   try {
@@ -1759,15 +1786,15 @@ export async function apiFinishQuizAttempt(attemptId) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
-      body: JSON.stringify({ attemptId }),
-    }, 8000);
+      body: JSON.stringify({ attemptId, answers: Array.isArray(recordedAnswers) ? recordedAnswers : [] }),
+    }, 12000);
     const data = await safeJson(res);
     if (res.ok && data.success) {
       return data;
     }
   } catch (err) {}
 
-  return { success: true, finalScore: 0, message: 'Quiz completed successfully.' };
+  return { success: false, finalScore: null, message: 'Network error while finalizing quiz.' };
 }
 
 // Close the live quiz immediately because the student broke the exam rules.

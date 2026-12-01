@@ -170,3 +170,21 @@ export const stopContinuousExamBeep = () => {
 };
 
 export const isContinuousBeepActive = () => Boolean(continuousBeepInterval);
+
+// Unlock Web Audio inside a user tap/click gesture (essential for iOS Safari & Android Chrome)
+export const unlockExamAudio = () => {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.02);
+  } catch {}
+};

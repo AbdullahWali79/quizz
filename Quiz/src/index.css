@@ -13,25 +13,25 @@
   }
 }
 
-/* Light Theme Styling Adaptations */
-body.light-theme:not(.admin-mode) {
+/* Light Theme Styling Adaptations (Public Landing Page — Admin & Student Portals use dedicated theme classes) */
+body.light-theme:not(.admin-mode):not(.student-mode) {
   background-color: #f8fafc !important;
   color: #0f172a !important;
 }
 
-body.light-theme:not(.admin-mode) section {
+body.light-theme:not(.admin-mode):not(.student-mode) section {
   background-color: #f8fafc !important;
 }
 
-body.light-theme:not(.admin-mode) #hero {
+body.light-theme:not(.admin-mode):not(.student-mode) #hero {
   /* Hero maintains the campus photo background and explicit component styling */
   background-color: #091428 !important;
 }
 
-body.light-theme:not(.admin-mode) .p-6.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
-body.light-theme:not(.admin-mode) .p-5.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
-body.light-theme:not(.admin-mode) .p-4.rounded-xl:not(.admin-card):not(.developer-card):not(.hero-card),
-body.light-theme:not(.admin-mode) .glass-card:not(.hero-card) {
+body.light-theme:not(.admin-mode):not(.student-mode) .p-6.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode):not(.student-mode) .p-5.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode):not(.student-mode) .p-4.rounded-xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode):not(.student-mode) .glass-card:not(.hero-card) {
   background-color: #ffffff !important;
   background-image: none !important;
   border-color: #e2e8f0 !important;
@@ -40,183 +40,183 @@ body.light-theme:not(.admin-mode) .glass-card:not(.hero-card) {
 }
 
 /* Disqualification & Penalty rules in light theme */
-body.light-theme:not(.admin-mode) .border-rose-500\/30,
-body.light-theme:not(.admin-mode) .border-rose-200 {
+body.light-theme:not(.admin-mode):not(.student-mode) .border-rose-500\/30,
+body.light-theme:not(.admin-mode):not(.student-mode) .border-rose-200 {
   background-color: #ffffff !important;
   background-image: none !important;
   border-color: #fecdd3 !important;
   box-shadow: 0 4px 15px -2px rgba(244, 63, 94, 0.08) !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-rose-500\/10,
-body.light-theme:not(.admin-mode) .bg-rose-500\/20,
-body.light-theme:not(.admin-mode) .bg-rose-100 {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-rose-500\/10,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-rose-500\/20,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-rose-100 {
   background-color: #ffe4e6 !important;
   border-color: #fecdd3 !important;
   color: #be123c !important;
 }
 
-body.light-theme:not(.admin-mode) .text-rose-400,
-body.light-theme:not(.admin-mode) .text-rose-400\/90,
-body.light-theme:not(.admin-mode) .text-rose-600,
-body.light-theme:not(.admin-mode) .text-rose-700 {
+body.light-theme:not(.admin-mode):not(.student-mode) .text-rose-400,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-rose-400\/90,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-rose-600,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-rose-700 {
   color: #be123c !important;
 }
 
 /* Tie-Breaker rules in light theme */
-body.light-theme:not(.admin-mode) .border-amber-500\/30,
-body.light-theme:not(.admin-mode) .border-amber-200 {
+body.light-theme:not(.admin-mode):not(.student-mode) .border-amber-500\/30,
+body.light-theme:not(.admin-mode):not(.student-mode) .border-amber-200 {
   background-color: #ffffff !important;
   background-image: none !important;
   border-color: #fde68a !important;
   box-shadow: 0 4px 15px -2px rgba(245, 158, 11, 0.08) !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-amber-500\/20,
-body.light-theme:not(.admin-mode) .bg-amber-500\/10,
-body.light-theme:not(.admin-mode) .bg-amber-50 {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-amber-500\/20,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-amber-500\/10,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-amber-50 {
   background-color: #fef3c7 !important;
   border-color: #fde68a !important;
   color: #92400e !important;
 }
 
-body.light-theme:not(.admin-mode) .text-amber-300,
-body.light-theme:not(.admin-mode) .text-amber-400,
-body.light-theme:not(.admin-mode) .text-amber-600,
-body.light-theme:not(.admin-mode) .text-amber-700 {
+body.light-theme:not(.admin-mode):not(.student-mode) .text-amber-300,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-amber-400,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-amber-600,
+body.light-theme:not(.admin-mode):not(.student-mode) .text-amber-700 {
   color: #92400e !important;
 }
 
 /* Fix all text classes in light theme to be dark and easily readable (preserve #hero dark scrim typography) */
-body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-100,
-body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-200,
-body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-300,
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-100,
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-200,
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-300 {
+body.light-theme:not(.admin-mode):not(.student-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-100,
+body.light-theme:not(.admin-mode):not(.student-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-200,
+body.light-theme:not(.admin-mode):not(.student-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-300,
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-slate-100,
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-slate-200,
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-slate-300 {
   color: #1e293b !important;
 }
 
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-400 {
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-slate-400 {
   color: #475569 !important;
 }
 
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-blue-400 {
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-blue-400 {
   color: #1d4ed8 !important;
 }
 
-body.light-theme:not(.admin-mode) main > section:not(#hero) .text-white:not(.admin-text):not([class*="bg-blue-6"]):not([class*="bg-[#2563eb]"]):not([class*="bg-emerald-6"]):not([class*="bg-rose-6"]):not([class*="bg-indigo-6"]):not([class*="bg-amber-6"]):not([class*="from-blue-6"]):not([class*="from-rose-6"]):not([class*="bg-[#080d1a]"]):not(.bg-blue-600 *):not(.bg-\[\#2563eb\] *):not(.bg-emerald-600 *):not(.bg-rose-600 *):not(.bg-indigo-600 *):not([class*="from-blue-6"] *):not([class*="from-rose-6"] *) {
+body.light-theme:not(.admin-mode):not(.student-mode) main > section:not(#hero) .text-white:not(.admin-text):not([class*="bg-blue-6"]):not([class*="bg-[#2563eb]"]):not([class*="bg-emerald-6"]):not([class*="bg-rose-6"]):not([class*="bg-indigo-6"]):not([class*="bg-amber-6"]):not([class*="from-blue-6"]):not([class*="from-rose-6"]):not([class*="bg-[#080d1a]"]):not(.bg-blue-600 *):not(.bg-\[\#2563eb\] *):not(.bg-emerald-600 *):not(.bg-rose-600 *):not(.bg-indigo-600 *):not([class*="from-blue-6"] *):not([class*="from-rose-6"] *) {
   color: #0f172a !important;
 }
 
-body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-200 {
+body.light-theme:not(.admin-mode):not(.student-mode) #hero .hero-dark-surface .text-slate-200 {
   color: #e2e8f0 !important;
 }
 
-body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-300 {
+body.light-theme:not(.admin-mode):not(.student-mode) #hero .hero-dark-surface .text-slate-300 {
   color: #cbd5e1 !important;
 }
 
-body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-400 {
+body.light-theme:not(.admin-mode):not(.student-mode) #hero .hero-dark-surface .text-slate-400 {
   color: #94a3b8 !important;
 }
 
-body.light-theme:not(.admin-mode) label {
+body.light-theme:not(.admin-mode):not(.student-mode) label {
   color: #0f172a !important;
   font-weight: 700 !important;
 }
 
-body.light-theme:not(.admin-mode) #hero .text-white {
+body.light-theme:not(.admin-mode):not(.student-mode) #hero .text-white {
   color: #ffffff !important;
 }
 
-body.light-theme:not(.admin-mode) input:not(.admin-input),
-body.light-theme:not(.admin-mode) select:not(.admin-input),
-body.light-theme:not(.admin-mode) textarea:not(.admin-input) {
+body.light-theme:not(.admin-mode):not(.student-mode) input:not(.admin-input),
+body.light-theme:not(.admin-mode):not(.student-mode) select:not(.admin-input),
+body.light-theme:not(.admin-mode):not(.student-mode) textarea:not(.admin-input) {
   background-color: #f8fafc !important;
   color: #0f172a !important;
   border-color: #94a3b8 !important;
 }
 
-body.light-theme:not(.admin-mode) input:not(.admin-input):focus,
-body.light-theme:not(.admin-mode) select:not(.admin-input):focus,
-body.light-theme:not(.admin-mode) textarea:not(.admin-input):focus {
+body.light-theme:not(.admin-mode):not(.student-mode) input:not(.admin-input):focus,
+body.light-theme:not(.admin-mode):not(.student-mode) select:not(.admin-input):focus,
+body.light-theme:not(.admin-mode):not(.student-mode) textarea:not(.admin-input):focus {
   background-color: #ffffff !important;
   border-color: #2563eb !important;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15) !important;
 }
 
-body.light-theme:not(.admin-mode) input:not(.admin-input)::placeholder,
-body.light-theme:not(.admin-mode) textarea:not(.admin-input)::placeholder {
+body.light-theme:not(.admin-mode):not(.student-mode) input:not(.admin-input)::placeholder,
+body.light-theme:not(.admin-mode):not(.student-mode) textarea:not(.admin-input)::placeholder {
   color: #64748b !important;
 }
 
-body.light-theme:not(.admin-mode) select option {
+body.light-theme:not(.admin-mode):not(.student-mode) select option {
   background-color: #ffffff !important;
   color: #0f172a !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-\[\#0b1020\],
-body.light-theme:not(.admin-mode) .bg-\[\#0b1020\]\/95,
-body.light-theme:not(.admin-mode) .bg-\[\#0b1020\]\/90,
-body.light-theme:not(.admin-mode) .bg-\[\#0b1020\]\/80,
-body.light-theme:not(.admin-mode) .registration-card {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-\[\#0b1020\],
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-\[\#0b1020\]\/95,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-\[\#0b1020\]\/90,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-\[\#0b1020\]\/80,
+body.light-theme:not(.admin-mode):not(.student-mode) .registration-card {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #cbd5e1 !important;
   box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.08) !important;
 }
 
-body.light-theme:not(.admin-mode) #register {
+body.light-theme:not(.admin-mode):not(.student-mode) #register {
   background-color: #f1f5f9 !important;
 }
 
-body.light-theme:not(.admin-mode) #register .bg-slate-900\/90,
-body.light-theme:not(.admin-mode) #register .bg-slate-900\/80 {
+body.light-theme:not(.admin-mode):not(.student-mode) #register .bg-slate-900\/90,
+body.light-theme:not(.admin-mode):not(.student-mode) #register .bg-slate-900\/80 {
   background-color: #e2e8f0 !important;
   border-color: #cbd5e1 !important;
 }
 
-body.light-theme:not(.admin-mode) #register label {
+body.light-theme:not(.admin-mode):not(.student-mode) #register label {
   color: #0f172a !important;
   font-weight: 800 !important;
 }
 
-body.light-theme:not(.admin-mode) #register h2,
-body.light-theme:not(.admin-mode) #register h3,
-body.light-theme:not(.admin-mode) #register h4 {
+body.light-theme:not(.admin-mode):not(.student-mode) #register h2,
+body.light-theme:not(.admin-mode):not(.student-mode) #register h3,
+body.light-theme:not(.admin-mode):not(.student-mode) #register h4 {
   color: #0f172a !important;
 }
 
-body.light-theme:not(.admin-mode) #register p {
+body.light-theme:not(.admin-mode):not(.student-mode) #register p {
   color: #334155 !important;
 }
 
-body.light-theme:not(.admin-mode) #register input,
-body.light-theme:not(.admin-mode) #register select {
+body.light-theme:not(.admin-mode):not(.student-mode) #register input,
+body.light-theme:not(.admin-mode):not(.student-mode) #register select {
   background-color: #ffffff !important;
   border-color: #94a3b8 !important;
   color: #0f172a !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-black\/50,
-body.light-theme:not(.admin-mode) .bg-black\/40,
-body.light-theme:not(.admin-mode) .bg-black\/30,
-body.light-theme:not(.admin-mode) .bg-black\/20 {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-black\/50,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-black\/40,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-black\/30,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-black\/20 {
   background-color: #f8fafc !important;
   color: #0f172a !important;
   border-color: #e2e8f0 !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-blue-950\/30,
-body.light-theme:not(.admin-mode) .bg-blue-950\/40 {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-blue-950\/30,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-blue-950\/40 {
   background-color: #eff6ff !important;
   border-color: #bfdbfe !important;
   color: #1e40af !important;
 }
 
-body.light-theme:not(.admin-mode) .bg-blue-950\/30 span,
-body.light-theme:not(.admin-mode) .bg-blue-950\/30 strong {
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-blue-950\/30 span,
+body.light-theme:not(.admin-mode):not(.student-mode) .bg-blue-950\/30 strong {
   color: #1e3a8a !important;
 }
 

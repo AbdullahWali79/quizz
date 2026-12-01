@@ -42,7 +42,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'bob_super_secure_jwt_secret_2026';
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-goog-api-key']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-goog-api-key', 'X-Gemini-Api-Key', 'x-student-id']
 }));
 app.use(express.json({ limit: '50mb' }));
 
@@ -208,9 +208,11 @@ app.use(async (req, res, next) => {
 
 // Database storage file path (writable /tmp on Vercel Serverless environment)
 const DEFAULT_DB_FILE = path.join(__dirname, 'data', 'database.json');
-const DB_PATH = process.env.VERCEL
-  ? path.join('/tmp', 'database.json')
-  : DEFAULT_DB_FILE;
+const DB_PATH = process.env.BOB_DB_PATH
+  ? path.resolve(process.env.BOB_DB_PATH)
+  : process.env.VERCEL
+    ? path.join('/tmp', 'database.json')
+    : DEFAULT_DB_FILE;
 
 // Prime writable database file in /tmp when running on Vercel
 if (process.env.VERCEL && !fs.existsSync(DB_PATH) && fs.existsSync(DEFAULT_DB_FILE)) {
@@ -423,25 +425,27 @@ function ensureQuizzes(db) {
   return db;
 }
 
+const sameStudentId = (a, b) => Boolean(a && b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase());
+
 // Per-student view of one quiz: what they did and what they may do next
 function studentQuizView(db, quiz, studentId, now = Date.now()) {
   const state = getQuizState(quiz, now);
   const mine = (db.attempts || [])
-    .filter((a) => a.studentId === studentId && attemptQuizId(a) === quiz.id)
+    .filter((a) => sameStudentId(a.studentId, studentId) && attemptQuizId(a) === quiz.id)
     .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
   const cancelledAttempt = mine.find((a) => a.status === 'cancelled' || a.status === 'disqualified');
   const lockedAttempt = mine.find((a) => a.status === 'locked');
   const finished = mine.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status));
   const inProgress = mine.find((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now);
 
-  const perms = (db.retakePermissions || []).filter((p) => p.studentId === studentId && p.status === 'GRANTED');
+  const perms = (db.retakePermissions || []).filter((p) => sameStudentId(p.studentId, studentId) && p.status === 'GRANTED');
   const needsRetake = finished.length > 0 || state === 'ENDED';
   const hasRetakePermission = !cancelledAttempt && !lockedAttempt && needsRetake && (
     perms.some((p) => permissionQuizId(p) === quiz.id) || perms.some((p) => !permissionQuizId(p))
   );
 
   const latestRequest = (db.retakeRequests || [])
-    .filter((r) => r.studentId === studentId && r.quizId === quiz.id)
+    .filter((r) => sameStudentId(r.studentId, studentId) && r.quizId === quiz.id)
     .sort((a, b) => new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0))[0] || null;
 
   const myStatus = cancelledAttempt
@@ -3986,7 +3990,10 @@ app.delete('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (re
 });
 
 // --- Student: every quiz with my status (upcoming / live / attempted / missed / retake)
-app.get('/api/student/quizzes', requireParticipant, (req, res) => {
+app.get('/api/student/quizzes', requireParticipant, async (req, res) => {
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const now = Date.now();
   const studentId = req.user.studentId;
@@ -3999,6 +4006,9 @@ app.post('/api/student/retake-requests', requireParticipant, async (req, res) =>
   const { quizId, reason } = req.body || {};
   const studentId = req.user.studentId;
   if (!studentId) return res.status(400).json({ error: 'Student account required.' });
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === quizId);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
@@ -4032,7 +4042,10 @@ app.post('/api/student/retake-requests', requireParticipant, async (req, res) =>
 });
 
 // --- Admin: retake requests
-app.get('/api/admin/retake-requests', requirePermission('manage_retakes'), (req, res) => {
+app.get('/api/admin/retake-requests', requirePermission('manage_retakes'), async (req, res) => {
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const list = [...(db.retakeRequests || [])].sort((a, b) => {
     if ((a.status === 'PENDING') !== (b.status === 'PENDING')) return a.status === 'PENDING' ? -1 : 1;
@@ -4042,6 +4055,9 @@ app.get('/api/admin/retake-requests', requirePermission('manage_retakes'), (req,
 });
 
 async function decideRetakeRequest(req, res, approve) {
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const request = (db.retakeRequests || []).find((r) => r.id === req.params.id);
   if (!request) return res.status(404).json({ error: 'Retake request not found.' });
@@ -4096,6 +4112,9 @@ app.post('/api/admin/retake-requests/:id/reject', requirePermission('manage_reta
 app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const requestedQuizId = req.body && req.body.quizId ? String(req.body.quizId) : null;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
 
   // 1. Registration must be approved
@@ -4229,8 +4248,8 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   let usedPermission = null;
   if (finished.length > 0 || state === 'ENDED') {
     const perms = db.retakePermissions || [];
-    let idx = perms.findIndex((p) => p.studentId === studentId && p.status === 'GRANTED' && permissionQuizId(p) === quiz.id);
-    if (idx === -1) idx = perms.findIndex((p) => p.studentId === studentId && p.status === 'GRANTED' && !permissionQuizId(p));
+    let idx = perms.findIndex((p) => sameStudentId(p.studentId, studentId) && p.status === 'GRANTED' && permissionQuizId(p) === quiz.id);
+    if (idx === -1) idx = perms.findIndex((p) => sameStudentId(p.studentId, studentId) && p.status === 'GRANTED' && !permissionQuizId(p));
     if (idx === -1) {
       const missed = finished.length === 0;
       return res.status(403).json({
@@ -4458,7 +4477,7 @@ app.post('/api/quiz/lock-on-violation', requireParticipant, (req, res) => {
     const { attemptId, reason, infractionType, currentQuestionIndex } = req.body || {};
     const studentId = req.user.studentId;
 
-    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
     if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
 
     if (attempt.status === 'cancelled' || attempt.status === 'disqualified') {
@@ -4561,15 +4580,34 @@ app.get('/api/quiz/attempt-status/:attemptId', requireParticipant, async (req, r
   });
 });
 
-async function findAttemptForStudent(attemptId, studentId) {
+async function findAttemptForStudent(attemptId, studentId, { forceRefresh = false } = {}) {
+  if (forceRefresh && getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   let db = readDB();
   let attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
-  if (!attempt && getSupabaseServerClient()) {
-    await refreshFromSupabase({ force: true });
+  if (!attempt && !forceRefresh && getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
     db = readDB();
     attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
   }
   return { db, attempt };
+}
+
+function getQuestionCorrectIndex(q) {
+  if (!q) return -1;
+  if (q.correct !== undefined && q.correct !== null && q.correct !== '' && !Number.isNaN(Number(q.correct))) {
+    return Number(q.correct);
+  }
+  if (q.correctIndex !== undefined && q.correctIndex !== null && !Number.isNaN(Number(q.correctIndex))) {
+    return Number(q.correctIndex);
+  }
+  if (q.correctOption) {
+    const map = { A: 0, B: 1, C: 2, D: 3 };
+    const idx = map[String(q.correctOption).trim().toUpperCase()];
+    if (idx !== undefined) return idx;
+  }
+  return 0;
 }
 
 function finalizeAttemptResult(db, attempt, studentId) {
@@ -4607,7 +4645,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       return res.status(400).json({ error: 'Attempt ID, Question ID, and selected option index are required.' });
     }
 
-    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
 
     if (!attempt) {
       return res.status(404).json({ error: 'Quiz attempt session not found or ownership mismatch.' });
@@ -4655,7 +4693,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
       return res.status(404).json({ error: 'Question data not found in bank.' });
     }
 
-    const isCorrect = Number(selectedOptionIndex) === Number(targetQ.correct);
+    const isCorrect = Number(selectedOptionIndex) === getQuestionCorrectIndex(targetQ);
 
     // Single Round Marking: Correct: +1 point, Wrong: 0 points, No negative marking
     const points = isCorrect ? 1.0 : 0.0;
@@ -4693,6 +4731,8 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
 
     res.json({
       success: true,
+      isCorrect,
+      pointsAwarded: points,
       answersRecorded: attempt.answers.length,
       totalQuestions: attempt.allocatedQuestionIds.length,
       isFinished,
@@ -4714,7 +4754,7 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
       return res.status(400).json({ error: 'Attempt ID and Question ID are required.' });
     }
 
-    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
     if (!attempt || attempt.status !== 'in_progress') {
       return res.status(400).json({ error: 'Active attempt not found.' });
     }
@@ -4759,18 +4799,65 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
   });
 });
 
-// Finalize Attempt with Concurrency Lock
+// Finalize Attempt with Concurrency Lock & Authoritative Batch Answer Reconciliation
 app.post('/api/quiz/finish', requireParticipant, (req, res) => {
   return withDBLock(async () => {
-    const { attemptId } = req.body || {};
+    const { attemptId, answers: submittedAnswers } = req.body || {};
     const studentId = req.user.studentId;
 
     if (!attemptId) {
       return res.status(400).json({ error: 'Attempt ID is required.' });
     }
 
-    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId, { forceRefresh: Boolean(getSupabaseServerClient()) });
     if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+
+    // Authoritatively reconcile any answers submitted via the client batch (prevents lost scores across serverless instances)
+    if (Array.isArray(submittedAnswers) && submittedAnswers.length > 0 && attempt.status !== 'terminated' && attempt.status !== 'cancelled' && attempt.status !== 'disqualified') {
+      const attemptQuiz = (db.quizzes || []).find((q) => q.id === attemptQuizId(attempt));
+      const allQuestions = db.questions || [];
+      const allocatedIds = Array.isArray(attempt.allocatedQuestionIds) && attempt.allocatedQuestionIds.length > 0
+        ? attempt.allocatedQuestionIds
+        : (attempt.allocatedQuestions || []).map((q) => q.id);
+      const existingByQ = new Map((attempt.answers || []).map((a) => [a.questionId, a]));
+
+      for (const item of submittedAnswers) {
+        const qId = item?.questionId;
+        if (!qId || existingByQ.has(qId)) continue;
+        if (allocatedIds.length > 0 && !allocatedIds.includes(qId)) continue;
+
+        if (item.isSkipped || item.selectedOptionIndex === null || item.selectedOptionIndex === undefined) {
+          existingByQ.set(qId, {
+            questionId: qId,
+            selectedOptionIndex: null,
+            isSkipped: true,
+            isCorrect: false,
+            pointsAwarded: 0,
+            submittedAt: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        const targetQ = allQuestions.find((q) => q.id === qId) ||
+          ((attemptQuiz && attemptQuiz.questions) || []).find((q) => q.id === qId);
+        if (!targetQ) continue;
+
+        const isCorrect = Number(item.selectedOptionIndex) === getQuestionCorrectIndex(targetQ);
+        const points = isCorrect ? 1.0 : 0.0;
+        existingByQ.set(qId, {
+          questionId: qId,
+          selectedOptionIndex: Number(item.selectedOptionIndex),
+          isCorrect,
+          pointsAwarded: points,
+          submittedAt: new Date().toISOString(),
+        });
+      }
+
+      attempt.answers = Array.from(existingByQ.values());
+      attempt.score = Number(
+        attempt.answers.reduce((sum, a) => sum + (Number(a.pointsAwarded) || (a.isCorrect ? 1.0 : 0.0)), 0).toFixed(2)
+      );
+    }
 
     finalizeAttemptResult(db, attempt, studentId);
     await persistDB(db, { snapshotOnly: true });
@@ -4785,6 +4872,8 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
       success: true,
       finalScore: attempt.score,
       status: attempt.status,
+      answeredCount: answers.length,
+      unansweredCount: Math.max(0, totalQuestions - answers.length),
       correctCount,
       incorrectCount,
       skippedCount,
@@ -4799,6 +4888,9 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
 // Get Student's Tournament Status & History
 app.get('/api/quiz/my-status', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
 
   const supaSchedule = await getScheduleFromSupabase();
@@ -5044,7 +5136,10 @@ app.get('/api/ai-practice/concepts', allowPracticeParticipant, (req, res) => {
 // ====================================================================
 
 // 1. Get all candidates, rounds status, and retake permissions (Admin Protected)
-app.get('/api/retake/permissions', requirePermission('manage_retakes'), (req, res) => {
+app.get('/api/retake/permissions', requirePermission('manage_retakes'), async (req, res) => {
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const permissions = db.retakePermissions || [];
   const participants = db.participants || [];
@@ -5053,9 +5148,9 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), (req, re
 
   // Map each registered candidate with their Round 1-4 completion and retake status
   const students = participants.map((p) => {
-    const pAttempts = attempts.filter((a) => a.studentId === p.studentId);
-    const pResults = results.filter((r) => r.studentId === p.studentId);
-    const pPerms = permissions.filter((perm) => perm.studentId === p.studentId);
+    const pAttempts = attempts.filter((a) => sameStudentId(a.studentId, p.studentId));
+    const pResults = results.filter((r) => sameStudentId(r.studentId, p.studentId));
+    const pPerms = permissions.filter((perm) => sameStudentId(perm.studentId, p.studentId));
 
     const roundStatus = {};
     for (let r = 1; r <= 4; r++) {
@@ -5105,7 +5200,7 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), (req, re
 
 // 2. Grant Retake Permission for a specific student and round (Admin Protected)
 app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, res) => {
-  const { studentId, roundNumber, reason } = req.body;
+  const { studentId, roundNumber, reason, quizId } = req.body;
   if (!studentId || !roundNumber) {
     return res.status(400).json({ error: 'Student ID and Round Number are required.' });
   }
@@ -5115,22 +5210,48 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
     return res.status(400).json({ error: 'Round number must be between 1 and 4.' });
   }
 
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
-  const participant = (db.participants || []).find((p) => p.studentId === studentId);
+  const participant = (db.participants || []).find((p) => sameStudentId(p.studentId, studentId));
   if (!participant) {
     return res.status(404).json({ error: `Student with ID ${studentId} not found.` });
   }
 
+  const canonicalSid = participant.studentId;
   if (!Array.isArray(db.retakePermissions)) {
     db.retakePermissions = [];
   }
 
+  const nowIso = new Date().toISOString();
+  const adminActor = req.user?.username || 'ADMINISTRATOR';
+  let resolvedPendingRequests = false;
+
+  // Auto-approve any PENDING retakeRequests for this student so Student Quiz List never shows "pending approval"
+  if (Array.isArray(db.retakeRequests)) {
+    db.retakeRequests = db.retakeRequests.map((r) => {
+      if (r.status === 'PENDING' && sameStudentId(r.studentId, canonicalSid) && (!quizId || r.quizId === quizId)) {
+        resolvedPendingRequests = true;
+        return {
+          ...r,
+          status: 'APPROVED',
+          decidedAt: nowIso,
+          decidedBy: adminActor,
+          adminNote: reason || 'Approved via Admin Retake Access',
+        };
+      }
+      return r;
+    });
+  }
+
   // Check if student already has an active, unused permission for this round
   const existingActive = db.retakePermissions.find(
-    (p) => p.studentId === studentId && Number(p.roundNumber) === roundNum && p.status === 'GRANTED'
+    (p) => sameStudentId(p.studentId, canonicalSid) && Number(p.roundNumber) === roundNum && p.status === 'GRANTED' && (!quizId || permissionQuizId(p) === quizId || !permissionQuizId(p))
   );
 
   if (existingActive) {
+    if (resolvedPendingRequests) await persistDB(db);
     return res.json({
       success: true,
       message: `Retake access is already ACTIVE for ${participant.fullName} (Round 0${roundNum}).`,
@@ -5140,12 +5261,13 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
 
   const newPermission = {
     id: `PERM-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
-    studentId,
+    studentId: canonicalSid,
     studentName: participant.fullName,
+    quizId: quizId || null,
     roundNumber: roundNum,
     status: 'GRANTED',
-    grantedBy: req.user?.username || 'ADMINISTRATOR',
-    grantedAt: new Date().toISOString(),
+    grantedBy: adminActor,
+    grantedAt: nowIso,
     usedAt: null,
     revokedAt: null,
     reason: reason || 'Retake authorized by administrator',
@@ -5155,7 +5277,7 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
   await persistDB(db);
 
   addAuditLog(req.user?.username || 'ADMIN', 'GRANT_RETAKE_ACCESS', 'admin_action', newPermission.id, {
-    studentId,
+    studentId: canonicalSid,
     studentName: participant.fullName,
     roundNumber: roundNum,
     reason: newPermission.reason,
@@ -5171,6 +5293,9 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
 // 3. Revoke Retake Permission (Admin Protected)
 app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, res) => {
   const { permissionId, studentId, roundNumber } = req.body;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
 
   if (!Array.isArray(db.retakePermissions)) {
@@ -5182,7 +5307,7 @@ app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, 
     perm = db.retakePermissions.find((p) => p.id === permissionId && p.status === 'GRANTED');
   } else if (studentId && roundNumber) {
     perm = db.retakePermissions.find(
-      (p) => p.studentId === studentId && Number(p.roundNumber) === Number(roundNumber) && p.status === 'GRANTED'
+      (p) => sameStudentId(p.studentId, studentId) && Number(p.roundNumber) === Number(roundNumber) && p.status === 'GRANTED'
     );
   }
 
@@ -5208,11 +5333,14 @@ app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, 
 });
 
 // 4. Check Retake Permission for a Student and Round
-app.get('/api/retake/check/:studentId/:roundNumber', (req, res) => {
+app.get('/api/retake/check/:studentId/:roundNumber', async (req, res) => {
   const { studentId, roundNumber } = req.params;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const perm = (db.retakePermissions || []).find(
-    (p) => p.studentId === studentId && Number(p.roundNumber) === Number(roundNumber) && p.status === 'GRANTED'
+    (p) => sameStudentId(p.studentId, studentId) && Number(p.roundNumber) === Number(roundNumber) && p.status === 'GRANTED'
   );
 
   res.json({

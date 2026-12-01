@@ -52,11 +52,17 @@ export default function StudentQuizList({ onStartQuiz }) {
 
   useEffect(() => {
     load();
-    const refresh = setInterval(() => load(true), 15000);
+    const refresh = setInterval(() => load(true), 8000);
+    const onFocus = () => load(true);
+    const onVis = () => { if (!document.hidden) load(true); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       clearInterval(refresh);
       clearInterval(tick);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
 
