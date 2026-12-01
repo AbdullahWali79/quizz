@@ -1177,6 +1177,31 @@ export async function apiUpdateParticipant(id, changes) {
   };
 }
 
+export async function apiAdminResetStudentPassword(id, newPassword) {
+  const rawId = String(id || '').trim();
+  if (!rawId) return { success: false, error: 'Missing student ID.' };
+  const cleanPass = String(newPassword || '');
+  if (cleanPass.length < 6) return { success: false, error: 'New password must be at least 6 characters long.' };
+
+  try {
+    const res = await fetch(`${API_BASE}/participants/${encodeURIComponent(rawId)}/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ newPassword: cleanPass }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) {
+      return { success: true, ...data };
+    }
+    return { success: false, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err.message || 'Failed to reset student password.' };
+  }
+}
+
 export async function apiDeleteParticipant(id, studentId) {
   const rawId = String(id || '').trim();
   const rawStudentId = String(studentId || '').trim();

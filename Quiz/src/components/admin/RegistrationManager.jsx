@@ -29,13 +29,18 @@ import {
   Square,
   History,
   Sparkles,
-  Inbox
+  Inbox,
+  KeyRound,
+  EyeOff,
+  Copy,
+  Check
 } from 'lucide-react';
 import { 
   apiGetRegistrations, 
   apiUpdateRegistrationStatus, 
   apiUpdateParticipant, 
   apiDeleteParticipant,
+  apiAdminResetStudentPassword,
   adminCan,
   apiGetSemesterCohorts,
   apiPromoteStudentSemester,
@@ -77,7 +82,58 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [viewStudent, setViewStudent] = useState(null);
   const [editStudent, setEditStudent] = useState(null);
   const [actionPrompt, setActionPrompt] = useState(null); // { id, action: 'Reject' | 'Correction_Requested', note: '' }
+  const [resetPassModal, setResetPassModal] = useState(null); // { student, newPassword, showPass, saving, error, success, copied }
   const [statusMessage, setStatusMessage] = useState({ text: '', isError: false });
+
+  const openResetPasswordModal = (student) => {
+    setResetPassModal({
+      student,
+      newPassword: '',
+      showPass: true,
+      saving: false,
+      error: '',
+      success: '',
+      copied: false,
+    });
+  };
+
+  const generateTempStudentPassword = () => {
+    const rand = Math.floor(100000 + Math.random() * 900000);
+    setResetPassModal((prev) => prev ? { ...prev, newPassword: `BOB-${rand}`, showPass: true, error: '', success: '', copied: false } : prev);
+  };
+
+  const handleConfirmResetStudentPassword = async (e) => {
+    e.preventDefault();
+    if (!resetPassModal?.student) return;
+    const pass = String(resetPassModal.newPassword || '');
+    if (pass.length < 6) {
+      setResetPassModal((prev) => ({ ...prev, error: 'New password must be at least 6 characters.' }));
+      return;
+    }
+    setResetPassModal((prev) => ({ ...prev, saving: true, error: '', success: '' }));
+    const res = await apiAdminResetStudentPassword(
+      resetPassModal.student.id || resetPassModal.student.studentId,
+      pass
+    );
+    if (res && res.success) {
+      setResetPassModal((prev) => ({
+        ...prev,
+        saving: false,
+        error: '',
+        success: `New password set for ${prev.student.fullName}. Copy and share it with the student.`,
+      }));
+      setStatusMessage({
+        text: `Password reset for ${resetPassModal.student.fullName} (${resetPassModal.student.studentId}).`,
+        isError: false,
+      });
+    } else {
+      setResetPassModal((prev) => ({
+        ...prev,
+        saving: false,
+        error: (res && res.error) || 'Failed to reset password.',
+      }));
+    }
+  };
 
   const fetchRegistrations = async (isBackground = false) => {
     if (!isBackground) setLoading(true);
@@ -669,6 +725,14 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                             >
                               <Eye className="w-3.5 h-3.5" />
                             </button>
+
+                            {canManageStudents && (<button
+                              onClick={() => openResetPasswordModal(student)}
+                              className="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 transition-colors cursor-pointer"
+                              title="Reset Student Password (No old password required)"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>)}
 
                             {canManageStudents && (<button
                               onClick={() => setEditStudent(student)}
@@ -1284,7 +1348,21 @@ COMSATS University Islamabad`
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/10 flex-wrap">
+              {canManageStudents && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const st = viewStudent;
+                    setViewStudent(null);
+                    openResetPasswordModal(st);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-bold border border-amber-500/30 flex items-center gap-1.5 cursor-pointer mr-auto"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Reset Password</span>
+                </button>
+              )}
               {canApprove && (viewStudent.registrationStatus || viewStudent.status || 'Pending') !== 'Approved' && (
                 <button
                   type="button"
@@ -1433,6 +1511,128 @@ COMSATS University Islamabad`
                 Confirm {actionPrompt.action === 'Rejected' ? 'Rejection' : 'Correction'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN RESET STUDENT PASSWORD MODAL (No old password required) */}
+      {resetPassModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className={`p-6 sm:p-7 max-w-md w-full rounded-2xl border shadow-2xl relative space-y-4 ${
+            isDark ? 'bg-[#0b1020] border-amber-500/40 text-white' : 'bg-white border-slate-200 text-slate-900'
+          }`}>
+            <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="font-heading font-bold text-sm">Reset Student Password</h4>
+                  <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Create a new password directly (no old password needed)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetPassModal(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className={`p-3 rounded-xl border text-xs space-y-0.5 ${
+              isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-slate-50 border-slate-200'
+            }`}>
+              <div className="font-bold">{resetPassModal.student.fullName}</div>
+              <div className={`font-mono text-[11px] ${isDark ? 'text-blue-400' : 'text-blue-600'}`}>
+                {resetPassModal.student.studentId} • {resetPassModal.student.email}
+              </div>
+            </div>
+
+            <form onSubmit={handleConfirmResetStudentPassword} className="space-y-3.5 text-xs">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="font-bold">New Password (min 6 chars)</label>
+                  <button
+                    type="button"
+                    onClick={generateTempStudentPassword}
+                    className="text-[11px] font-bold text-blue-500 hover:underline cursor-pointer"
+                  >
+                    Generate Password
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={resetPassModal.showPass ? 'text' : 'password'}
+                    value={resetPassModal.newPassword}
+                    onChange={(e) => setResetPassModal((p) => ({ ...p, newPassword: e.target.value, error: '', success: '', copied: false }))}
+                    placeholder="e.g. BOB-123456"
+                    minLength={6}
+                    required
+                    className={`w-full pl-3.5 pr-20 py-2.5 rounded-xl border text-sm font-mono focus:outline-none ${
+                      isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  />
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                    {resetPassModal.newPassword && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(resetPassModal.newPassword);
+                          setResetPassModal((p) => ({ ...p, copied: true }));
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-blue-500 cursor-pointer"
+                        title="Copy password"
+                      >
+                        {resetPassModal.copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setResetPassModal((p) => ({ ...p, showPass: !p.showPass }))}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-500 cursor-pointer"
+                      title={resetPassModal.showPass ? 'Hide' : 'Show'}
+                    >
+                      {resetPassModal.showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {resetPassModal.error && (
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 font-semibold">
+                  {resetPassModal.error}
+                </div>
+              )}
+
+              {resetPassModal.success && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-semibold space-y-1">
+                  <div>{resetPassModal.success}</div>
+                  <div className="font-mono text-xs select-all">Password: {resetPassModal.newPassword}</div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResetPassModal(null)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                    isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetPassModal.saving}
+                  className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-heading font-bold cursor-pointer shadow-md"
+                >
+                  {resetPassModal.saving ? 'Saving...' : 'Set New Password'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

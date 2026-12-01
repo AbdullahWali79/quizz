@@ -3073,6 +3073,42 @@ app.put('/api/participants/:id', requirePermission('manage_students'), async (re
   res.json({ success: true, participant: participants[index], supabaseSynced: supaOk });
 });
 
+// Admin Reset Any Student's Password Without Old Password
+app.post('/api/participants/:id/reset-password', requirePermission('manage_students'), async (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!newPassword || newPassword.length < 6) {
+    return res.status(400).json({ success: false, error: 'New password must be at least 6 characters long.' });
+  }
+
+  const db = readDB();
+  const index = await findParticipantForAdmin(db, id);
+  if (index === -1) {
+    return res.status(404).json({ success: false, error: 'Candidate not found.' });
+  }
+
+  const student = db.participants[index];
+  student.passwordHash = bcrypt.hashSync(newPassword, 10);
+  student.updatedAt = new Date().toISOString();
+  db.participants[index] = student;
+
+  await persistDB(db);
+  const supaOk = await syncParticipantToSupabase(student);
+
+  addAuditLog(req.user.username, 'ADMIN_RESET_STUDENT_PASSWORD', 'participant', student.studentId || id, {
+    email: student.email,
+    fullName: student.fullName,
+  });
+
+  res.json({
+    success: true,
+    message: `Password reset for ${student.fullName} (${student.studentId || id}).`,
+    studentId: student.studentId || id,
+    supabaseSynced: supaOk,
+  });
+});
+
 // Delete Participant
 app.delete('/api/participants/:id', requirePermission('manage_students'), async (req, res) => {
   const id = String(req.params.id || '').trim();
