@@ -471,20 +471,10 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
     }
   }
 
-  const subjectCount = activeSubjects.length;
-  if (subjectCount === 0) {
+  if (activeSubjects.length === 0) {
     return {
       isValid: false,
       error: 'No subjects or questions available. Please add at least one subject and questions first.',
-      subjectBreakdown: {},
-      targetDistribution: {},
-    };
-  }
-
-  if (!count || count < subjectCount) {
-    return {
-      isValid: false,
-      error: `Every subject must have at least one question. Minimum ${subjectCount} question${subjectCount > 1 ? 's' : ''} required.`,
       subjectBreakdown: {},
       targetDistribution: {},
     };
@@ -523,6 +513,25 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
     }
   };
 
+  const populatedSubjects = activeSubjects.filter((subj) =>
+    (availableQuestions || []).some((q) => q && matchesSubject(q, subj))
+  );
+  const effectiveSubjects = populatedSubjects.length > 0 ? populatedSubjects : activeSubjects;
+
+  if (!count || count < 1) {
+    return {
+      isValid: false,
+      error: 'Please enter at least 1 question.',
+      subjectBreakdown: {},
+      targetDistribution: {},
+    };
+  }
+
+  const subjectsToUse = count < effectiveSubjects.length
+    ? effectiveSubjects.slice(0, count)
+    : effectiveSubjects;
+
+  const subjectCount = subjectsToUse.length;
   const baseCount = Math.floor(count / subjectCount);
   const remainder = count % subjectCount;
 
@@ -532,7 +541,7 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
   const usedIds = new Set();
 
   for (let i = 0; i < subjectCount; i++) {
-    const subj = activeSubjects[i];
+    const subj = subjectsToUse[i];
     const sId = subj.id || String(subj.name || `subj_${i}`).toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const sName = subj.name || sId;
     const needed = baseCount + (i < remainder ? 1 : 0);
@@ -549,18 +558,28 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
       hasEnough: subjectQuestions.length >= needed
     };
 
-    if (subjectQuestions.length < needed) {
-      return {
-        isValid: false,
-        error: `Subject "${sName}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions.`,
-        subjectBreakdown,
-        targetDistribution
-      };
-    }
-
-    const picked = subjectQuestions.slice(0, needed);
+    const picked = subjectQuestions.slice(0, Math.min(needed, subjectQuestions.length));
     picked.forEach((q) => { if (q.id) usedIds.add(q.id); });
     actualSelection.push(...picked);
+  }
+
+  if (actualSelection.length < count) {
+    for (const q of (availableQuestions || [])) {
+      if (actualSelection.length >= count) break;
+      if (q && (!q.id || !usedIds.has(q.id))) {
+        if (q.id) usedIds.add(q.id);
+        actualSelection.push(q);
+      }
+    }
+  }
+
+  if (actualSelection.length < count) {
+    return {
+      isValid: false,
+      error: `Only ${actualSelection.length} total question(s) are available across your active subjects, but ${count} requested.`,
+      subjectBreakdown,
+      targetDistribution
+    };
   }
 
   return {

@@ -352,10 +352,19 @@ export default function QuizzesManager({ isDark = true }) {
         </p>
         {breakdown && (
           <div className={`p-3 rounded-xl border text-xs ${isDark ? 'border-rose-500/30 bg-rose-500/5' : 'border-rose-200 bg-rose-50'}`}>
-            <div className="font-bold mb-1">Questions available per subject:</div>
-            <div className="flex flex-wrap gap-2">
+            <div className="font-bold mb-1.5">Questions available per subject:</div>
+            <div className="flex flex-wrap gap-1.5">
               {Object.entries(breakdown).map(([k, v]) => (
-                <span key={k} className="font-mono">{k}: {typeof v === 'object' ? JSON.stringify(v) : v}</span>
+                <span
+                  key={k}
+                  className={`px-2 py-0.5 rounded-lg border font-mono text-[11px] ${
+                    v && typeof v === 'object' && v.hasEnough === false
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-500 font-bold'
+                      : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                  }`}
+                >
+                  {v && typeof v === 'object' ? `${v.name || k}: ${v.available} avail / ${v.required} req` : `${k}: ${v}`}
+                </span>
               ))}
             </div>
           </div>

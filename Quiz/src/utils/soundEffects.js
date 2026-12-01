@@ -2,6 +2,7 @@
 // Works 100% offline with zero external audio assets!
 
 let audioCtx = null;
+let continuousBeepInterval = null;
 const pageLoadTimestamp = Date.now();
 
 // Guard against playing sounds on website open / page load
@@ -128,3 +129,44 @@ export const playCorrectChime = () => {
     });
   } catch (err) {}
 };
+
+// 5. Continuous Exam Lockdown / Cancellation Beep (loops until stopped on Admin unlock or Student logout)
+const playSingleLockBeep = () => {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(520, ctx.currentTime);
+    osc.frequency.linearRampToValueAtTime(340, ctx.currentTime + 0.25);
+
+    gain.gain.setValueAtTime(0.45, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.35);
+  } catch {}
+};
+
+export const startContinuousExamBeep = () => {
+  try {
+    if (continuousBeepInterval) return;
+    playSingleLockBeep();
+    continuousBeepInterval = setInterval(playSingleLockBeep, 700);
+  } catch {}
+};
+
+export const stopContinuousExamBeep = () => {
+  try {
+    if (continuousBeepInterval) {
+      clearInterval(continuousBeepInterval);
+      continuousBeepInterval = null;
+    }
+  } catch {}
+};
+
+export const isContinuousBeepActive = () => Boolean(continuousBeepInterval);

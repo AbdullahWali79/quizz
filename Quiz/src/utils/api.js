@@ -1791,6 +1791,38 @@ export async function apiTerminateQuizAttempt(attemptId, reason, infractionType)
   }
 }
 
+export async function apiLockQuizAttempt(attemptId, reason, infractionType, currentQuestionIndex = 0) {
+  try {
+    const res = await fetch(`${API_BASE}/quiz/lock-on-violation`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getStudentAuthToken()}`,
+      },
+      body: JSON.stringify({ attemptId, reason, infractionType, currentQuestionIndex }),
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) return data;
+    return { success: false, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function apiGetQuizAttemptStatus(attemptId) {
+  try {
+    const res = await fetch(`${API_BASE}/quiz/attempt-status/${encodeURIComponent(attemptId)}`, {
+      headers: { Authorization: `Bearer ${getStudentAuthToken()}` },
+    });
+    const data = await safeJson(res);
+    if (res.ok && data && data.success) return data;
+    return { success: false, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 // ==========================================
 // MULTI-QUIZ: STUDENT
 // ==========================================
@@ -2391,6 +2423,9 @@ export async function apiAcknowledgeProctorAlert(alertId, action) {
   updateLocalProctorAlerts((local) =>
     local.map((a) => (a.id === alertId ? { ...a, acknowledged: true, actionTaken: action } : a))
   );
+  try {
+    localStorage.setItem('bob_proctor_decision_event', JSON.stringify({ alertId, action, at: Date.now() }));
+  } catch {}
 
   try {
     const res = await fetch(`${API_BASE}/proctor/acknowledge-alert`, {
@@ -4046,33 +4081,73 @@ export async function apiStudentLogout(studentId) {
 }
 
 import { 
-  clientGeneratePracticeQuestion, 
-  clientSubmitPracticeAnswer, 
-  clientGetPracticeStats, 
+  clientGeneratePracticeQuestion,
+  clientGenerateGeminiPracticeQuestion,
+  clientSubmitPracticeAnswer,
+  clientGetPracticeStats,
   clientResetPracticeHistory,
   CS_DISCIPLINES
 } from './aiPracticeClient';
 
 // ====================================================================
-// AI PRACTICE QUESTIONS API CLIENT (WITH SEAMLESS REAL-TIME FALLBACK)
+// AI PRACTICE QUESTIONS API CLIENT (WITH STUDENT BYOK GEMINI + FALLBACK)
 // ====================================================================
 
-export async function apiGetNextAIPracticeQuestion({ subjectId = 'all', difficulty = 'All', questionType = 'All' } = {}) {
+export function getStudentGeminiApiKey(studentId = '') {
+  try {
+    const id = String(studentId || '').trim();
+    if (id) {
+      const scoped = localStorage.getItem(`bob_student_gemini_key_${id}`);
+      if (scoped) return scoped;
+    }
+    return localStorage.getItem('bob_student_gemini_key_default') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStudentGeminiApiKey(studentId = '', apiKey = '') {
+  try {
+    const id = String(studentId || '').trim();
+    const clean = String(apiKey || '').trim();
+    const storageKey = id ? `bob_student_gemini_key_${id}` : 'bob_student_gemini_key_default';
+    if (clean) {
+      localStorage.setItem(storageKey, clean);
+    } else {
+      localStorage.removeItem(storageKey);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function apiGetNextAIPracticeQuestion({
+  subjectId = 'all',
+  difficulty = 'All',
+  questionType = 'All',
+  geminiApiKey = '',
+  forceFresh = false
+} = {}) {
+  const loggedStudent = typeof getLoggedInStudent === 'function' ? getLoggedInStudent() : null;
+  const studentId = loggedStudent?.studentId || loggedStudent?.id || 'STUDENT';
+  const effectiveKey = String(geminiApiKey || getStudentGeminiApiKey(studentId) || '').trim();
+
   try {
     const params = new URLSearchParams();
     if (subjectId && subjectId !== 'all') params.append('subjectId', subjectId);
     if (difficulty && difficulty !== 'All') params.append('difficulty', difficulty);
     if (questionType && questionType !== 'All') params.append('questionType', questionType);
+    if (forceFresh || effectiveKey) params.append('fresh', '1');
 
     const token = getStudentAuthToken();
-    const loggedStudent = typeof getLoggedInStudent === 'function' ? getLoggedInStudent() : null;
-    const studentId = loggedStudent?.studentId || loggedStudent?.id || 'STUDENT';
 
     const headers = {
       'Content-Type': 'application/json',
       'x-student-id': studentId
     };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (effectiveKey) headers['x-gemini-api-key'] = effectiveKey;
 
     const res = await fetch(`${API_BASE}/ai-practice/next?${params.toString()}`, {
       method: 'GET',
@@ -4083,10 +4158,18 @@ export async function apiGetNextAIPracticeQuestion({ subjectId = 'all', difficul
       return { success: true, ...data };
     }
   } catch (err) {
-    console.warn('Backend practice question API unreachable, using client synthesis fallback:', err);
+    console.warn('Backend practice question API unreachable, using client synthesis/Gemini fallback:', err);
   }
 
-  // Instantaneous Client-Side Dynamic CS Practice Generation Fallback
+  // Client-Side Gemini BYOK or Dynamic CS Practice Generation Fallback
+  if (effectiveKey) {
+    return await clientGenerateGeminiPracticeQuestion({
+      subjectId,
+      difficulty,
+      questionType,
+      geminiApiKey: effectiveKey
+    });
+  }
   return clientGeneratePracticeQuestion({ subjectId, difficulty, questionType });
 }
 

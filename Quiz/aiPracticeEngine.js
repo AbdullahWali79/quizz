@@ -207,38 +207,79 @@ export function normalizeSubjectId(input) {
 }
 
 /**
- * Calls live Gemini or OpenAI API if configured in environment
+ * Calls live Gemini or OpenAI API if configured via student-supplied key or environment
  */
-async function callLiveLLM(prompt) {
-  const geminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || process.env.AI_API_KEY;
-  if (geminiKey) {
+async function callGeminiWithKey(prompt, rawKey) {
+  const geminiKey = String(rawKey || '').trim();
+  if (!geminiKey) return { parsed: null, error: null };
+
+  const bodyPayload = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.75,
+    }
+  });
+
+  // AQ.* keys belong to Google Cloud / Vertex AI Express; AIza* belong to Google AI Studio
+  const isVertexKey = geminiKey.startsWith('AQ.');
+  const endpoints = isVertexKey
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+      ];
+
+  let lastError = null;
+  for (const url of endpoints) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${geminiKey}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.75,
-          }
-        }),
-        signal: AbortSignal.timeout(8000)
+        body: bodyPayload,
+        signal: AbortSignal.timeout(10000)
       });
       if (res.ok) {
         const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) {
-          const parsed = JSON.parse(text);
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        if (cleaned) {
+          const parsed = JSON.parse(cleaned);
           if (parsed.question && Array.isArray(parsed.options) && parsed.options.length === 4) {
-            return parsed;
+            return { parsed, error: null };
           }
         }
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        lastError = errData?.error?.message || `HTTP ${res.status}`;
       }
     } catch (err) {
-      console.warn('[AI ENGINE] Gemini call bypassed, using internal generative engine:', err.message);
+      lastError = err.message || 'Network error';
     }
+  }
+  return { parsed: null, error: lastError };
+}
+
+async function callLiveLLM(prompt, customGeminiKey = '') {
+  const customClean = String(customGeminiKey || '').trim();
+  const envGeminiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || process.env.AI_API_KEY || '';
+  let customError = null;
+
+  if (customClean) {
+    const customRes = await callGeminiWithKey(prompt, customClean);
+    if (customRes.parsed) return { parsed: customRes.parsed, usedCustomKey: true, warning: null };
+    customError = customRes.error || 'Gemini API key rejected or unreachable.';
+    console.warn('[AI ENGINE] Custom student Gemini key failed:', customError);
+  }
+
+  if (envGeminiKey) {
+    const envRes = await callGeminiWithKey(prompt, envGeminiKey);
+    if (envRes.parsed) return { parsed: envRes.parsed, usedCustomKey: false, warning: customError };
   }
 
   const openAiKey = process.env.OPENAI_API_KEY;
@@ -267,7 +308,7 @@ async function callLiveLLM(prompt) {
         if (content) {
           const parsed = JSON.parse(content);
           if (parsed.question && Array.isArray(parsed.options) && parsed.options.length === 4) {
-            return parsed;
+            return { parsed, usedCustomKey: false, warning: customError };
           }
         }
       }
@@ -276,7 +317,7 @@ async function callLiveLLM(prompt) {
     }
   }
 
-  return null;
+  return { parsed: null, usedCustomKey: false, warning: customError };
 }
 
 /**
@@ -642,16 +683,17 @@ function synthesizeDynamicCSQuestion(subjectId, difficulty = 'Medium', questionT
  * Public method: Generates a completely new practice question.
  * Checks external LLM first; falls back to dynamic CS synthesis.
  */
-export async function generateAIPracticeQuestion({ subjectId = 'pf', difficulty = 'Medium', questionType = 'mcq', db }) {
+export async function generateAIPracticeQuestion({ subjectId = 'pf', difficulty = 'Medium', questionType = 'mcq', db, customGeminiKey = '' }) {
   const normId = normalizeSubjectId(subjectId);
   const disc = CS_DISCIPLINES[normId] || CS_DISCIPLINES.pf;
 
   // Extract concepts from admin question bank for contextual prompt
   const adminConcepts = extractAdminLearningConcepts(db);
   const subjectConcepts = adminConcepts[normId];
-  const targetTopic = subjectConcepts?.extractedTopics?.[Math.floor(Math.random() * subjectConcepts.extractedTopics.length)] || disc.topics[0];
+  const topicsPool = (subjectConcepts?.extractedTopics?.length ? subjectConcepts.extractedTopics : disc.topics) || disc.topics;
+  const targetTopic = topicsPool[Math.floor(Math.random() * topicsPool.length)] || disc.topics[0];
 
-  // Try live LLM call if configured
+  // Try live LLM call if configured (prefer student's Gemini key if supplied)
   const prompt = `You are an expert Computer Science professor for the prestigious "Battle of Brains" competition.
 Generate a BRAND NEW, rigorous practice question for the subject "${disc.name}".
 Specific Topic: "${targetTopic}".
@@ -672,7 +714,8 @@ STRICT RULES:
   "topic": "${targetTopic}"
 }`;
 
-  const liveResult = await callLiveLLM(prompt);
+  const llmOutcome = await callLiveLLM(prompt, customGeminiKey);
+  const liveResult = llmOutcome?.parsed;
   if (liveResult && liveResult.question && Array.isArray(liveResult.options) && liveResult.options.length === 4) {
     const safeCorrectIndex = (typeof liveResult.correctIndex === 'number' && liveResult.correctIndex >= 0 && liveResult.correctIndex < 4) ? liveResult.correctIndex : 0;
     return {
@@ -690,20 +733,27 @@ STRICT RULES:
       learningObjective: liveResult.learningObjective || disc.learningObjectives[0],
       generatedAt: new Date().toISOString(),
       sourceConcept: targetTopic,
-      isAIGenerated: true
+      isAIGenerated: true,
+      sourceEngine: 'gemini-live',
+      aiWarning: llmOutcome.warning || null
     };
   }
 
   // Algorithmic dynamic synthesis fallback
-  return synthesizeDynamicCSQuestion(normId, difficulty, questionType);
+  const synth = synthesizeDynamicCSQuestion(normId, difficulty, questionType);
+  return {
+    ...synth,
+    sourceEngine: 'built-in-engine',
+    aiWarning: llmOutcome?.warning || null
+  };
 }
 
 /**
  * Question History & Continuous Practice Management
  * Retrieves the next practice question for a student, strictly avoiding repeated questions.
- * If all existing generated questions have been seen, generates a new one on the fly.
+ * If all existing generated questions have been seen (or custom Gemini key requests live AI), generates a new one on the fly.
  */
-export async function getNextPracticeQuestionForStudent({ studentId, subjectId = 'all', difficulty = 'All', questionType = 'All', db }) {
+export async function getNextPracticeQuestionForStudent({ studentId, subjectId = 'all', difficulty = 'All', questionType = 'All', db, customGeminiKey = '', forceFresh = false }) {
   if (!db.aiPracticeQuestions) db.aiPracticeQuestions = [];
   if (!db.studentSeenPracticeQuestions) db.studentSeenPracticeQuestions = {};
   if (!db.studentPracticeHistory) db.studentPracticeHistory = [];
@@ -716,14 +766,17 @@ export async function getNextPracticeQuestionForStudent({ studentId, subjectId =
   // Union of seen and attempted questions to avoid repetition
   const excludedIds = new Set([...seenIds, ...attemptedIds]);
 
-  // Filter existing pool
-  const candidatePool = db.aiPracticeQuestions.filter((q) => {
-    if (excludedIds.has(q.id)) return false;
-    if (subjectId !== 'all' && q.subjectId !== normalizeSubjectId(subjectId)) return false;
-    if (difficulty !== 'All' && q.difficulty.toLowerCase() !== difficulty.toLowerCase()) return false;
-    if (questionType !== 'All' && q.questionType.toLowerCase() !== questionType.toLowerCase()) return false;
-    return true;
-  });
+  // Filter existing pool (skip pool when custom Gemini key or forceFresh requests a fresh Gemini generation)
+  const useLiveGenerationFirst = Boolean(String(customGeminiKey || '').trim()) || Boolean(forceFresh);
+  const candidatePool = useLiveGenerationFirst
+    ? []
+    : db.aiPracticeQuestions.filter((q) => {
+        if (excludedIds.has(q.id)) return false;
+        if (subjectId !== 'all' && q.subjectId !== normalizeSubjectId(subjectId)) return false;
+        if (difficulty !== 'All' && q.difficulty.toLowerCase() !== difficulty.toLowerCase()) return false;
+        if (questionType !== 'All' && q.questionType.toLowerCase() !== questionType.toLowerCase()) return false;
+        return true;
+      });
 
   let selectedQuestion = null;
 
@@ -731,7 +784,7 @@ export async function getNextPracticeQuestionForStudent({ studentId, subjectId =
     // Pick an unseen question from the generated pool
     selectedQuestion = candidatePool[Math.floor(Math.random() * candidatePool.length)];
   } else {
-    // Student has seen all existing questions or pool is empty: dynamically generate a brand new question!
+    // Student has seen all existing questions, pool is empty, or custom Gemini key is provided: generate a brand new question!
     const targetSub = subjectId === 'all' 
       ? Object.keys(CS_DISCIPLINES)[Math.floor(Math.random() * 7)] 
       : normalizeSubjectId(subjectId);
@@ -742,7 +795,8 @@ export async function getNextPracticeQuestionForStudent({ studentId, subjectId =
       subjectId: targetSub,
       difficulty: targetDiff,
       questionType: targetType,
-      db
+      db,
+      customGeminiKey
     });
 
     db.aiPracticeQuestions.push(selectedQuestion);
@@ -768,7 +822,9 @@ export async function getNextPracticeQuestionForStudent({ studentId, subjectId =
     question: selectedQuestion.question,
     options: selectedQuestion.options,
     learningObjective: selectedQuestion.learningObjective,
-    isAIGenerated: true
+    isAIGenerated: true,
+    sourceEngine: selectedQuestion.sourceEngine || 'built-in-engine',
+    aiWarning: selectedQuestion.aiWarning || null
   };
 }
 

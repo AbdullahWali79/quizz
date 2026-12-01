@@ -501,13 +501,141 @@ export function clientGeneratePracticeQuestion({ subjectId = 'all', difficulty =
     question: candidate.question,
     options: candidate.options,
     learningObjective: candidate.learningObjective,
-    isAIGenerated: true
+    isAIGenerated: true,
+    sourceEngine: candidate.sourceEngine || 'built-in-engine'
   };
 
   return {
     success: true,
     question: sanitized,
+    usedGeminiLive: candidate.sourceEngine === 'gemini-live',
     stats: clientGetPracticeStats()
+  };
+}
+
+/**
+ * Generates a live practice question directly from the student's free Google Gemini API key
+ * (supports both Google AI Studio AIza* keys and Vertex Express AQ.* keys) with offline fallback.
+ */
+export async function clientGenerateGeminiPracticeQuestion({
+  subjectId = 'all',
+  difficulty = 'All',
+  questionType = 'All',
+  geminiApiKey = ''
+} = {}) {
+  const cleanKey = String(geminiApiKey || '').trim();
+  if (!cleanKey) {
+    return clientGeneratePracticeQuestion({ subjectId, difficulty, questionType });
+  }
+
+  const normSub = subjectId && subjectId !== 'all' ? normalizeSubjectId(subjectId) : null;
+  const targetSub = normSub || Object.keys(CS_DISCIPLINES)[Math.floor(Math.random() * 7)];
+  const disc = CS_DISCIPLINES[targetSub] || CS_DISCIPLINES.pf;
+  const targetDiff = difficulty && difficulty !== 'All' ? difficulty : 'Medium';
+  const targetType = questionType && questionType !== 'All' ? questionType : 'mcq';
+  const targetTopic = disc.topics[Math.floor(Math.random() * disc.topics.length)] || disc.topics[0];
+
+  const prompt = `You are an expert Computer Science professor for the "Battle of Brains" competition.
+Generate ONE unique, rigorous practice MCQ question for "${disc.name}".
+Topic: "${targetTopic}". Difficulty: "${targetDiff}". Type: "${targetType}".
+Output strictly valid JSON:
+{
+  "question": "string",
+  "options": ["Option A", "Option B", "Option C", "Option D"],
+  "correctIndex": 0,
+  "explanation": "clear pedagogical explanation",
+  "learningObjective": "short objective",
+  "topic": "${targetTopic}"
+}`;
+
+  const bodyPayload = JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json', temperature: 0.75 }
+  });
+
+  const isVertexKey = cleanKey.startsWith('AQ.');
+  const endpoints = isVertexKey
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`
+      ];
+
+  let lastError = null;
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyPayload
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        if (cleaned) {
+          const parsed = JSON.parse(cleaned);
+          if (parsed.question && Array.isArray(parsed.options) && parsed.options.length === 4) {
+            const safeIdx = typeof parsed.correctIndex === 'number' && parsed.correctIndex >= 0 && parsed.correctIndex < 4 ? parsed.correctIndex : 0;
+            const candidate = {
+              id: generateId('AI-GEM'),
+              subjectId: targetSub,
+              subjectName: disc.name,
+              topic: parsed.topic || targetTopic,
+              difficulty: targetDiff,
+              questionType: targetType,
+              question: parsed.question,
+              options: parsed.options,
+              correctIndex: safeIdx,
+              correctAnswer: parsed.options[safeIdx],
+              explanation: parsed.explanation || 'Concept verified via Gemini AI.',
+              learningObjective: parsed.learningObjective || disc.learningObjectives[0],
+              isAIGenerated: true,
+              sourceEngine: 'gemini-live'
+            };
+            const pool = getStoredPool();
+            pool.push(candidate);
+            saveStoredPool(pool);
+            addSeenId(candidate.id);
+            const sanitized = {
+              id: candidate.id,
+              subjectId: candidate.subjectId,
+              subjectName: candidate.subjectName,
+              topic: candidate.topic,
+              difficulty: candidate.difficulty,
+              questionType: candidate.questionType,
+              question: candidate.question,
+              options: candidate.options,
+              learningObjective: candidate.learningObjective,
+              isAIGenerated: true,
+              sourceEngine: 'gemini-live'
+            };
+            return {
+              success: true,
+              question: sanitized,
+              usedGeminiLive: true,
+              stats: clientGetPracticeStats()
+            };
+          }
+        }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        lastError = errBody?.error?.message || `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastError = err.message || 'Network error';
+    }
+  }
+
+  const fallback = clientGeneratePracticeQuestion({ subjectId, difficulty, questionType });
+  return {
+    ...fallback,
+    aiWarning: lastError ? `Gemini API key error (${lastError}) — using built-in practice engine.` : null
   };
 }
 

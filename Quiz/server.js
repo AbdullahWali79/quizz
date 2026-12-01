@@ -362,7 +362,7 @@ function isSameQuiz(record, quizId) {
 // ====================================================================
 const LEGACY_QUIZ_ID = 'QUIZ-LEGACY';
 const DEFAULT_SECONDS_PER_QUESTION = 15;
-const FINISHED_ATTEMPT_STATUSES = ['completed', 'timed_out', 'terminated'];
+const FINISHED_ATTEMPT_STATUSES = ['completed', 'timed_out', 'terminated', 'cancelled', 'disqualified'];
 
 // Attempts/results made before quizzes had IDs belong to the legacy quiz
 function attemptQuizId(record) {
@@ -429,12 +429,14 @@ function studentQuizView(db, quiz, studentId, now = Date.now()) {
   const mine = (db.attempts || [])
     .filter((a) => a.studentId === studentId && attemptQuizId(a) === quiz.id)
     .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
+  const cancelledAttempt = mine.find((a) => a.status === 'cancelled' || a.status === 'disqualified');
+  const lockedAttempt = mine.find((a) => a.status === 'locked');
   const finished = mine.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status));
   const inProgress = mine.find((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now);
 
   const perms = (db.retakePermissions || []).filter((p) => p.studentId === studentId && p.status === 'GRANTED');
   const needsRetake = finished.length > 0 || state === 'ENDED';
-  const hasRetakePermission = needsRetake && (
+  const hasRetakePermission = !cancelledAttempt && !lockedAttempt && needsRetake && (
     perms.some((p) => permissionQuizId(p) === quiz.id) || perms.some((p) => !permissionQuizId(p))
   );
 
@@ -442,24 +444,32 @@ function studentQuizView(db, quiz, studentId, now = Date.now()) {
     .filter((r) => r.studentId === studentId && r.quizId === quiz.id)
     .sort((a, b) => new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0))[0] || null;
 
-  const myStatus = inProgress
-    ? 'IN_PROGRESS'
-    : finished.length > 0
-      ? 'ATTEMPTED'
-      : state === 'ENDED'
-        ? 'MISSED'
-        : state === 'LIVE'
-          ? 'AVAILABLE'
-          : 'UPCOMING';
+  const myStatus = cancelledAttempt
+    ? 'CANCELLED'
+    : lockedAttempt
+      ? 'LOCKED'
+      : inProgress
+        ? 'IN_PROGRESS'
+        : finished.length > 0
+          ? 'ATTEMPTED'
+          : state === 'ENDED'
+            ? 'MISSED'
+            : state === 'LIVE'
+              ? 'AVAILABLE'
+              : 'UPCOMING';
 
-  const canStart = state !== 'UPCOMING' && Boolean(inProgress || hasRetakePermission || (state === 'LIVE' && finished.length === 0));
-  const canRequestRetake = (myStatus === 'ATTEMPTED' || myStatus === 'MISSED') && !hasRetakePermission &&
+  const canStart = !cancelledAttempt && !lockedAttempt && state !== 'UPCOMING' && Boolean(inProgress || hasRetakePermission || (state === 'LIVE' && finished.length === 0));
+  const canRequestRetake = !cancelledAttempt && !lockedAttempt && (myStatus === 'ATTEMPTED' || myStatus === 'MISSED') && !hasRetakePermission &&
     !(latestRequest && latestRequest.status === 'PENDING');
   const scores = finished.map((a) => Number(a.score) || 0);
 
   return {
     ...publicQuiz(quiz, now),
     myStatus,
+    isCancelled: Boolean(cancelledAttempt),
+    isLockedPendingAdmin: Boolean(lockedAttempt),
+    lockedAttemptId: lockedAttempt ? lockedAttempt.id : null,
+    lockReason: cancelledAttempt?.terminationReason || lockedAttempt?.lockReason || null,
     attemptsCount: finished.length,
     lastScore: finished.length ? Number(finished[0].score) || 0 : null,
     bestScore: scores.length ? Math.max(...scores) : null,
@@ -635,18 +645,35 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
     };
   }
 
-  // Only include configured subjects that have questions if any subset has questions? No—if admin explicitly configured subjects,
-  // check every configured subject when count >= activeSubjects.length, or use configured subjects cleanly.
-  const subjectCount = activeSubjects.length;
-  if (!count || count < subjectCount) {
+  // Keep only subjects that actually have >= 1 active question so empty/0-question subjects (like AI) never block quiz creation
+  const populatedSubjects = activeSubjects.filter((subj) =>
+    (availableQuestions || []).some((q) => q && q.id && questionMatchesSubject(q, subj))
+  );
+
+  const effectiveSubjects = populatedSubjects.length > 0 ? populatedSubjects : activeSubjects;
+  if (effectiveSubjects.length === 0 || !availableQuestions || availableQuestions.length === 0) {
     return {
       isValid: false,
-      error: `Every subject must have at least one question. Minimum ${subjectCount} question${subjectCount > 1 ? 's' : ''} required.`,
+      error: 'No questions available in the Question Bank. Please add questions first.',
       subjectBreakdown: {},
       targetDistribution: {},
     };
   }
 
+  if (!count || count < 1) {
+    return {
+      isValid: false,
+      error: 'Please enter at least 1 question.',
+      subjectBreakdown: {},
+      targetDistribution: {},
+    };
+  }
+
+  const subjectsToUse = count < effectiveSubjects.length
+    ? effectiveSubjects.slice(0, count)
+    : effectiveSubjects;
+
+  const subjectCount = subjectsToUse.length;
   const baseCount = Math.floor(count / subjectCount);
   const remainder = count % subjectCount;
 
@@ -656,7 +683,7 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
   const usedIds = new Set();
 
   for (let i = 0; i < subjectCount; i++) {
-    const subj = activeSubjects[i];
+    const subj = subjectsToUse[i];
     const sId = subj.id || String(subj.name || `subj_${i}`).toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const sName = subj.name || sId;
     const needed = baseCount + (i < remainder ? 1 : 0);
@@ -666,6 +693,7 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
       (q) => q && q.id && !usedIds.has(q.id) && questionMatchesSubject(q, subj)
     );
 
+    const take = Math.min(needed, subjectQuestions.length);
     subjectBreakdown[sId] = {
       name: sName,
       required: needed,
@@ -673,18 +701,28 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
       hasEnough: subjectQuestions.length >= needed
     };
 
-    if (subjectQuestions.length < needed) {
-      return {
-        isValid: false,
-        error: `Subject "${sName}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions. Please upload or add more questions to this subject.`,
-        subjectBreakdown,
-        targetDistribution
-      };
-    }
-
-    const picked = subjectQuestions.slice(0, needed);
+    const picked = subjectQuestions.slice(0, take);
     picked.forEach((q) => usedIds.add(q.id));
     actualSelection.push(...picked);
+  }
+
+  // Top up any shortfall from remaining available questions across populated subjects
+  if (actualSelection.length < count) {
+    const remainingPool = (availableQuestions || []).filter((q) => q && q.id && !usedIds.has(q.id));
+    for (const q of remainingPool) {
+      if (actualSelection.length >= count) break;
+      usedIds.add(q.id);
+      actualSelection.push(q);
+    }
+  }
+
+  if (actualSelection.length < count) {
+    return {
+      isValid: false,
+      error: `Only ${actualSelection.length} total question(s) are available across your active subjects, but ${count} requested.`,
+      subjectBreakdown,
+      targetDistribution
+    };
   }
 
   return {
@@ -4129,7 +4167,29 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   const mine = attempts.filter((a) => a.studentId === studentId && attemptQuizId(a) === quiz.id);
   const perQ = quiz.timePerQuestionSeconds || DEFAULT_SECONDS_PER_QUESTION;
 
-  // 3. Resume an unfinished attempt
+  // 3. Block cancelled or locked quizzes immediately (cancelled quizzes can NEVER be reopened)
+  const cancelledAttempt = mine.find((a) => a.status === 'cancelled' || a.status === 'disqualified');
+  if (cancelledAttempt) {
+    return res.status(403).json({
+      error: `This quiz ("${quiz.title}") was cancelled by the administrator due to a security rule violation and cannot be reopened.`,
+      isCancelled: true,
+      isLocked: true,
+      quizId: quiz.id,
+    });
+  }
+
+  const lockedAttempt = mine.find((a) => a.status === 'locked');
+  if (lockedAttempt) {
+    return res.status(403).json({
+      error: 'Your quiz is currently LOCKED due to a security violation. Wait for the administrator to allow continuation or cancel.',
+      isLockedPendingAdmin: true,
+      attemptId: lockedAttempt.id,
+      quizId: quiz.id,
+      isLocked: true,
+    });
+  }
+
+  // Resume an unfinished attempt
   const ongoing = mine.find((a) => a.status === 'in_progress');
   if (ongoing) {
     const ongoingQs = ongoing.allocatedQuestions || [];
@@ -4140,6 +4200,9 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
       await persistDB(db, { snapshotOnly: true });
     } else if (now < new Date(ongoing.expiresAt).getTime()) {
       const nextIdx = ongoingQs.findIndex((q) => !answeredIds.has(q.id));
+      const resumeIdx = typeof ongoing.resumeQuestionIndex === 'number'
+        ? Math.min(Math.max(0, ongoing.resumeQuestionIndex), Math.max(0, ongoingQs.length - 1))
+        : (nextIdx >= 0 ? nextIdx : (ongoing.answers || []).length);
       return res.json({
         success: true,
         attempt: {
@@ -4149,7 +4212,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
           roundNumber: 1,
           expiresAt: ongoing.expiresAt,
           questions: ongoingQs,
-          submittedCount: nextIdx >= 0 ? nextIdx : (ongoing.answers || []).length,
+          submittedCount: resumeIdx,
           timeLimitSeconds: perQ,
           isRetake: Boolean(ongoing.isRetake),
         },
@@ -4385,6 +4448,116 @@ app.post('/api/quiz/terminate', requireParticipant, (req, res) => {
   }).catch((err) => {
     console.error('Error terminating attempt:', err);
     res.status(500).json({ error: 'Server error terminating attempt.' });
+  });
+});
+
+// Lock an active attempt immediately on key-press / rule violation and alert admin;
+// Student waits on lock screen until Admin clicks "Allow & Continue Next" or "Cancel Quiz".
+app.post('/api/quiz/lock-on-violation', requireParticipant, (req, res) => {
+  return withDBLock(async () => {
+    const { attemptId, reason, infractionType, currentQuestionIndex } = req.body || {};
+    const studentId = req.user.studentId;
+
+    const { db, attempt } = await findAttemptForStudent(attemptId, studentId);
+    if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+
+    if (attempt.status === 'cancelled' || attempt.status === 'disqualified') {
+      return res.json({
+        success: true,
+        attemptId: attempt.id,
+        status: attempt.status,
+        adminDecision: 'CANCELLED',
+        reason: attempt.terminationReason || 'Quiz cancelled by administrator.',
+      });
+    }
+
+    if (attempt.status === 'locked') {
+      return res.json({
+        success: true,
+        attemptId: attempt.id,
+        status: 'locked',
+        adminDecision: attempt.adminDecision || 'PENDING',
+        reason: attempt.lockReason,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanReason = String(reason || 'Key press or exam lockdown rule violated during LIVE quiz.').slice(0, 500);
+    const cleanType = String(infractionType || 'KEY_PRESS_LOCKOUT').slice(0, 64);
+    const qIdx = Math.max(0, Number(currentQuestionIndex) || 0);
+
+    attempt.status = 'locked';
+    attempt.adminDecision = 'PENDING';
+    attempt.lockedAt = nowIso;
+    attempt.lockReason = cleanReason;
+    attempt.lockType = cleanType;
+    attempt.lockedQuestionIndex = qIdx;
+
+    const student = (db.participants || []).find((p) => p.studentId === studentId) || req.user;
+    const quizObj = (db.quizzes || []).find((qz) => qz.id === attempt.quizId);
+    db.liveProctorAlerts = [{
+      id: `ALERT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      attemptId: attempt.id,
+      quizId: attempt.quizId || null,
+      quizTitle: quizObj?.title || 'Live Quiz',
+      studentId,
+      studentName: student.fullName || attempt.studentName || 'Contestant',
+      studentEmail: student.email || req.user.email || '',
+      campus: student.campus || 'Islamabad Campus',
+      degreeProgram: student.degreeProgram || 'BS Computer Science',
+      semester: student.semester || '4th Semester',
+      roundNumber: Number(attempt.roundNumber) || 1,
+      lockedQuestionIndex: qIdx,
+      infractionType: cleanType,
+      details: `EXAM LOCKED (Awaiting Admin Decision): ${cleanReason}`,
+      timestamp: nowIso,
+      acknowledged: false,
+      status: 'EXAM_LOCKED_PENDING_ADMIN',
+    }, ...(db.liveProctorAlerts || [])].slice(0, 100);
+
+    await persistDB(db, { snapshotOnly: true });
+    addAuditLog(studentId, 'QUIZ_LOCKED_PENDING_ADMIN', 'quiz_engine', attempt.id, {
+      reason: cleanReason,
+      infractionType: cleanType,
+      questionIndex: qIdx,
+    });
+
+    res.json({
+      success: true,
+      attemptId: attempt.id,
+      status: 'locked',
+      adminDecision: 'PENDING',
+      reason: cleanReason,
+    });
+  }).catch((err) => {
+    console.error('Error locking attempt:', err);
+    res.status(500).json({ error: 'Server error locking quiz.' });
+  });
+});
+
+// Poll attempt lock / admin decision status while student is locked
+app.get('/api/quiz/attempt-status/:attemptId', requireParticipant, async (req, res) => {
+  const { attemptId } = req.params;
+  const studentId = req.user.studentId;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
+  const db = readDB();
+  const attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
+  if (!attempt) return res.status(404).json({ error: 'Attempt not found.' });
+
+  const totalQs = (attempt.allocatedQuestions || attempt.allocatedQuestionIds || []).length;
+  res.json({
+    success: true,
+    attemptId: attempt.id,
+    quizId: attempt.quizId || null,
+    status: attempt.status,
+    adminDecision: attempt.adminDecision || (attempt.status === 'locked' ? 'PENDING' : attempt.status === 'cancelled' || attempt.status === 'disqualified' ? 'CANCELLED' : 'ALLOWED'),
+    resumeQuestionIndex: typeof attempt.resumeQuestionIndex === 'number'
+      ? attempt.resumeQuestionIndex
+      : Math.min((attempt.lockedQuestionIndex || 0) + 1, Math.max(0, totalQs - 1)),
+    expiresAt: attempt.expiresAt,
+    reason: attempt.terminationReason || attempt.lockReason || '',
   });
 });
 
@@ -4759,7 +4932,8 @@ function allowPracticeParticipant(req, res, next) {
 app.get('/api/ai-practice/next', allowPracticeParticipant, async (req, res) => {
   try {
     const studentId = req.user?.studentId || req.user?.id || req.headers['x-student-id'] || req.query.studentId || 'STUDENT';
-    const { subjectId = 'all', difficulty = 'All', questionType = 'All' } = req.query;
+    const { subjectId = 'all', difficulty = 'All', questionType = 'All', fresh = '0' } = req.query;
+    const customGeminiKey = String(req.headers['x-gemini-api-key'] || '').trim();
 
     const db = readDB();
     const sanitizedQuestion = await getNextPracticeQuestionForStudent({
@@ -4767,14 +4941,18 @@ app.get('/api/ai-practice/next', allowPracticeParticipant, async (req, res) => {
       subjectId,
       difficulty,
       questionType,
-      db
+      db,
+      customGeminiKey,
+      forceFresh: fresh === '1'
     });
 
     writeDB(db);
 
     res.json({
       success: true,
-      question: sanitizedQuestion
+      question: sanitizedQuestion,
+      usedGeminiLive: sanitizedQuestion?.sourceEngine === 'gemini-live',
+      aiWarning: sanitizedQuestion?.aiWarning || null
     });
   } catch (err) {
     console.error('[AI PRACTICE ERROR]:', err);
@@ -7339,9 +7517,12 @@ app.get('/api/proctor/live-alerts', requirePermission('proctoring'), (req, res) 
   res.json(db.liveProctorAlerts || []);
 });
 
-// Admin acknowledges / takes disciplinary action on alert
-app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), (req, res) => {
-  const { alertId, action } = req.body; // action: 'DISMISS' | 'WARN_STUDENT' | 'DISQUALIFY_STUDENT'
+// Admin acknowledges / decides locked exam: ALLOW_CONTINUE | CANCEL_QUIZ | DISQUALIFY_STUDENT | WARN_STUDENT | DISMISS
+app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), async (req, res) => {
+  const { alertId, action } = req.body;
+  if (getSupabaseServerClient()) {
+    try { await refreshFromSupabase({ force: true }); } catch {}
+  }
   const db = readDB();
   const alerts = db.liveProctorAlerts || [];
   const alert = alerts.find((a) => a.id === alertId);
@@ -7350,32 +7531,100 @@ app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), (req
     return res.status(404).json({ error: 'Alert not found.' });
   }
 
+  const nowIso = new Date().toISOString();
   alert.acknowledged = true;
   alert.actionTaken = action || 'DISMISSED';
 
-  if (action === 'DISQUALIFY_STUDENT') {
-    // Mark participant as Disqualified
-    const participants = db.participants || [];
-    const p = participants.find((cand) => cand.studentId === alert.studentId);
-    if (p) {
-      p.registrationStatus = 'Disqualified';
+  const attempts = db.attempts || [];
+  const targetAttempt = alert.attemptId
+    ? attempts.find((att) => att.id === alert.attemptId)
+    : attempts.find((att) => att.studentId === alert.studentId && (att.status === 'locked' || att.status === 'in_progress'));
+
+  if (action === 'ALLOW_CONTINUE') {
+    if (targetAttempt) {
+      const totalQs = (targetAttempt.allocatedQuestions || targetAttempt.allocatedQuestionIds || []).length;
+      const lockedIdx = Number(targetAttempt.lockedQuestionIndex ?? alert.lockedQuestionIndex ?? 0);
+      const nextIdx = lockedIdx + 1 < totalQs ? lockedIdx + 1 : lockedIdx;
+      targetAttempt.status = 'in_progress';
+      targetAttempt.adminDecision = 'ALLOWED';
+      targetAttempt.resumeQuestionIndex = Math.max(0, nextIdx);
+      targetAttempt.unlockedAt = nowIso;
+      targetAttempt.unlockedBy = req.user.username;
+      const remainingQs = Math.max(1, totalQs - targetAttempt.resumeQuestionIndex);
+      const perQSec = 30;
+      targetAttempt.expiresAt = new Date(Date.now() + remainingQs * perQSec * 1000 + 60000).toISOString();
     }
-    // Finalize active attempts with 0 score
-    const attempts = db.attempts || [];
-    const a = attempts.find((att) => att.studentId === alert.studentId && att.roundNumber === alert.roundNumber);
-    if (a) {
-      a.status = 'disqualified';
-      a.isFinished = true;
-      a.score = 0;
+    alerts.forEach((a) => {
+      if (a.studentId === alert.studentId && !a.acknowledged) {
+        a.acknowledged = true;
+        a.actionTaken = 'ALLOW_CONTINUE';
+      }
+    });
+    addNotification(alert.studentId, 'Exam Unlocked by Admin', 'The administrator approved continuation. Please re-enter Fullscreen and continue from the next question.', 'success');
+  } else if (action === 'CANCEL_QUIZ' || action === 'DISQUALIFY_STUDENT') {
+    if (action === 'DISQUALIFY_STUDENT') {
+      const p = (db.participants || []).find((cand) => cand.studentId === alert.studentId);
+      if (p) p.registrationStatus = 'Disqualified';
     }
-    addNotification(alert.studentId, 'Disqualification Notice', 'You have been officially disqualified by the examination committee for malpractice.', 'danger');
+    if (targetAttempt) {
+      const totalQuestions = (targetAttempt.allocatedQuestionIds || targetAttempt.allocatedQuestions || []).length;
+      const answersList = targetAttempt.answers || [];
+      targetAttempt.status = action === 'DISQUALIFY_STUDENT' ? 'disqualified' : 'cancelled';
+      targetAttempt.adminDecision = 'CANCELLED';
+      targetAttempt.isFinished = true;
+      targetAttempt.finishedAt = nowIso;
+      targetAttempt.terminationReason = alert.details || 'Quiz permanently cancelled by administrator due to rule violation.';
+      targetAttempt.score = 0;
+
+      const results = db.results || [];
+      const rIndex = results.findIndex(
+        (r) => r.studentId === alert.studentId && r.roundNumber === targetAttempt.roundNumber && isSameQuiz(r, targetAttempt.quizId)
+      );
+      const resultRecord = {
+        studentId: alert.studentId,
+        studentName: targetAttempt.studentName || alert.studentName,
+        quizId: targetAttempt.quizId || null,
+        roundNumber: targetAttempt.roundNumber || 1,
+        score: 0,
+        completedAt: nowIso,
+        isQualified: false,
+        isPublished: true,
+        terminated: true,
+        cancelled: true,
+        terminationReason: targetAttempt.terminationReason,
+        answeredCount: answersList.length,
+        unansweredCount: Math.max(0, totalQuestions - answersList.length),
+      };
+      if (rIndex >= 0) results[rIndex] = resultRecord;
+      else results.push(resultRecord);
+      db.results = results;
+    }
+    alerts.forEach((a) => {
+      if (a.studentId === alert.studentId && !a.acknowledged) {
+        a.acknowledged = true;
+        a.actionTaken = action;
+      }
+    });
+    addNotification(
+      alert.studentId,
+      action === 'DISQUALIFY_STUDENT' ? 'Disqualification Notice' : 'Quiz Cancelled Permanently',
+      'Your quiz has been permanently cancelled due to an exam violation and cannot be reopened.',
+      'danger'
+    );
   } else if (action === 'WARN_STUDENT') {
-    addNotification(alert.studentId, 'Official Admin Warning', 'The invigilator has flagged your session for tab-switching. Another infraction will lead to immediate expulsion.', 'warning');
+    if (targetAttempt && targetAttempt.status === 'locked') {
+      const totalQs = (targetAttempt.allocatedQuestions || targetAttempt.allocatedQuestionIds || []).length;
+      const lockedIdx = Number(targetAttempt.lockedQuestionIndex ?? alert.lockedQuestionIndex ?? 0);
+      targetAttempt.status = 'in_progress';
+      targetAttempt.adminDecision = 'ALLOWED';
+      targetAttempt.resumeQuestionIndex = lockedIdx + 1 < totalQs ? lockedIdx + 1 : lockedIdx;
+    }
+    addNotification(alert.studentId, 'Official Admin Warning', 'The invigilator issued a warning for rule violation. Another violation will cancel your quiz permanently.', 'warning');
   }
 
-  writeDB(db);
+  await persistDB(db, { snapshotOnly: true });
   addAuditLog(req.user.username, 'PROCTOR_ALERT_ACTION', 'proctor', alertId, { action, studentId: alert.studentId });
-  res.json({ success: true, alert });
+  res.json({ success: true, alert, actionTaken: action });
 });
 
 // Admin dismisses all pending alerts at once

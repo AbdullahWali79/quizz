@@ -1299,19 +1299,83 @@ export default function AdminPanel({
     }
   };
 
-  const handleDeleteSubject = async (idx, subjectObj) => {
-    const sName = subjectObj?.name || 'this subject';
-    const qCount = questions.filter(
-      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() === sName.trim().toLowerCase()
-    ).length;
+  const handleDeleteSubjectByName = async (subjectName) => {
+    const sName = String(subjectName || '').trim();
+    if (!sName) return;
+    const lowerTarget = sName.toLowerCase();
+    const matchingQuestions = (questions || []).filter(
+      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() === lowerTarget
+    );
+    const qCount = matchingQuestions.length;
+
     const msg = qCount > 0
-      ? `Delete subject "${sName}"? Note: its ${qCount} question(s) will remain in Question Bank unless you clear them separately.`
+      ? `Delete subject "${sName}" AND all ${qCount} question(s) inside it permanently?`
       : `Delete subject "${sName}"?`;
     if (!window.confirm(msg)) return;
 
+    const nextSubjects = (subjects || []).filter(
+      (s) => String(s?.name || '').trim().toLowerCase() !== lowerTarget
+    );
+    await persistSubjectsList(nextSubjects, `Subject "${sName}" deleted.`);
+
+    if (qCount > 0) {
+      const remainingQuestions = (questions || []).filter(
+        (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() !== lowerTarget
+      );
+      setQuestions(remainingQuestions);
+      saveStoredQuestions(remainingQuestions);
+      setSelectedQuestionIds([]);
+      try {
+        await apiDeleteQuestions({ subject: sName });
+      } catch {}
+    }
+
+    if (questionSubjectFilter.toLowerCase() === lowerTarget) {
+      setQuestionSubjectFilter('All');
+    }
+    setQuestionStatusMessage({
+      text: qCount > 0
+        ? `Deleted subject "${sName}" along with ${qCount} question(s).`
+        : `Deleted subject "${sName}".`,
+      isError: false,
+    });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 4000);
+  };
+
+  const handleDeleteSubject = async (idx, subjectObj) => {
+    const sName = subjectObj?.name || '';
+    if (sName) {
+      await handleDeleteSubjectByName(sName);
+      return;
+    }
+    if (!window.confirm('Delete this subject?')) return;
     const nextSubjects = subjects.filter((_, i) => i !== idx);
-    await persistSubjectsList(nextSubjects, `Subject "${sName}" removed.`);
-    if (questionSubjectFilter === sName) setQuestionSubjectFilter('All');
+    await persistSubjectsList(nextSubjects, 'Subject removed.');
+  };
+
+  const handleRemoveDuplicateQuestions = async () => {
+    const seen = new Set();
+    const unique = [];
+    let removed = 0;
+    for (const q of (questions || [])) {
+      const key = `${String(q.subject || q.subjectName || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`;
+      if (seen.has(key)) {
+        removed += 1;
+      } else {
+        seen.add(key);
+        unique.push(q);
+      }
+    }
+    if (removed === 0) return;
+    if (!window.confirm(`Remove ${removed} duplicate question(s) from the Question Bank?`)) return;
+    setQuestions(unique);
+    saveStoredQuestions(unique);
+    setSelectedQuestionIds([]);
+    try {
+      await apiSaveQuestions(unique, { replaceAll: true });
+    } catch {}
+    setQuestionStatusMessage({ text: `Removed ${removed} duplicate question(s).`, isError: false });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 4000);
   };
 
   const handleClearAllSubjects = async () => {
@@ -1744,6 +1808,17 @@ export default function AdminPanel({
       ...(counts.get(key) || { total: 0, easy: 0, moderate: 0, advance: 0 }),
     }));
   }, [subjects, questions]);
+
+  const duplicateQuestionsCount = useMemo(() => {
+    const seen = new Set();
+    let dups = 0;
+    (questions || []).forEach((q) => {
+      const key = `${String(q.subject || q.subjectName || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`;
+      if (seen.has(key)) dups += 1;
+      else seen.add(key);
+    });
+    return dups;
+  }, [questions]);
 
   // Available Set / Topic / Date tags for the currently selected Subject
   const availableSetsForSubject = useMemo(() => {
@@ -2744,27 +2819,31 @@ export default function AdminPanel({
                               }`}>
                                 <button
                                   type="button"
-                                  onClick={() => setActiveCheatingAlert(violator.latestAlert)}
-                                  className="flex-1 py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-heading font-bold text-xs uppercase tracking-wider shadow-sm transition-all cursor-pointer text-center"
+                                  onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'ALLOW_CONTINUE')}
+                                  className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer"
+                                  title="Unlock quiz & allow student to continue next question"
                                 >
-                                  Review ID
+                                  Allow Next
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'WARN_STUDENT')}
-                                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                                    isDark
-                                      ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
-                                      : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
-                                  }`}
-                                  title="Issue formal warning to candidate"
+                                  onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'CANCEL_QUIZ')}
+                                  className="py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer"
+                                  title="Cancel this quiz permanently (student cannot reopen)"
                                 >
-                                  Warn
+                                  Cancel Quiz
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveCheatingAlert(violator.latestAlert)}
+                                  className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer text-center"
+                                >
+                                  Review
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDismissStudentAlerts(violator.studentId)}
-                                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                                     isDark
                                       ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
                                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
@@ -3881,14 +3960,24 @@ export default function AdminPanel({
                     <span>Subject-Wise Filter</span>
                   </span>
                   {questionSubjectFilter !== 'All' && (
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() => handleDeleteSubjectQuestions(questionSubjectFilter)}
-                        className="text-[11px] font-bold text-rose-500 hover:text-rose-400 cursor-pointer flex items-center gap-1"
+                        className="text-[11px] font-bold text-amber-500 hover:text-amber-400 cursor-pointer flex items-center gap-1"
+                        title="Delete only the questions in this subject"
                       >
                         <Trash2 className="w-3 h-3" />
-                        <span>Clear Subject Questions</span>
+                        <span>Clear Questions</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSubjectByName(questionSubjectFilter)}
+                        className="text-[11px] font-bold text-rose-500 hover:text-rose-400 cursor-pointer flex items-center gap-1"
+                        title="Delete this subject and its questions"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Delete Subject</span>
                       </button>
                       <button
                         type="button"
@@ -3901,7 +3990,7 @@ export default function AdminPanel({
                   )}
                 </div>
 
-                {/* Subject Pills */}
+                {/* Subject Pills (Click to filter, × to delete subject) */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -3925,11 +4014,9 @@ export default function AdminPanel({
                   {questionSubjectTabs.map((sub) => {
                     const active = questionSubjectFilter.toLowerCase() === sub.name.toLowerCase();
                     return (
-                      <button
+                      <div
                         key={sub.name}
-                        type="button"
-                        onClick={() => setQuestionSubjectFilter(sub.name)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-heading font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+                        className={`inline-flex items-center rounded-xl text-xs font-heading font-bold transition-all border ${
                           active
                             ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                             : isDark
@@ -3937,13 +4024,35 @@ export default function AdminPanel({
                               : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
                         }`}
                       >
-                        <span>{sub.name}</span>
-                        <span className={`text-[10px] font-mono px-1.5 rounded-full ${
-                          active ? 'bg-white/20 text-white' : 'bg-blue-500/10 text-blue-500'
-                        }`}>
-                          {sub.total}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setQuestionSubjectFilter(sub.name)}
+                          className="pl-3 pr-1.5 py-1.5 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>{sub.name}</span>
+                          <span className={`text-[10px] font-mono px-1.5 rounded-full ${
+                            active ? 'bg-white/20 text-white' : 'bg-blue-500/10 text-blue-500'
+                          }`}>
+                            {sub.total}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteSubjectByName(sub.name);
+                          }}
+                          className={`pr-2 pl-1 py-1.5 rounded-r-xl transition-colors cursor-pointer ${
+                            active
+                              ? 'text-white/80 hover:text-white hover:bg-blue-700/60'
+                              : 'text-slate-400 hover:text-rose-500'
+                          }`}
+                          title={`Delete subject "${sub.name}"`}
+                          aria-label={`Delete subject ${sub.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
                     );
                   })}
 
@@ -4063,6 +4172,17 @@ export default function AdminPanel({
                       >
                         <Trash2 className="w-3 h-3" />
                         <span>Delete ({selectedQuestionIds.length})</span>
+                      </button>
+                    )}
+
+                    {duplicateQuestionsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveDuplicateQuestions}
+                        className="text-[11px] text-amber-500 hover:text-amber-400 font-bold px-2 py-1 rounded hover:bg-amber-500/10 transition-colors cursor-pointer"
+                        title="Remove duplicate questions with identical subject & statement"
+                      >
+                        Remove Duplicates ({duplicateQuestionsCount})
                       </button>
                     )}
 
@@ -5624,29 +5744,45 @@ export default function AdminPanel({
             </div>
 
             {/* Admin Disciplinary Actions */}
-            <div className="space-y-2 pt-2">
-              <div className="text-[11px] text-slate-400 font-bold uppercase tracking-wider mb-2">
-                Select Disciplinary Action:
+            <div className="space-y-2.5 pt-2">
+              <div className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">
+                Locked Exam Decision / Disciplinary Action:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'ALLOW_CONTINUE')}
+                  className="py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-600/30 transition-all cursor-pointer"
+                >
+                  ✓ Allow & Continue Next Q
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'CANCEL_QUIZ')}
+                  className="py-3 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-heading font-black text-xs uppercase tracking-wider shadow-lg shadow-rose-600/30 transition-all cursor-pointer"
+                >
+                  ✕ Cancel Quiz Permanently
+                </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'DISQUALIFY_STUDENT')}
-                  className="py-3 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-heading font-bold text-xs uppercase tracking-wider shadow-lg shadow-rose-600/30 transition-all cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-red-900/70 hover:bg-red-800 border border-rose-500/40 text-rose-200 font-heading font-bold text-[11px] uppercase tracking-wider transition-all cursor-pointer"
                 >
                   Expel / Disqualify
                 </button>
                 <button
                   type="button"
                   onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'WARN_STUDENT')}
-                  className="py-3 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-heading font-bold text-xs uppercase tracking-wider shadow-lg shadow-amber-600/30 transition-all cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-amber-600/80 hover:bg-amber-500 text-white font-heading font-bold text-[11px] uppercase tracking-wider transition-all cursor-pointer"
                 >
-                  Issue Formal Warning
+                  Warn & Continue
                 </button>
                 <button
                   type="button"
                   onClick={() => handleActionOnCheatingAlert(activeCheatingAlert.id, 'DISMISS')}
-                  className="py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-heading font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+                  className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-heading font-bold text-[11px] uppercase tracking-wider transition-all cursor-pointer"
                 >
                   Dismiss Alert
                 </button>

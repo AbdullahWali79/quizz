@@ -252,10 +252,39 @@ footer .developer-card .dev-reg {
   border: 1px solid #7dd3fc !important;
 }
 
-/* Proctoring Violation Modal Theme Immunity */
+/* Proctoring Violation & Lock Modal Theme Immunity */
+body.light-theme:not(.admin-mode) .proctor-modal-container {
+  color: #f8fafc !important;
+}
+
 body.light-theme:not(.admin-mode) .proctor-modal-container .text-white,
-body.light-theme:not(.admin-mode) .proctor-modal-container h3 {
-  color: #ffffff !important;
+body.light-theme:not(.admin-mode) .proctor-modal-container h3,
+body.light-theme:not(.admin-mode) .proctor-modal-container label,
+body.light-theme:not(.admin-mode) .proctor-modal-container label span,
+body.light-theme:not(.admin-mode) .proctor-modal-container p,
+body.light-theme:not(.admin-mode) .proctor-modal-container li {
+  color: #f8fafc !important;
+}
+
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-amber-200\/90,
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-amber-300 {
+  color: #fde68a !important;
+}
+
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-rose-200,
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-rose-200\/90,
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-rose-300 {
+  color: #fecdd3 !important;
+}
+
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-emerald-100\/80,
+body.light-theme:not(.admin-mode) .proctor-modal-container .text-emerald-300 {
+  color: #a7f3d0 !important;
+}
+
+body.light-theme:not(.admin-mode) .proctor-modal-container .bg-black\/50 {
+  background-color: rgba(15, 23, 42, 0.78) !important;
+  color: #f8fafc !important;
 }
 
 body.light-theme:not(.admin-mode) .proctor-modal-container .bg-\[\#14080c\] {
@@ -266,6 +295,19 @@ body.light-theme:not(.admin-mode) .proctor-modal-container .proctor-info-box {
   background-color: #1a0508 !important;
   border-color: rgba(239, 68, 68, 0.4) !important;
   color: #f8fafc !important;
+}
+
+/* Light-surface Warning Modal override so all headings, lists, checkbox & buttons stay bold and readable in Light Theme */
+body.light-theme:not(.admin-mode) .rules-modal-light {
+  background: #ffffff !important;
+  color: #0f172a !important;
+}
+body.light-theme:not(.admin-mode) .rules-modal-light h3,
+body.light-theme:not(.admin-mode) .rules-modal-light p,
+body.light-theme:not(.admin-mode) .rules-modal-light li,
+body.light-theme:not(.admin-mode) .rules-modal-light label,
+body.light-theme:not(.admin-mode) .rules-modal-light label span {
+  color: #0f172a !important;
 }
 
 /* Subtle modern scrollbar */
