@@ -133,6 +133,8 @@ import {
   apiAdminTestAiProvider,
   apiAdminGetStudentMenus,
   apiAdminSaveStudentMenus,
+  apiAdminListQuizzes,
+  apiAdminListRetakeRequests,
 } from '../utils/api';
 import { playAntiCheatBuzzer, playDisqualificationSiren } from '../utils/soundEffects';
 import RegistrationManager from './admin/RegistrationManager';
@@ -695,6 +697,38 @@ export default function AdminPanel({
   const [isUploadingQuestions, setIsUploadingQuestions] = useState(false);
   const [questionStatusMessage, setQuestionStatusMessage] = useState({ text: '', isError: false, rejectedRows: [] });
   const [showBankAiModal, setShowBankAiModal] = useState(false);
+  const [dashboardQuizzes, setDashboardQuizzes] = useState([]);
+  const [pendingRetakeRequests, setPendingRetakeRequests] = useState([]);
+  const [showDashboardIncidentLog, setShowDashboardIncidentLog] = useState(false);
+
+  // Keep dashboard quizzes & pending retake requests fresh
+  useEffect(() => {
+    if (!isOpen || !isAuthenticated || activeTab !== 'dashboard') return;
+    let cancelled = false;
+    const loadDashboardSummary = async () => {
+      if (can('manage_quiz')) {
+        const qRes = await apiAdminListQuizzes();
+        if (!cancelled && qRes?.success && Array.isArray(qRes.quizzes)) {
+          setDashboardQuizzes(qRes.quizzes);
+        }
+      }
+      if (can('manage_retakes')) {
+        const rRes = await apiAdminListRetakeRequests();
+        if (!cancelled && rRes?.success && Array.isArray(rRes.requests)) {
+          setPendingRetakeRequests(rRes.requests.filter((r) => r.status === 'PENDING'));
+        }
+      }
+    };
+    loadDashboardSummary();
+    const timer = setInterval(loadDashboardSummary, 25000);
+    const onRetakeChanged = () => loadDashboardSummary();
+    window.addEventListener('bob_retake_updated', onRetakeChanged);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener('bob_retake_updated', onRetakeChanged);
+    };
+  }, [isOpen, isAuthenticated, activeTab]);
 
   // Settings -> AI Provider state (Super Admin only)
   const [aiProviderForm, setAiProviderForm] = useState({
@@ -3059,282 +3093,491 @@ export default function AdminPanel({
           {/* =========================================================================
               TAB 0: DASHBOARD OVERVIEW & ANALYTICS
               ========================================================================= */}
-          {activeTab === 'dashboard' && (
-            <div className="space-y-6">
-              
-              {/* Header Title & Subtitle */}
-              <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
-                <div>
-                  <h1 className={`text-xl sm:text-2xl font-heading font-black flex items-center gap-2.5 ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    <span>Executive Competition Overview</span>
-                    <span className="text-xs font-mono font-bold bg-blue-500/10 text-blue-600 px-2.5 py-0.5 rounded-full border border-blue-500/30">
-                      LIVE
-                    </span>
-                  </h1>
-                  <p className={`text-xs sm:text-sm mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Real-time status for Battle of Brains 2026. Monitor participants, active subjects, and event schedule.
-                  </p>
-                </div>
+          {activeTab === 'dashboard' && (() => {
+            const nowMs = Date.now();
+            const liveQuizCount = (dashboardQuizzes || []).filter((q) => {
+              const s = String(q.computedState || q.status || '').toUpperCase();
+              if (s === 'LIVE') return true;
+              const start = q.startAt ? new Date(q.startAt).getTime() : 0;
+              const end = q.endAt ? new Date(q.endAt).getTime() : Infinity;
+              return start && start <= nowMs && nowMs < end && s !== 'STOPPED' && s !== 'AWAITING_QUESTIONS' && (q.questionCount > 0 || (q.questions?.length || 0) > 0);
+            }).length;
+            const upcomingQuizCount = (dashboardQuizzes || []).filter((q) => {
+              const s = String(q.computedState || q.status || '').toUpperCase();
+              return s === 'SCHEDULED' || s === 'UPCOMING' || s === 'AWAITING_QUESTIONS';
+            }).length;
+            const pendingRegCount = uniqueParticipants.filter((p) => {
+              const isApp = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
+              return !isApp && (p.registrationStatus || p.status || 'Pending') === 'Pending';
+            }).length;
 
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={openAddForm}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-600/30 transition-all cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Quick Add Candidate</span>
-                  </button>
-
-                  <button
-                    onClick={() => exportParticipantsToCSV(participants)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-emerald-600 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>Export CSV</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* LIVE PROCTORING & BROWSER SWITCH MALPRACTICE MONITOR - REFINED MODERN ENTERPRISE UI */}
-              <div className={`p-6 rounded-3xl border shadow-xl space-y-6 transition-all ${
-                isDark
-                  ? 'bg-slate-900/90 border-slate-800 text-white shadow-slate-950/40'
-                  : 'bg-white border-slate-200/90 text-slate-900 shadow-xl shadow-slate-200/40'
-              }`}>
-                
-                {/* Header Banner */}
-                <div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b ${
-                  isDark ? 'border-slate-800' : 'border-slate-100'
-                }`}>
-                  <div className="flex items-start sm:items-center gap-3.5">
-                    <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-sm ${
-                      unackViolators.length > 0
-                        ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20'
-                        : isDark ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-emerald-50 text-emerald-700 border border-emerald-300'
-                    }`}>
-                      <ShieldAlert className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <h3 className={`font-heading font-black text-lg sm:text-xl tracking-tight ${
-                          isDark ? 'text-white' : 'text-slate-900'
-                        }`}>
-                          Live Browser Switch & Tab Malpractice Monitor
-                        </h3>
-                        {unackViolators.length > 0 ? (
-                          <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shadow-sm">
-                            ⚠️ {unackViolators.length} ACTIVE INCIDENT{unackViolators.length > 1 ? 'S' : ''} DETECTED
-                          </span>
-                        ) : (
-                          <span className={`px-3 py-1 rounded-full text-xs font-mono font-bold border ${
-                            isDark ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold'
-                          }`}>
-                            LOCKDOWN SECURE
-                          </span>
-                        )}
-                      </div>
-                      <p className={`text-xs sm:text-sm mt-1 font-medium ${
-                        isDark ? 'text-slate-400' : 'text-slate-500'
-                      }`}>
-                        Real-time tracking of students opening another browser, switching tabs, or leaving full-screen examination mode.
-                      </p>
-                    </div>
+            return (
+              <div className="space-y-4">
+                {/* Compact Header & Primary Action Bar */}
+                <div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+                  <div>
+                    <h1 className={`text-xl font-heading font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <span>Admin Dashboard</span>
+                      <span className="text-[11px] font-mono font-bold bg-blue-500/10 text-blue-600 px-2 py-0.5 rounded-full border border-blue-500/30">
+                        LIVE
+                      </span>
+                    </h1>
+                    <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Essential overview: quizzes, retake requests, templates, AI quiz generator, and live proctoring.
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {liveProctorAlerts.some(a => !a.acknowledged) && (
+                    {can('manage_retakes') && (
                       <button
                         type="button"
-                        onClick={handleDismissAllAlerts}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold transition-all cursor-pointer shadow-sm"
-                        title="Dismiss all malpractice alerts"
-                      >
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        <span>Dismiss All Alerts</span>
-                      </button>
-                    )}
-                    {liveProctorAlerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleClearAllAlerts}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer shadow-sm ${
-                          isDark
-                            ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
-                            : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                        onClick={() => setActiveTab('retake')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          pendingRetakeRequests.length > 0
+                            ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-600 dark:text-amber-300'
+                            : isDark
+                              ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-300'
+                              : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
                         }`}
-                        title="Clear all malpractice alerts and incident logs"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Clear All</span>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Retake Requests</span>
+                        {pendingRetakeRequests.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-500 text-white">
+                            {pendingRetakeRequests.length}
+                          </span>
+                        )}
                       </button>
                     )}
-                    <span className={`text-xs font-mono font-bold px-3 py-1.5 rounded-xl border ${
-                      isDark ? 'bg-slate-800/80 text-slate-200 border-slate-700' : 'bg-slate-100 text-slate-800 border-slate-200'
-                    }`}>
-                      Total Violations: <strong className={isDark ? 'text-white' : 'text-slate-900'}>{liveProctorAlerts.length}</strong>
-                    </span>
-                    <span className={`text-xs font-mono font-bold px-3 py-1.5 rounded-xl border ${
-                      isDark ? 'bg-sky-500/10 text-sky-300 border-sky-500/30' : 'bg-sky-50 text-sky-900 border-sky-200'
-                    }`}>
-                      Violating Students: <strong className={isDark ? 'text-white' : 'text-slate-900'}>{activeViolatorsByStudent.length}</strong>
-                    </span>
+
+                    {can('manage_quiz') && (
+                      <button
+                        type="button"
+                        onClick={() => downloadQuestionsTemplate('')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          isDark
+                            ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30 text-emerald-300'
+                            : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
+                        }`}
+                        title="Download clean Excel (.xlsx) quiz question template"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Quiz Template</span>
+                      </button>
+                    )}
+
+                    {can('manage_quiz') && (
+                      <button
+                        type="button"
+                        onClick={() => setShowBankAiModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 shadow-sm transition-all cursor-pointer"
+                        title="Generate MCQs using AI and download as Excel"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Generate Quiz with AI</span>
+                      </button>
+                    )}
+
+                    {can('manage_students') && (
+                      <button
+                        type="button"
+                        onClick={openAddForm}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 shadow-sm transition-all cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Candidate</span>
+                      </button>
+                    )}
+
+                    {can('manage_students') && (
+                      <button
+                        type="button"
+                        onClick={() => exportParticipantsToCSV(participants)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                          isDark ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200' : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <span>Export CSV</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* 1. HIGHLIGHTED CARDS: ALL OFFENDING STUDENT IDs */}
-                <div>
-                  <div className="flex items-center justify-between mb-3.5">
-                    <span className={`text-xs font-black uppercase tracking-wider flex items-center gap-1.5 ${
-                      isDark ? 'text-slate-300' : 'text-slate-700'
-                    }`}>
-                      <ShieldAlert className="w-4 h-4 shrink-0 text-sky-500" />
-                      <span>All Offending Student IDs ({activeViolatorsByStudent.length} Detected)</span>
-                    </span>
-                    {activeViolatorsByStudent.length > 0 && (
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <span className={`font-bold text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>Filter:</span>
-                        <select
-                          value={proctorFilterId}
-                          onChange={(e) => setProctorFilterId(e.target.value)}
-                          className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold border cursor-pointer focus:outline-none ${
-                            isDark
-                              ? 'bg-slate-800 text-white border-slate-700 focus:border-sky-500'
-                              : 'bg-white text-slate-900 border-slate-200 shadow-sm focus:border-sky-500'
-                          }`}
-                        >
-                          <option value="ALL">All Student IDs ({activeViolatorsByStudent.length})</option>
-                          {activeViolatorsByStudent.map(v => (
-                            <option key={v.studentId} value={v.studentId}>
-                              {v.studentId} - {v.studentName} ({v.totalCount}x)
-                            </option>
-                          ))}
-                        </select>
+                {/* Compact 4-Card KPI Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('quizzes')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer group ${cardTheme} hover:border-blue-500/50`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Quizzes</span>
+                      <CalendarClock className="w-4 h-4 text-blue-500" />
+                    </div>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className={`text-2xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{dashboardQuizzes.length}</span>
+                      <span className="text-[11px] font-mono text-blue-500 font-bold">
+                        {liveQuizCount} Live • {upcomingQuizCount} Upcoming
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('registrations')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer group ${cardTheme} hover:border-emerald-500/50`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Candidates</span>
+                      <Users className="w-4 h-4 text-emerald-500" />
+                    </div>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className={`text-2xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{participants.length}</span>
+                      <span className="text-[11px] font-mono text-emerald-600 font-bold">
+                        {pendingRegCount > 0 ? `${pendingRegCount} Pending` : `${onlineStudents.length} Online`}
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('questions')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer group ${cardTheme} hover:border-indigo-500/50`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Subjects & Bank</span>
+                      <BookOpen className="w-4 h-4 text-indigo-500" />
+                    </div>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className={`text-2xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{questions.length}</span>
+                      <span className="text-[11px] font-mono text-indigo-500 font-bold">
+                        Across {subjects.length} Subject{subjects.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('retake')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer group ${cardTheme} hover:border-amber-500/50`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Retake Queue</span>
+                      <KeyRound className="w-4 h-4 text-amber-500" />
+                    </div>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className={`text-2xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{pendingRetakeRequests.length}</span>
+                      <span className={`text-[11px] font-mono font-bold ${pendingRetakeRequests.length > 0 ? 'text-amber-500' : 'text-slate-400'}`}>
+                        {pendingRetakeRequests.length > 0 ? 'Awaiting Review' : 'All Clear'}
+                      </span>
+                    </div>
+                  </button>
+                </div>
+
+                {/* Operational Overview: Quizzes & Retake / Active Students */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Card 1: Quizzes Snapshot */}
+                  <div className={`p-4 rounded-2xl border space-y-3 ${cardTheme}`}>
+                    <div className={`flex items-center justify-between pb-2.5 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                      <div className="flex items-center gap-2">
+                        <CalendarClock className="w-4 h-4 text-blue-500" />
+                        <h3 className={`font-heading font-bold text-sm ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                          Quizzes Overview
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('quizzes')}
+                        className="text-xs font-bold text-blue-500 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Manage Quizzes</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {dashboardQuizzes.length === 0 ? (
+                      <div className="py-5 text-center text-xs text-slate-500 space-y-2">
+                        <p>No quizzes created yet.</p>
+                        {can('manage_quiz') && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('quizzes')}
+                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
+                          >
+                            + Create First Quiz
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {dashboardQuizzes.slice(0, 4).map((q) => {
+                          const state = String(q.computedState || q.status || 'SCHEDULED').toUpperCase();
+                          const qCount = q.questionCount || q.plannedQuestionCount || (Array.isArray(q.questions) ? q.questions.length : 0);
+                          return (
+                            <div
+                              key={q.id}
+                              onClick={() => setActiveTab('quizzes')}
+                              className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
+                                isDark ? 'bg-slate-950/60 border-slate-800 hover:border-blue-500/40' : 'bg-slate-50 border-slate-200 hover:border-blue-400'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <strong className={`block font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{q.title}</strong>
+                                <span className="text-[11px] text-slate-500 truncate block">
+                                  {q.subject || 'All Subjects'} • {qCount} Qs {q.questionSource === 'import' ? '• JIT Excel' : ''}
+                                </span>
+                              </div>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border shrink-0 ${
+                                state === 'LIVE'
+                                  ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
+                                  : state === 'AWAITING_QUESTIONS'
+                                    ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                                    : state === 'STOPPED' || state === 'ENDED'
+                                      ? 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                                      : 'bg-blue-500/15 text-blue-500 border-blue-500/30'
+                              }`}>
+                                {state.replace('_', ' ')}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
 
-                  {activeViolatorsByStudent.length === 0 ? (
-                    <div className={`p-5 rounded-2xl border text-xs flex items-center gap-3.5 ${
-                      isDark ? 'bg-emerald-500/5 border-emerald-500/20 text-emerald-400' : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    }`}>
-                      <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600" />
+                  {/* Card 2: Retake Requests & Live Students */}
+                  <div className={`p-4 rounded-2xl border space-y-3 ${cardTheme}`}>
+                    <div className={`flex items-center justify-between pb-2.5 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                      <div className="flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-amber-500" />
+                        <h3 className={`font-heading font-bold text-sm ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                          Retake Requests & Online Students
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('retake')}
+                        className="text-xs font-bold text-amber-500 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Review Retakes</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {pendingRetakeRequests.length === 0 ? (
+                      <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-slate-950/60 border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-500'}`}>
+                        No pending student retake requests right now.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {pendingRetakeRequests.slice(0, 3).map((req) => (
+                          <div
+                            key={req.id}
+                            onClick={() => setActiveTab('retake')}
+                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                              isDark ? 'bg-amber-500/5 border-amber-500/20 hover:border-amber-500/40' : 'bg-amber-50/70 border-amber-200 hover:border-amber-400'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <strong className={`font-bold truncate block ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                                {req.studentName} <span className="font-mono text-[11px] text-amber-600 dark:text-amber-300">({req.studentId})</span>
+                              </strong>
+                              <span className="text-[11px] text-slate-500 truncate block">{req.quizTitle}</span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/30 shrink-0">
+                              PENDING
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          {onlineStudents.length} Online
+                        </span>
+                        {uniqueLiveStudentLogins.slice(0, 3).map((log, idx) => (
+                          <span
+                            key={log.eventId || idx}
+                            className={`px-2 py-0.5 rounded-lg text-[11px] font-mono border ${
+                              isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {log.studentId}
+                          </span>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('registrations')}
+                        className="text-[11px] font-bold text-blue-500 hover:underline cursor-pointer"
+                      >
+                        All Candidates →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Compact Proctoring & Malpractice Monitor */}
+                <div className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardTheme}`}>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                        unackViolators.length > 0
+                          ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                          : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                      }`}>
+                        <ShieldAlert className="w-5 h-5" />
+                      </div>
                       <div>
-                        <strong className="block text-sm font-heading font-black">Zero Browser Switches Detected</strong>
-                        <span className="font-medium">All candidate sessions are currently locked into full-screen exam mode with zero background infractions.</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className={`font-heading font-black text-sm sm:text-base ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                            Live Proctoring Monitor
+                          </h3>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                            unackViolators.length > 0
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30'
+                              : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                          }`}>
+                            {unackViolators.length > 0
+                              ? `${unackViolators.length} ACTIVE INCIDENT${unackViolators.length > 1 ? 'S' : ''}`
+                              : 'LOCKDOWN SECURE'}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          {activeViolatorsByStudent.length} student(s) • {liveProctorAlerts.length} event(s)
+                        </p>
                       </div>
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeViolatorsByStudent.length > 0 && (
+                        <select
+                          value={proctorFilterId}
+                          onChange={(e) => setProctorFilterId(e.target.value)}
+                          className={`px-2.5 py-1.5 rounded-lg font-mono text-xs font-bold border cursor-pointer focus:outline-none ${
+                            isDark ? 'bg-slate-800 text-white border-slate-700' : 'bg-white text-slate-900 border-slate-200'
+                          }`}
+                        >
+                          <option value="ALL">All IDs ({activeViolatorsByStudent.length})</option>
+                          {activeViolatorsByStudent.map((v) => (
+                            <option key={v.studentId} value={v.studentId}>
+                              {v.studentId} ({v.totalCount}x)
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {liveProctorAlerts.some((a) => !a.acknowledged) && (
+                        <button
+                          type="button"
+                          onClick={handleDismissAllAlerts}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Dismiss All</span>
+                        </button>
+                      )}
+                      {liveProctorAlerts.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setShowDashboardIncidentLog((v) => !v)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              isDark ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {showDashboardIncidentLog ? 'Hide Log' : `Incident Log (${liveProctorAlerts.length})`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClearAllAlerts}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                              isDark ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300' : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Clear All</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {activeViolatorsByStudent.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                       {activeViolatorsByStudent
-                        .filter(v => proctorFilterId === 'ALL' || v.studentId === proctorFilterId)
+                        .filter((v) => proctorFilterId === 'ALL' || v.studentId === proctorFilterId)
                         .map((violator) => {
                           const isUnack = violator.unacknowledgedCount > 0;
                           return (
                             <div
                               key={violator.studentId}
-                              className={`p-4 sm:p-5 rounded-2xl border transition-all flex flex-col justify-between gap-3.5 shadow-sm hover:shadow-md ${
-                                isDark
-                                  ? 'bg-slate-800/60 border-slate-700 text-slate-100'
-                                  : 'bg-white border-slate-200 text-slate-900'
+                              className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                                isDark ? 'bg-slate-950/60 border-slate-800 text-slate-100' : 'bg-slate-50 border-slate-200 text-slate-900'
                               }`}
                             >
                               <div>
-                                {/* TOP ROW: STUDENT ID BADGE & COUNT */}
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="px-3 py-1 rounded-xl bg-slate-900 text-white font-mono font-bold text-xs flex items-center gap-1.5 shadow-sm select-all">
-                                    <span className="text-[10px] text-sky-400 uppercase font-bold">ID:</span>
-                                    <span>{violator.studentId}</span>
-                                  </div>
-                                  <span className={`text-xs font-mono font-bold px-2.5 py-0.5 rounded-lg border ${
+                                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-mono font-bold text-[11px] select-all">
+                                    {violator.studentId}
+                                  </span>
+                                  <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border ${
                                     isUnack
-                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-400/40'
-                                      : isDark
-                                        ? 'bg-slate-800 text-slate-300 border-slate-700'
-                                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/40'
+                                      : isDark ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-white text-slate-700 border-slate-200'
                                   }`}>
-                                    ⚠️ {violator.totalCount}x Switched
+                                    {violator.totalCount}x Switched
                                   </span>
                                 </div>
 
                                 {violator.awaitingDecision && (
-                                  <div className="mt-2.5 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-[11px] font-black uppercase tracking-wide flex items-center gap-1.5 animate-pulse">
-                                    🔒 Quiz locked — waiting for your decision
+                                  <div className="mt-2 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-black uppercase tracking-wide animate-pulse">
+                                    Quiz locked — waiting for decision
                                   </div>
                                 )}
 
-                                {/* STUDENT NAME & PROGRAM */}
-                                <div className="mt-3">
-                                  <strong className={`text-base font-heading font-black block truncate ${
-                                    isDark ? 'text-white' : 'text-slate-900'
-                                  }`}>
-                                    {violator.studentName}
-                                  </strong>
-                                  <span className={`text-xs font-mono font-semibold block mt-0.5 ${
-                                    isDark ? 'text-slate-400' : 'text-slate-500'
-                                  }`}>
-                                    {violator.campus} • {violator.semester || violator.degreeProgram}
+                                <div className="mt-2">
+                                  <strong className="text-sm font-heading font-black block truncate">{violator.studentName}</strong>
+                                  <span className="text-[11px] text-slate-500 block">
+                                    {violator.campus} • {new Date(violator.latestTimestamp).toLocaleTimeString()}
                                   </span>
-                                </div>
-
-                                {/* LATEST VIOLATION DETAILS - CLEAN HIGH CONTRAST */}
-                                <div className={`mt-3 p-3 rounded-xl border text-xs ${
-                                  isDark
-                                    ? 'bg-slate-900/80 border-slate-700/60 text-slate-200'
-                                    : 'bg-slate-50 border-slate-200 text-slate-800'
-                                }`}>
-                                  <div className={`flex items-center gap-1 text-[10px] uppercase font-bold ${
-                                    isDark ? 'text-slate-400' : 'text-slate-500'
-                                  }`}>
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                    <span>Latest Infraction:</span>
-                                  </div>
-                                  <p className="mt-1 font-medium leading-snug line-clamp-2">
+                                  <p className={`mt-1.5 text-[11px] leading-snug line-clamp-2 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
                                     {violator.latestAlert.details}
                                   </p>
-                                  <span className={`text-[11px] font-mono font-medium block mt-1.5 ${
-                                    isDark ? 'text-slate-400' : 'text-slate-500'
-                                  }`}>
-                                    Detected at: {new Date(violator.latestTimestamp).toLocaleTimeString()}
-                                  </span>
                                 </div>
                               </div>
 
-                              {/* ACTIONS */}
-                              <div className={`pt-2.5 border-t flex items-center gap-2 ${
-                                isDark ? 'border-slate-700/60' : 'border-slate-100'
-                              }`}>
+                              <div className={`pt-2 border-t flex flex-wrap items-center gap-1.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                                 <button
                                   type="button"
                                   onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'ALLOW_CONTINUE')}
-                                  className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer"
-                                  title="Unlock: the question that was on screen is closed (0 marks), the student continues with the next question and the timer restarts"
+                                  className="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
                                 >
                                   Allow Next
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleActionOnCheatingAlert(violator.latestAlert.id, 'CANCEL_QUIZ')}
-                                  className="py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer"
-                                  title="Cancel this quiz permanently (student cannot reopen)"
+                                  className="py-1.5 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
                                 >
                                   Cancel Quiz
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setActiveCheatingAlert(violator.latestAlert)}
-                                  className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-heading font-bold text-xs shadow-sm transition-all cursor-pointer text-center"
+                                  className="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer"
                                 >
                                   Review
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDismissStudentAlerts(violator.studentId)}
-                                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                                    isDark
-                                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                    isDark ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-700'
                                   }`}
-                                  title="Clear all alerts for this student ID"
                                 >
                                   Clear
                                 </button>
@@ -3344,491 +3587,43 @@ export default function AdminPanel({
                         })}
                     </div>
                   )}
-                </div>
 
-                {/* 2. CHRONOLOGICAL INCIDENT LOG */}
-                {liveProctorAlerts.length > 0 && (
-                  <div className={`pt-5 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
-                    <div className="flex items-center justify-between mb-3">
-                      <span className={`text-xs font-mono font-bold uppercase tracking-wider ${
-                        isDark ? 'text-slate-300' : 'text-slate-700'
-                      }`}>
-                        Full Chronological Incident Log ({liveProctorAlerts.length} Events)
-                      </span>
-                    </div>
-                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {showDashboardIncidentLog && liveProctorAlerts.length > 0 && (
+                    <div className={`pt-3 border-t space-y-1.5 max-h-64 overflow-y-auto ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                       {liveProctorAlerts
-                        .filter(a => proctorFilterId === 'ALL' || (a.studentId || 'UNKNOWN_STUDENT').trim() === proctorFilterId)
-                        .map((alert) => {
-                          const isUnack = !alert.acknowledged;
-                          return (
-                            <div
-                              key={alert.id}
-                              className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-all shadow-sm ${
-                                isDark
-                                  ? 'bg-slate-800/40 border-slate-700 text-slate-200'
-                                  : 'bg-white border-slate-200 text-slate-900'
-                              }`}
-                            >
-                              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                                {/* STUDENT ID BADGE - SLEEK SLATE */}
-                                <span className="px-3 py-1 rounded-lg bg-slate-900 text-white font-mono font-bold text-xs shadow-sm shrink-0 select-all">
-                                  {alert.studentId}
-                                </span>
-
-                                {/* STUDENT NAME */}
-                                <strong className={`font-heading font-black text-sm truncate ${
-                                  isDark ? 'text-white' : 'text-slate-900'
-                                }`}>
-                                  {alert.studentName}
-                                </strong>
-
-                                {/* STAGE / ROUND */}
-                                <span className={`font-mono font-bold text-xs px-2 py-0.5 rounded ${
-                                  isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-700 border border-slate-200'
-                                }`}>
-                                  Round 0{alert.roundNumber}
-                                </span>
-
-                                {/* DETAILS */}
-                                <span className={`font-medium truncate max-w-sm ${
-                                  isDark ? 'text-slate-300' : 'text-slate-600'
-                                }`}>
-                                  {alert.details}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-2.5 shrink-0">
-                                <span className={`text-xs font-mono font-medium ${
-                                  isDark ? 'text-slate-400' : 'text-slate-500'
-                                }`}>
-                                  {new Date(alert.timestamp).toLocaleTimeString()}
-                                </span>
-                                {isUnack ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleActionOnCheatingAlert(alert.id, 'DISMISS')}
-                                    className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer shadow-sm transition-all"
-                                  >
-                                    Dismiss
-                                  </button>
-                                ) : (
-                                  <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                                    isDark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-600 border border-slate-200'
-                                  }`}>
-                                    {alert.actionTaken || 'RESOLVED'}
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleClearSingleAlert(alert.id)}
-                                  className={`px-2.5 py-1 rounded-lg border font-bold text-xs cursor-pointer transition-all ${
-                                    isDark
-                                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                                  }`}
-                                  title="Clear this incident from log"
-                                >
-                                  Clear
-                                </button>
-                              </div>
+                        .filter((a) => proctorFilterId === 'ALL' || (a.studentId || 'UNKNOWN_STUDENT').trim() === proctorFilterId)
+                        .map((alert) => (
+                          <div
+                            key={alert.id}
+                            className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                              isDark ? 'bg-slate-950/60 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-800'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono font-bold text-[11px]">{alert.studentId}</span>
+                              <strong className="font-bold">{alert.studentName}</strong>
+                              <span className="text-slate-500 truncate max-w-md">{alert.details}</span>
                             </div>
-                          );
-                        })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* LIVE STUDENT LOGINS & ACTIVE SESSIONS FEED */}
-              <div className={`p-6 rounded-3xl border-2 space-y-4 shadow-sm ${
-                isDark ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200/90 text-slate-900 shadow-sm'
-              }`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-2.5">
-                    <span className="relative flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-                    </span>
-                    <h3 className="text-base font-heading font-black flex items-center gap-2">
-                      <span>🟢 Real-Time Student Logins & Active Sessions</span>
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-mono font-bold px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
-                      {onlineStudents.length} Students Online Right Now
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('registrations')}
-                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>All Candidates</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {uniqueLiveStudentLogins.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-slate-500">
-                    No student logins recorded in this session yet. As soon as a student logs in, their live profile, department, and time will appear here immediately.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {uniqueLiveStudentLogins.slice(0, 6).map((log, idx) => (
-                      <div 
-                        key={log.eventId || idx}
-                        className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition-all ${
-                          isDark 
-                            ? 'bg-slate-950/80 border-slate-800 hover:border-emerald-500/40' 
-                            : 'bg-slate-50 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/20 shadow-xs'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                            <strong className="text-xs font-heading font-black truncate block">
-                              {log.fullName}
-                            </strong>
-                          </div>
-                          <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-bold mt-0.5">
-                            {log.studentId}
-                          </div>
-                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                            {log.department || 'Computer Science'} • {log.campus || 'Main Campus'}
-                          </div>
-                        </div>
-
-                        <div className="text-right shrink-0">
-                          <span className="text-[10px] font-mono text-slate-400 block">
-                            {log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : 'Just now'}
-                          </span>
-                          <span className="inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
-                            ONLINE
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* 5 Primary Metric Stat Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
-                
-                {/* Metric 1: Total Candidates */}
-                <div 
-                  onClick={() => setActiveTab('registrations')}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer group shadow-sm ${
-                    isDark 
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-blue-500/50' 
-                      : 'bg-white border-slate-200 hover:border-blue-500/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Enrolled Candidates</span>
-                    <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/30 flex items-center justify-center text-blue-600 group-hover:scale-110 transition-transform">
-                      <Users className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="mt-3">
-                    <span className={`text-3xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{participants.length}</span>
-                    <span className="text-xs text-emerald-600 ml-2 font-mono font-bold">Verified Roster</span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>Manage directory</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-blue-500 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-
-                {/* Metric 2: Core CS Subjects */}
-                <div 
-                  onClick={() => setActiveTab('subjects')}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer group shadow-sm ${
-                    isDark 
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-indigo-500/50' 
-                      : 'bg-white border-slate-200 hover:border-indigo-500/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Examined Subjects</span>
-                    <div className="w-10 h-10 rounded-xl bg-indigo-600/10 border border-indigo-500/30 flex items-center justify-center text-indigo-600 group-hover:scale-110 transition-transform">
-                      <BookOpen className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="mt-3">
-                    <span className={`text-3xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{subjects.length}</span>
-                    <span className="text-xs text-indigo-600 ml-2 font-mono font-bold">CS Disciplines</span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>DSA, OOP, OS, AI, DB</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-indigo-500 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-
-                {/* Metric 3: Question Bank (Excel / CSV) */}
-                <div 
-                  onClick={() => setActiveTab('questions')}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer group shadow-sm ${
-                    isDark 
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-emerald-500/50' 
-                      : 'bg-white border-slate-200 hover:border-emerald-500/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Question Bank</span>
-                    <div className="w-10 h-10 rounded-xl bg-emerald-600/10 border border-emerald-500/30 flex items-center justify-center text-emerald-600 group-hover:scale-110 transition-transform">
-                      <FileSpreadsheet className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="mt-3">
-                    <span className={`text-3xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>{questions.length}</span>
-                    <span className="text-xs text-emerald-600 ml-2 font-mono font-bold">Excel Managed</span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>Import/Export Sheet</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-emerald-500 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-
-                {/* Metric 3: Quiz Schedule & Access Control */}
-                <div 
-                  onClick={() => setActiveTab('schedule')}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer group shadow-sm ${
-                    isDark 
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-blue-500/50' 
-                      : 'bg-white border-slate-200 hover:border-blue-500/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Quiz Schedule</span>
-                    <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/30 flex items-center justify-center text-blue-500 group-hover:scale-110 transition-transform">
-                      <CalendarClock className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="mt-3">
-                    <span className={`text-2xl font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                      Single Round
-                    </span>
-                    <span className="text-xs text-blue-500 ml-2 font-mono font-bold">7 CS Subjects</span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>Manage PKT Schedule</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-blue-500 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-
-                {/* Metric 4: Event Countdown */}
-                <div 
-                  onClick={() => setActiveTab('general')}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer group shadow-sm ${
-                    isDark 
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-cyan-500/50' 
-                      : 'bg-white border-slate-200 hover:border-cyan-500/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Championship Clock</span>
-                    <div className="w-10 h-10 rounded-xl bg-cyan-600/10 border border-cyan-500/30 flex items-center justify-center text-cyan-600 group-hover:scale-110 transition-transform">
-                      <Clock className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <div className="mt-3">
-                    <span className="text-lg font-heading font-bold text-blue-600 font-mono block truncate">
-                      {calculateDaysLeft()}
-                    </span>
-                    <span className="text-xs text-slate-500 font-mono">
-                      {details?.defaultEventDate ? new Date(details.defaultEventDate).toLocaleDateString() : 'November 20, 2026'}
-                    </span>
-                  </div>
-                  <div className="mt-2 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>Edit date & time</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-cyan-500 group-hover:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-
-              </div>
-
-              {/* 2 Wide Dashboard Section Cards */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                
-                {/* Card 1: Event Identity Snapshot */}
-                <div className={`p-6 rounded-2xl border space-y-4 ${cardTheme}`}>
-                  <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                    <div className="flex items-center gap-2">
-                      <Building2 className="w-5 h-5 text-blue-500" />
-                      <h3 className={`font-heading font-bold text-sm ${isDark ? 'text-white' : 'text-slate-900'}`}>Event & Institution Identity</h3>
-                    </div>
-                    <button
-                      onClick={() => setActiveTab('general')}
-                      className="text-xs text-blue-600 hover:text-blue-700 font-bold flex items-center gap-1"
-                    >
-                      <span>Edit Settings</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="space-y-3 text-xs">
-                    <div>
-                      <span className="text-slate-500 block mb-0.5 font-medium">Main Event Title</span>
-                      <strong className={`text-sm font-heading font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>{details?.title || 'Battle of Brains 2026'}</strong>
-                    </div>
-
-                    <div>
-                      <span className="text-slate-500 block mb-0.5 font-medium">Oval Campus Pill Badge</span>
-                      <span className="inline-block px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-600 font-mono font-bold text-xs">
-                        {details?.campusBadge || 'COMSATS Islamabad'}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-slate-500 block mb-0.5 font-medium">Tagline</span>
-                      <p className={`italic ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>{details?.tagline || 'Single Round Championship'}</p>
-                    </div>
-
-                    <div className={`grid grid-cols-2 gap-3 pt-2 border-t ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                      <div>
-                        <span className="text-slate-500 block mb-0.5 font-medium">Host Department</span>
-                        <span className={`font-medium ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{details?.organizer || 'Department of CS'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block mb-0.5 font-medium">Venue Location</span>
-                        <span className={`font-medium ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>{details?.venue || 'CS Lab Block'}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Card 2: Recent Candidate Registrations */}
-                <div className={`p-6 rounded-2xl border space-y-4 ${cardTheme}`}>
-                  <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                    <div className="flex items-center gap-2">
-                      <Users className="w-5 h-5 text-emerald-500" />
-                      <h3 className={`font-heading font-bold text-sm ${isDark ? 'text-white' : 'text-slate-900'}`}>Latest Registered Candidates</h3>
-                    </div>
-                    <button
-                      onClick={() => setActiveTab('registrations')}
-                      className="text-xs text-emerald-600 hover:text-emerald-700 font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>Manage Approvals ({participants.length})</span>
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="space-y-2">
-                    {uniqueParticipants.slice(0, 4).map((p) => {
-                      const isApp = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
-                      const pStatus = isApp ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
-                      return (
-                        <div key={p.id || p.studentId} className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                          isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                        }`}>
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-7 h-7 rounded-lg bg-blue-600/10 text-blue-600 font-bold flex items-center justify-center text-[10px] border border-blue-500/30 shrink-0">
-                              {p.fullName ? p.fullName.charAt(0).toUpperCase() : 'U'}
-                            </div>
-                            <div className="min-w-0">
-                              <strong className={`block font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{p.fullName}</strong>
-                              <span className="text-slate-500 font-mono text-[11px] truncate block">{p.studentId} • {p.department}</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className={`text-[10px] font-mono px-2 py-0.5 rounded border font-bold ${
-                              pStatus === 'Approved'
-                                ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
-                                : pStatus === 'Pending'
-                                  ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
-                                  : 'bg-rose-500/10 text-rose-500 border-rose-500/20'
-                            }`}>
-                              {pStatus}
-                            </span>
-                            {pStatus === 'Pending' && canApproveRegistrations && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] font-mono text-slate-500">{new Date(alert.timestamp).toLocaleTimeString()}</span>
                               <button
                                 type="button"
-                                onClick={() => handleApproveFromNotification({
-                                  id: p.id,
-                                  participantId: p.id,
-                                  studentId: p.studentId,
-                                  fullName: p.fullName,
-                                })}
-                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-[10px] transition cursor-pointer"
+                                onClick={() => handleClearSingleAlert(alert.id)}
+                                className={`px-2 py-0.5 rounded border text-[11px] font-bold cursor-pointer ${
+                                  isDark ? 'border-slate-700 text-slate-300' : 'border-slate-300 text-slate-700'
+                                }`}
                               >
-                                ✓ Approve
+                                Clear
                               </button>
-                            )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                    {uniqueParticipants.length === 0 && (
-                      <p className="text-slate-500 text-xs py-4 text-center">No students registered yet.</p>
-                    )}
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Tournament Execution Launchpad */}
-              <div className={`p-6 rounded-2xl border ${cardTheme}`}>
-                <div className="flex items-center justify-between mb-4">
-                  <div>
-                    <h3 className="font-heading font-bold text-sm text-white flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-yellow-400" />
-                      <span>Championship Live Adjudication Consoles</span>
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-0.5">Direct jump to real-time round adjudication and tournament engines</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <button
-                    onClick={() => setActiveTab('schedule')}
-                    className="p-4 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-left transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-heading font-bold text-blue-300">Quiz Schedule & Access Control</span>
-                      <CalendarClock className="w-4 h-4 text-blue-400 group-hover:scale-110 transition-transform" />
+                        ))}
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Start & End dates/times (PKT), 7-subject distribution & live state</p>
-                  </button>
-
-                  <button
-                    onClick={() => setActiveTab('retake')}
-                    className="p-4 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-left transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-heading font-bold text-indigo-300">Manage Retake Permissions</span>
-                      <KeyRound className="w-4 h-4 text-indigo-400 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Strict one-attempt lock & admin authorization</p>
-                  </button>
-
-                  <button
-                    onClick={() => setActiveTab('results')}
-                    className="p-4 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-left transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-heading font-bold text-emerald-300">Results & Standings</span>
-                      <Award className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Official candidate scores, accuracy & PDF transcripts</p>
-                  </button>
-
-                  <button
-                    onClick={() => setActiveTab('questions')}
-                    className="p-4 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 text-left transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-heading font-bold text-purple-300">Question Bank (7 Subjects)</span>
-                      <FileSpreadsheet className="w-4 h-4 text-purple-400 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">Manage MCQs across all 7 CS disciplines</p>
-                  </button>
+                  )}
                 </div>
               </div>
-
-            </div>
-          )}
+            );
+          })()}
 
           {/* =========================================================================
               TAB 1: GENERAL & CAMPUS SETTINGS
