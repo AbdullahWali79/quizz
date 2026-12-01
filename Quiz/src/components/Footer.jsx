@@ -17,7 +17,10 @@ import abdullahImg from '../assets/team/abdullah.jpg';
 import sheezaImg from '../assets/team/sheeza.jpg';
 import yameenaImg from '../assets/team/yameena.jpg';
 
-export default function Footer({ onOpenAdmin, onOpenStudentPortal }) {
+export default function Footer({ onOpenAdmin, onOpenStudentPortal, subjects = [] }) {
+  const activeSubjects = Array.isArray(subjects) && subjects.length > 0
+    ? subjects.filter((s) => s && s.isActive !== false)
+    : COMPETITION_SUBJECTS;
   const scrollToTop = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -78,21 +81,20 @@ export default function Footer({ onOpenAdmin, onOpenStudentPortal }) {
             <ul className="space-y-2 text-xs text-slate-700 font-medium">
               <li><a href="#hero" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">Home Page</a></li>
               <li><a href="#about" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">About Championship</a></li>
-              <li><a href="#subjects" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">7 Subjects Scope</a></li>
-              <li><a href="#rounds" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">4 Competition Rounds</a></li>
-              <li><a href="#rules" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">Rules & Regulations</a></li>
+              <li><a href="#subjects" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">Active Subjects</a></li>
               <li><a href="#register" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">Individual Registration</a></li>
+              <li><a href="#contact" className="hover:text-blue-600 hover:translate-x-1 inline-block transition-all">Contact & Support</a></li>
             </ul>
           </div>
 
-          {/* Column 3: 7 Competition Subjects */}
+          {/* Column 3: Competition Subjects */}
           <div className="lg:col-span-3 space-y-3">
             <h4 className="font-heading font-black text-xs text-blue-900 uppercase tracking-wider">
               Competition Subjects
             </h4>
             <ul className="space-y-1.5 text-xs text-slate-700 font-medium">
-              {COMPETITION_SUBJECTS.map((s) => (
-                <li key={s.id} className="flex items-center gap-2">
+              {activeSubjects.map((s) => (
+                <li key={s.id || s.name} className="flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0"></span>
                   <a href="#subjects" className="hover:text-blue-600 transition-colors truncate">
                     {s.name}

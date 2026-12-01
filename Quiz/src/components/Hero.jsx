@@ -9,25 +9,39 @@ import {
   Trophy,
   UserCheck,
 } from 'lucide-react';
-import { COMPETITION_DETAILS, HIGHLIGHT_STATS } from '../data/competitionData';
-
-const TRACK_CHIPS = [
-  { code: 'CS-101', label: 'PF' },
-  { code: 'CS-201', label: 'OOP' },
-  { code: 'CS-202', label: 'DSA' },
-  { code: 'CS-301', label: 'DBMS' },
-  { code: 'CS-302', label: 'CN' },
-  { code: 'CS-303', label: 'SE' },
-  { code: 'CS-401', label: 'OS' },
-];
+import { COMPETITION_DETAILS } from '../data/competitionData';
 
 export default function Hero({
   onOpenRegister,
   onOpenStudentPortal,
   onOpenLogin,
   details,
+  subjects = [],
   currentTheme = 'dark',
 }) {
+  const activeSubjects = (Array.isArray(subjects) ? subjects : []).filter((s) => s && s.isActive !== false);
+  const briefingMetrics = [
+    {
+      value: String(activeSubjects.length).padStart(2, '0'),
+      label: 'Active Subjects',
+      detail: activeSubjects.length > 0 ? 'Configured by tournament admin' : 'Scheduled per announced quiz',
+    },
+    {
+      value: 'Live',
+      label: 'Timed Quizzes',
+      detail: 'Proctored online assessments in PKT',
+    },
+    {
+      value: 'Solo',
+      label: 'Individual Competitor',
+      detail: 'Server-verified grading & live scores',
+    },
+    {
+      value: 'AI',
+      label: 'Smart Practice',
+      detail: 'Custom BYOK quiz prep in Student Portal',
+    },
+  ];
   const handleLoginClick = onOpenLogin || onOpenStudentPortal;
   const title = details?.title || COMPETITION_DETAILS.title;
   const campusBadge = details?.campusBadge || COMPETITION_DETAILS.campusBadge;
@@ -217,7 +231,7 @@ export default function Hero({
                     : 'divide-[#22365e] border-b border-[#22365e]'
                 }`}
               >
-                {HIGHLIGHT_STATS.map((stat, idx) => (
+                {briefingMetrics.map((stat, idx) => (
                   <div key={idx} className="p-4 sm:p-5">
                     <div
                       className={`font-heading font-black text-2xl sm:text-3xl leading-none mb-1.5 ${
@@ -244,7 +258,7 @@ export default function Hero({
                 ))}
               </div>
 
-              {/* 7 CS Tracks Strip */}
+              {/* Active Competition Subjects Strip */}
               <div
                 className={`px-5 py-4 border-b ${
                   isLight ? 'border-slate-200 bg-white' : 'border-[#22365e] bg-[#0e1b33]'
@@ -255,28 +269,36 @@ export default function Hero({
                     isLight ? 'text-slate-500' : 'text-slate-400'
                   }`}
                 >
-                  7 Core Computing Domains
+                  {activeSubjects.length > 0 ? `${activeSubjects.length} Active Competition Subjects` : 'Competition Subjects'}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {TRACK_CHIPS.map((track) => (
-                    <span
-                      key={track.code}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold border ${
-                        isLight
-                          ? 'bg-slate-100 border-slate-200 text-slate-800'
-                          : 'bg-[#15284a] border-[#294473] text-slate-100'
-                      }`}
-                    >
-                      <span className={isLight ? 'text-[#1d4ed8]' : 'text-[#60a5fa]'}>
-                        {track.code}
+                {activeSubjects.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeSubjects.slice(0, 8).map((track, idx) => (
+                      <span
+                        key={track.id || idx}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold border ${
+                          isLight
+                            ? 'bg-slate-100 border-slate-200 text-slate-800'
+                            : 'bg-[#15284a] border-[#294473] text-slate-100'
+                        }`}
+                      >
+                        {track.code && (
+                          <span className={isLight ? 'text-[#1d4ed8]' : 'text-[#60a5fa]'}>
+                            {track.code}
+                          </span>
+                        )}
+                        <span>{track.name}</span>
                       </span>
-                      <span>{track.label}</span>
-                    </span>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                    Subjects are announced per scheduled quiz inside the Student Portal.
+                  </p>
+                )}
               </div>
 
-              {/* Venue, Reporting Time & Practice Arena CTA */}
+              {/* Venue, Reporting Time & Student Portal CTA */}
               <div
                 className={`px-5 py-4 space-y-3 ${
                   isLight ? 'bg-slate-50' : 'bg-[#0b1528]'
@@ -301,17 +323,20 @@ export default function Hero({
                   </div>
                 </div>
 
-                <a
-                  href="#practice"
-                  className={`w-full inline-flex items-center justify-between px-4 py-2.5 rounded-lg text-xs font-heading font-bold border transition-colors ${
-                    isLight
-                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-[#1d4ed8]'
-                      : 'bg-[#15284a] hover:bg-[#1b3461] border-[#2c4a7c] text-white'
-                  }`}
-                >
-                  <span>Try Sample Quiz in Practice Arena</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </a>
+                {handleLoginClick && (
+                  <button
+                    type="button"
+                    onClick={handleLoginClick}
+                    className={`w-full inline-flex items-center justify-between px-4 py-2.5 rounded-lg text-xs font-heading font-bold border transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-white hover:bg-slate-100 border-slate-300 text-[#1d4ed8]'
+                        : 'bg-[#15284a] hover:bg-[#1b3461] border-[#2c4a7c] text-white'
+                    }`}
+                  >
+                    <span>Open Student Portal & AI Practice</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>

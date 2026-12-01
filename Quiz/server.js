@@ -1,5 +1,12 @@
 import './utils/loadLocalEnv.js';
 import { describeGeminiError } from './src/utils/geminiErrors.js';
+import { ANTI_BIAS_MCQ_RULES, balanceAndShuffleMcqList } from './src/utils/mcqAntiBias.js';
+import {
+  DEFAULT_MODELS_BY_PROVIDER,
+  FALLBACK_MODELS_BY_PROVIDER,
+  detectAiProvider,
+  discoverLatestModelsForKey,
+} from './src/utils/aiModelDiscovery.js';
 import express from 'express';
 import cors from 'cors';
 import fs from 'fs';
@@ -545,6 +552,202 @@ function shuffleArray(list) {
 const cleanTextList = (value) =>
   Array.from(new Set((Array.isArray(value) ? value : []).map((v) => String(v || '').trim()).filter(Boolean)));
 
+const ALLOWED_PROGRAM_DEPARTMENTS = ['BS Computer Science', 'BS Software Engineering'];
+const ALLOWED_SEMESTERS = ['7th Semester', '8th Semester'];
+
+function canonicalProgramDepartment(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (
+    s === 'bs computer science' ||
+    s === 'computer science' ||
+    s === 'bscs' ||
+    s === 'bs cs' ||
+    s === 'bs-cs' ||
+    s.includes('computer science')
+  ) {
+    return 'BS Computer Science';
+  }
+  if (
+    s === 'bs software engineering' ||
+    s === 'software engineering' ||
+    s === 'bsse' ||
+    s === 'bs se' ||
+    s === 'bs-se' ||
+    s.includes('software engineering')
+  ) {
+    return 'BS Software Engineering';
+  }
+  return '';
+}
+
+function normalizeAssignedDepartments(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    const canon = canonicalProgramDepartment(item);
+    if (canon && !out.includes(canon)) out.push(canon);
+  }
+  return out;
+}
+
+function normalizeAssignedSemesters(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    const s = String(item || '').trim().toLowerCase();
+    let canon = '';
+    if (s === '7' || s === '7th' || s === '7th semester' || s.startsWith('7th')) canon = '7th Semester';
+    else if (s === '8' || s === '8th' || s === '8th semester' || s.startsWith('8th')) canon = '8th Semester';
+    if (canon && ALLOWED_SEMESTERS.includes(canon) && !out.includes(canon)) out.push(canon);
+  }
+  return out;
+}
+
+function getSubAdminScope(user) {
+  if (!user || isSuperAdmin(user)) return null;
+  const depts = normalizeAssignedDepartments(user.assignedDepartments);
+  const sems = normalizeAssignedSemesters(user.assignedSemesters);
+  if (depts.length === 0 && sems.length === 0) return null;
+  return { departments: depts, semesters: sems };
+}
+
+function getScopedDepartments(user) {
+  return getSubAdminScope(user);
+}
+
+function normalizeScopeInput(scopeOrDepts) {
+  if (!scopeOrDepts) return null;
+  if (Array.isArray(scopeOrDepts)) {
+    const depts = normalizeAssignedDepartments(scopeOrDepts);
+    return depts.length > 0 ? { departments: depts, semesters: [] } : null;
+  }
+  if (typeof scopeOrDepts === 'object') {
+    const depts = normalizeAssignedDepartments(scopeOrDepts.departments);
+    const sems = normalizeAssignedSemesters(scopeOrDepts.semesters);
+    return depts.length > 0 || sems.length > 0 ? { departments: depts, semesters: sems } : null;
+  }
+  return null;
+}
+
+function formatScopeLabel(scopeOrDepts) {
+  const scope = normalizeScopeInput(scopeOrDepts);
+  if (!scope) return 'All Programs';
+  const parts = [];
+  if (scope.departments.length > 0) parts.push(scope.departments.join(' / '));
+  if (scope.semesters.length > 0) parts.push(scope.semesters.join(' & '));
+  return parts.join(' — ');
+}
+
+function isDepartmentInScope(deptValue, scopeOrDepts) {
+  const scope = normalizeScopeInput(scopeOrDepts);
+  if (!scope || scope.departments.length === 0) return true;
+  const canon = canonicalProgramDepartment(deptValue);
+  if (!canon) return false;
+  return scope.departments.includes(canon);
+}
+
+function isParticipantInScope(participant, scopeOrDepts) {
+  const scope = normalizeScopeInput(scopeOrDepts);
+  if (!scope) return true;
+  if (!participant) return false;
+  const deptOk = scope.departments.length === 0 || isDepartmentInScope(participantDepartment(participant), scope);
+  const semOk = scope.semesters.length === 0 || scope.semesters.includes(participantSemester(participant));
+  return deptOk && semOk;
+}
+
+function isQuizInScope(quiz, scopeOrDepts, db) {
+  const scope = normalizeScopeInput(scopeOrDepts);
+  if (!scope) return true;
+  if (!quiz) return false;
+  const audience = quiz.audience;
+  if (!audience || !audience.type || audience.type === 'all') {
+    return false;
+  }
+  if (audience.type === 'batch') {
+    const depts = normalizeAssignedDepartments(audience.departments || []);
+    const sems = normalizeAssignedSemesters(audience.semesters || []);
+    const deptOk = scope.departments.length === 0 || (depts.length > 0 && depts.some((d) => scope.departments.includes(d)));
+    const semOk = scope.semesters.length === 0 || (sems.length > 0 && sems.some((s) => scope.semesters.includes(s)));
+    return deptOk && semOk;
+  }
+  if (audience.type === 'students') {
+    const ids = Array.isArray(audience.studentIds) ? audience.studentIds : [];
+    return ids.length > 0 && ids.some((sid) => isParticipantInScope(findParticipantRecord(db, sid), scope));
+  }
+  return false;
+}
+
+function enforceSubAdminQuizAudience(audience, user, db) {
+  const scope = getSubAdminScope(user);
+  if (!scope) return { audience };
+
+  if (audience.type === 'students') {
+    const outOfScope = (audience.studentIds || []).filter(
+      (sid) => !isParticipantInScope(findParticipantRecord(db, sid), scope)
+    );
+    if (outOfScope.length > 0) {
+      return {
+        error: `Access forbidden: you can only assign quizzes to students in ${formatScopeLabel(scope)}.`,
+        status: 403,
+      };
+    }
+    return { audience };
+  }
+
+  if (audience.type === 'batch') {
+    let finalDepts = cleanTextList(audience.departments).map((d) => canonicalProgramDepartment(d) || d);
+    if (scope.departments.length > 0) {
+      if (finalDepts.length > 0) {
+        const invalidDepts = finalDepts.filter((d) => !scope.departments.includes(canonicalProgramDepartment(d)));
+        if (invalidDepts.length > 0) {
+          return {
+            error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scope)}.`,
+            status: 403,
+          };
+        }
+      } else {
+        finalDepts = [...scope.departments];
+      }
+    }
+
+    let finalSems = cleanTextList(audience.semesters);
+    if (scope.semesters.length > 0) {
+      if (finalSems.length > 0) {
+        const normalizedSems = normalizeAssignedSemesters(finalSems);
+        const invalidSems = finalSems.filter((s) => !scope.semesters.includes(s))
+          .concat(normalizedSems.filter((s) => !scope.semesters.includes(s)));
+        if (invalidSems.length > 0) {
+          return {
+            error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scope)}.`,
+            status: 403,
+          };
+        }
+        finalSems = normalizedSems;
+      } else {
+        finalSems = [...scope.semesters];
+      }
+    }
+
+    return {
+      audience: {
+        type: 'batch',
+        departments: [...new Set(finalDepts)],
+        semesters: [...new Set(finalSems)],
+      },
+    };
+  }
+
+  // 'all' -> force batch scoped to the sub-admin's assigned department(s) & semester(s)
+  return {
+    audience: {
+      type: 'batch',
+      departments: [...scope.departments],
+      semesters: [...scope.semesters],
+    },
+  };
+}
+
 const participantDepartment = (p) => String((p && (p.department || p.degreeProgram)) || '').trim();
 const participantSemester = (p) => String((p && p.semester) || '').trim();
 
@@ -577,12 +780,13 @@ function normalizeQuizAudience(input, db) {
     return { audience: { type: 'students', studentIds } };
   }
   if (type === 'batch') {
-    const departments = cleanTextList(input.departments);
+    const departments = cleanTextList(input.departments).map((d) => canonicalProgramDepartment(d) || d);
+    const uniqueDepts = [...new Set(departments)];
     const semesters = cleanTextList(input.semesters);
-    if (!departments.length && !semesters.length) {
+    if (!uniqueDepts.length && !semesters.length) {
       return { error: 'Choose at least one department or semester for a batch quiz.' };
     }
-    return { audience: { type: 'batch', departments, semesters } };
+    return { audience: { type: 'batch', departments: uniqueDepts, semesters } };
   }
   return { audience: { type: 'all' } };
 }
@@ -596,9 +800,13 @@ function isQuizAssignedTo(quiz, studentId, participant) {
   }
   if (audience.type === 'batch') {
     if (!participant) return false;
-    const dept = participantDepartment(participant).toLowerCase();
+    const rawDept = participantDepartment(participant);
+    const deptCanon = canonicalProgramDepartment(rawDept) || rawDept.toLowerCase();
     const sem = participantSemester(participant).toLowerCase();
-    const deptOk = !(audience.departments || []).length || audience.departments.some((d) => d.toLowerCase() === dept);
+    const deptOk = !(audience.departments || []).length || audience.departments.some((d) => {
+      const dCanon = canonicalProgramDepartment(d) || String(d || '').trim().toLowerCase();
+      return dCanon === deptCanon;
+    });
     const semOk = !(audience.semesters || []).length || audience.semesters.some((s) => s.toLowerCase() === sem);
     return deptOk && semOk;
   }
@@ -1724,7 +1932,7 @@ const ADMIN_PERMISSIONS = {
 };
 const ALL_ADMIN_PERMISSIONS = Object.keys(ADMIN_PERMISSIONS);
 // Sub-admins get these unless the super admin chooses otherwise
-const DEFAULT_SUBADMIN_PERMISSIONS = ['manage_quiz', 'manage_students', 'approve_registrations'];
+const DEFAULT_SUBADMIN_PERMISSIONS = ['manage_quiz', 'manage_students', 'approve_registrations', 'manage_results'];
 
 function sanitizePermissions(list) {
   if (!Array.isArray(list)) return [];
@@ -1739,7 +1947,11 @@ function isSuperAdmin(user) {
 function publicSubAdmin(sub) {
   if (!sub) return null;
   const { passwordHash, ...rest } = sub;
-  return rest;
+  return {
+    ...rest,
+    assignedDepartments: normalizeAssignedDepartments(sub.assignedDepartments),
+    assignedSemesters: normalizeAssignedSemesters(sub.assignedSemesters),
+  };
 }
 
 function requireAdmin(req, res, next) {
@@ -1750,6 +1962,8 @@ function requireAdmin(req, res, next) {
     if (isSuperAdmin(req.user)) {
       req.user.adminLevel = 'super';
       req.user.permissions = ALL_ADMIN_PERMISSIONS;
+      req.user.assignedDepartments = [];
+      req.user.assignedSemesters = [];
       return next();
     }
     // Sub-admin: always use the CURRENT account state, so disabling or changing
@@ -1767,6 +1981,8 @@ function requireAdmin(req, res, next) {
       return res.status(403).json({ error: 'Your sub-admin account has been disabled or removed.', accountDisabled: true });
     }
     req.user.permissions = sanitizePermissions(sub.permissions);
+    req.user.assignedDepartments = normalizeAssignedDepartments(sub.assignedDepartments);
+    req.user.assignedSemesters = normalizeAssignedSemesters(sub.assignedSemesters);
     req.user.fullName = sub.fullName;
     next();
   });
@@ -1848,6 +2064,8 @@ async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankU
       email: subAdmin.email,
       fullName: subAdmin.fullName,
       permissions: sanitizePermissions(subAdmin.permissions),
+      assignedDepartments: normalizeAssignedDepartments(subAdmin.assignedDepartments),
+      assignedSemesters: normalizeAssignedSemesters(subAdmin.assignedSemesters),
     };
     subAdmin.lastLoginAt = new Date().toISOString();
     lastSubAdminWriteAt = Date.now();
@@ -1928,6 +2146,8 @@ app.get('/api/admin/me', requireAdmin, (req, res) => {
       email: req.user.email,
       fullName: req.user.fullName,
       permissions: req.user.permissions,
+      assignedDepartments: isSuperAdmin(req.user) ? [] : normalizeAssignedDepartments(req.user.assignedDepartments),
+      assignedSemesters: isSuperAdmin(req.user) ? [] : normalizeAssignedSemesters(req.user.assignedSemesters),
     },
     permissionCatalog: ADMIN_PERMISSIONS,
     defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
@@ -1971,7 +2191,7 @@ app.get('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
 
 // Create a sub-admin
 app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
-  const { fullName, email, password, permissions } = req.body || {};
+  const { fullName, email, password, permissions, assignedDepartments, assignedSemesters } = req.body || {};
   const cleanName = String(fullName || '').trim();
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPassword = String(password || '');
@@ -2002,6 +2222,8 @@ app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
     email: cleanEmail,
     passwordHash: bcrypt.hashSync(cleanPassword, 10),
     permissions: Array.isArray(permissions) ? sanitizePermissions(permissions) : [...DEFAULT_SUBADMIN_PERMISSIONS],
+    assignedDepartments: normalizeAssignedDepartments(assignedDepartments),
+    assignedSemesters: normalizeAssignedSemesters(assignedSemesters),
     isActive: true,
     createdAt: now,
     createdBy: req.user.username,
@@ -2013,6 +2235,8 @@ app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
   addAuditLog(req.user.username, 'SUBADMIN_CREATED', 'security', sub.id, {
     email: sub.email,
     permissions: sub.permissions,
+    assignedDepartments: sub.assignedDepartments,
+    assignedSemesters: sub.assignedSemesters,
   }, { persist: false });
 
   const hasSupabase = Boolean(getSupabaseServerClient());
@@ -2049,7 +2273,7 @@ app.put('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
   const sub = (db.subAdmins || []).find((x) => x.id === req.params.id);
   if (!sub) return res.status(404).json({ error: 'Sub-admin not found.' });
 
-  const { fullName, permissions, isActive, password } = req.body || {};
+  const { fullName, permissions, assignedDepartments, assignedSemesters, isActive, password } = req.body || {};
   const changes = {};
   if (fullName !== undefined) {
     const cleanName = String(fullName).trim();
@@ -2060,6 +2284,14 @@ app.put('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
   if (permissions !== undefined) {
     sub.permissions = sanitizePermissions(permissions);
     changes.permissions = sub.permissions;
+  }
+  if (assignedDepartments !== undefined) {
+    sub.assignedDepartments = normalizeAssignedDepartments(assignedDepartments);
+    changes.assignedDepartments = sub.assignedDepartments;
+  }
+  if (assignedSemesters !== undefined) {
+    sub.assignedSemesters = normalizeAssignedSemesters(assignedSemesters);
+    changes.assignedSemesters = sub.assignedSemesters;
   }
   if (isActive !== undefined) {
     sub.isActive = Boolean(isActive);
@@ -2240,6 +2472,8 @@ app.put('/api/admin/my-account', requireAdmin, async (req, res) => {
     email: sub.email,
     fullName: sub.fullName,
     permissions: sanitizePermissions(sub.permissions),
+    assignedDepartments: normalizeAssignedDepartments(sub.assignedDepartments),
+    assignedSemesters: normalizeAssignedSemesters(sub.assignedSemesters),
   };
   const token = jwt.sign(updatedSubUser, JWT_SECRET, { expiresIn: '7d' });
 
@@ -2447,11 +2681,11 @@ app.post('/api/auth/register-individual', async (req, res) => {
     phone: mobile.trim(),
     email: cleanEmail,
     universityName: (universityName || 'COMSATS University Islamabad').trim(),
-    campus: (campus || 'Islamabad Campus').trim(),
-    region: 'Federal Capital',
+    campus: (campus || 'Vehari Campus').trim(),
+    region: 'Punjab',
     department: (department || degreeProgram || 'Computer Science').trim(),
     degreeProgram: (degreeProgram || 'BS Computer Science').trim(),
-    semester: (semester || '4th Semester').trim(),
+    semester: (semester || '7th Semester').trim(),
     passwordHash: bcrypt.hashSync(password, 10),
     registrationStatus: 'Pending',
     status: 'Pending',
@@ -2554,18 +2788,27 @@ app.post('/api/auth/register-student', async (req, res) => {
     newRef = `BOB-2026-${Math.floor(100 + Math.random() * 900)}`;
   } while (usedRefs.has(newRef));
 
+  const canonicalProgram = canonicalProgramDepartment(degreeProgram || 'BS Computer Science');
+  if (!canonicalProgram || !ALLOWED_PROGRAM_DEPARTMENTS.includes(canonicalProgram)) {
+    return res.status(400).json({ error: 'Only BS Computer Science and BS Software Engineering are open for registration.' });
+  }
+  const cleanSemester = (semester || '7th Semester').trim();
+  if (!ALLOWED_SEMESTERS.includes(cleanSemester)) {
+    return res.status(400).json({ error: 'Only 7th Semester and 8th Semester students are eligible to register.' });
+  }
+
   const newStudent = {
     id: newRef,
     fullName: fullName.trim(),
     studentId: cleanStudentId,
     universityName: (universityName || 'COMSATS University Islamabad').trim(),
-    campus: (campus || 'Islamabad Campus').trim(),
-    region: (region || 'Federal Capital').trim(),
+    campus: (campus || 'Vehari Campus').trim(),
+    region: (region || 'Punjab').trim(),
     email: cleanEmail,
     phone: (phone || '').trim(),
-    department: degreeProgram || 'Computer Science',
-    degreeProgram: (degreeProgram || 'BS Computer Science').trim(),
-    semester: (semester || '4th Semester').trim(),
+    department: canonicalProgram,
+    degreeProgram: canonicalProgram,
+    semester: cleanSemester,
     passwordHash: bcrypt.hashSync(password, 8),
     registrationStatus: 'Pending',
     status: 'Pending',
@@ -3158,6 +3401,7 @@ app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'),
 app.get('/api/registrations', requirePermission('manage_students', 'approve_registrations', 'manage_results', 'manage_retakes'), (req, res) => {
   const db = readDB();
   const { status, search, department } = req.query;
+  const scopedDepts = getScopedDepartments(req.user);
   const rawList = db.participants || [];
 
   // Deduplicate so each student shows only once
@@ -3168,7 +3412,9 @@ app.get('/api/registrations', requirePermission('manage_students', 'approve_regi
     const key = (p.studentId || p.email || p.id || '').toUpperCase().trim();
     if (key && !seen.has(key)) {
       seen.add(key);
-      list.push(p);
+      if (isParticipantInScope(p, scopedDepts)) {
+        list.push(p);
+      }
     }
   }
 
@@ -3184,7 +3430,12 @@ app.get('/api/registrations', requirePermission('manage_students', 'approve_regi
     });
   }
   if (department && department !== 'All') {
-    list = list.filter((p) => (p.department || '').toLowerCase() === department.toLowerCase());
+    const targetCanon = canonicalProgramDepartment(department) || department.toLowerCase();
+    list = list.filter((p) => {
+      const pDept = participantDepartment(p);
+      const pCanon = canonicalProgramDepartment(pDept) || pDept.toLowerCase();
+      return pCanon === targetCanon;
+    });
   }
   if (search) {
     const s = search.toLowerCase().trim();
@@ -3285,6 +3536,13 @@ const handleUpdateRegistrationStatus = async (req, res) => {
     return res.status(404).json({ error: 'Candidate registration not found.' });
   }
 
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isParticipantInScope(participants[index], scopedDepts)) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
+  }
+
   const targetStudentId = participants[index].studentId;
   const targetEmail = participants[index].email;
   const targetId = participants[index].id;
@@ -3338,6 +3596,138 @@ const handleUpdateRegistrationStatus = async (req, res) => {
 
   res.json({ success: true, participant: participants[index] });
 };
+
+// Bulk Update Registration Status (Bulk Approve / Reject / Correction)
+app.post('/api/registrations/bulk-status', requirePermission('approve_registrations'), async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const status = String(req.body?.status || '').trim();
+  const notes = req.body?.notes;
+
+  const validStatuses = ['Approved', 'Pending', 'Rejected', 'Correction_Requested'];
+  if (!validStatuses.includes(status)) {
+    return res.status(400).json({ error: `Invalid status. Must be one of: ${validStatuses.join(', ')}` });
+  }
+
+  const targetKeys = new Set(rawIds.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+  if (targetKeys.size === 0) {
+    return res.status(400).json({ error: 'At least one student ID is required.' });
+  }
+
+  const db = readDB();
+  const participants = db.participants || [];
+  const scopedDepts = getScopedDepartments(req.user);
+
+  const matchedIds = new Set();
+  const matchedStudentIds = new Set();
+  const matchedEmails = new Set();
+  let matchedAny = false;
+  let skippedOutOfScope = 0;
+
+  for (const p of participants) {
+    if (!p) continue;
+    const keys = [p.id, p.studentId, p.email]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (keys.some((k) => targetKeys.has(k))) {
+      matchedAny = true;
+      if (!isParticipantInScope(p, scopedDepts)) {
+        skippedOutOfScope += 1;
+        continue;
+      }
+      if (p.id) matchedIds.add(String(p.id).trim().toLowerCase());
+      if (p.studentId) matchedStudentIds.add(String(p.studentId).trim().toLowerCase());
+      if (p.email) matchedEmails.add(String(p.email).trim().toLowerCase());
+    }
+  }
+
+  if (!matchedAny) {
+    return res.status(404).json({ error: 'No matching candidate records found.' });
+  }
+  if (matchedIds.size === 0 && matchedStudentIds.size === 0 && matchedEmails.size === 0) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedRecords = [];
+  const seenPrimary = new Set();
+  for (let i = 0; i < participants.length; i++) {
+    const p = participants[i];
+    if (!p) continue;
+    const pId = String(p.id || '').trim().toLowerCase();
+    const pSid = String(p.studentId || '').trim().toLowerCase();
+    const pEmail = String(p.email || '').trim().toLowerCase();
+    if (
+      (pId && matchedIds.has(pId)) ||
+      (pSid && matchedStudentIds.has(pSid)) ||
+      (pEmail && matchedEmails.has(pEmail))
+    ) {
+      if (!isParticipantInScope(p, scopedDepts)) continue;
+      participants[i].registrationStatus = status;
+      participants[i].status = status === 'Approved' ? 'Verified' : status;
+      if (notes !== undefined) participants[i].adminNotes = notes;
+      participants[i].updatedAt = nowIso;
+      const dedupKey = pSid || pEmail || pId;
+      if (dedupKey && !seenPrimary.has(dedupKey)) {
+        seenPrimary.add(dedupKey);
+        updatedRecords.push(participants[i]);
+      }
+    }
+  }
+
+  db.participants = participants;
+
+  if (Array.isArray(db.adminRegistrationNotifications)) {
+    db.adminRegistrationNotifications.forEach((n) => {
+      const nPid = String(n.participantId || '').trim().toLowerCase();
+      const nSid = String(n.studentId || '').trim().toLowerCase();
+      const nEmail = String(n.email || '').trim().toLowerCase();
+      if (
+        (nPid && matchedIds.has(nPid)) ||
+        (nSid && matchedStudentIds.has(nSid)) ||
+        (nEmail && matchedEmails.has(nEmail))
+      ) {
+        n.registrationStatus = status;
+        n.seenByAdmin = true;
+        n.dismissedByAdmin = true;
+        n.reviewedAt = nowIso;
+      }
+    });
+  }
+
+  await persistDB(db);
+  if (getSupabaseServerClient()) {
+    for (let i = 0; i < updatedRecords.length; i += 10) {
+      await Promise.all(updatedRecords.slice(i, i + 10).map((rec) => syncParticipantToSupabase(rec)));
+    }
+  }
+
+  for (const rec of updatedRecords) {
+    if (rec.studentId) {
+      addNotification(
+        rec.studentId,
+        `Registration Status Update: ${status}`,
+        `Your registration status is now ${status}. ${notes ? 'Note: ' + notes : ''}`,
+        status === 'Approved' ? 'success' : status === 'Rejected' ? 'error' : 'warning'
+      );
+    }
+  }
+
+  addAuditLog(req.user.username, 'PARTICIPANTS_BULK_STATUS_UPDATED', 'participant', `${updatedRecords.length} candidates`, {
+    status,
+    updatedCount: updatedRecords.length,
+    skippedOutOfScope,
+  });
+
+  res.json({
+    success: true,
+    status,
+    updatedCount: updatedRecords.length,
+    skippedOutOfScope,
+    message: `${updatedRecords.length} student(s) marked as ${status}.`,
+  });
+});
 
 // Comprehensive Route Registration for Registration Status Updates (PUT, PATCH, POST)
 app.put('/api/registrations/:id/status', requirePermission('approve_registrations'), handleUpdateRegistrationStatus);
@@ -3421,6 +3811,13 @@ app.put('/api/participants/:id', requirePermission('manage_students'), async (re
   }
   const participants = db.participants;
   const previous = participants[index];
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isParticipantInScope(previous, scopedDepts)) {
+    return res.status(403).json({
+      success: false,
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
+  }
 
   // Prevent changing ID or password directly via this endpoint
   delete changes.id;
@@ -3428,6 +3825,15 @@ app.put('/api/participants/:id', requirePermission('manage_students'), async (re
   delete changes._id;
   delete changes.__v;
   if (changes.phone && !changes.mobile) changes.mobile = changes.phone;
+  if (scopedDepts && (changes.department !== undefined || changes.degreeProgram !== undefined)) {
+    const nextDept = changes.department || changes.degreeProgram;
+    if (!isDepartmentInScope(nextDept, scopedDepts)) {
+      return res.status(403).json({
+        success: false,
+        error: `Access forbidden: cannot move a student outside ${formatScopeLabel(scopedDepts)}.`,
+      });
+    }
+  }
 
   participants[index] = { ...previous, ...changes, updatedAt: new Date().toISOString() };
   db.participants = participants;
@@ -3455,6 +3861,13 @@ app.post('/api/participants/:id/reset-password', requirePermission('manage_stude
   }
 
   const student = db.participants[index];
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isParticipantInScope(student, scopedDepts)) {
+    return res.status(403).json({
+      success: false,
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
+  }
   student.passwordHash = bcrypt.hashSync(newPassword, 10);
   student.updatedAt = new Date().toISOString();
   db.participants[index] = student;
@@ -3481,8 +3894,14 @@ app.delete('/api/participants/:id', requirePermission('manage_students'), async 
   const cleanId = id.toLowerCase();
   const db = readDB();
   const participants = db.participants || [];
+  const scopedDepts = getScopedDepartments(req.user);
 
   const removed = participants.filter((p) => participantMatchesId(p, cleanId));
+  if (scopedDepts && removed.some((p) => !isParticipantInScope(p, scopedDepts))) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
+  }
   db.participants = participants.filter((p) => !participantMatchesId(p, cleanId));
 
   // Every identifier that refers to this student, so all stores are cleaned
@@ -3516,7 +3935,8 @@ app.post('/api/participants/bulk-delete', requirePermission('manage_students'), 
 
   const db = readDB();
   const participants = db.participants || [];
-  const allTargetKeys = new Set(rawIds.map((x) => String(x || '').trim()).filter(Boolean));
+  const scopedDepts = getScopedDepartments(req.user);
+  const allTargetKeys = new Set();
   const kept = [];
   let deletedCount = 0;
 
@@ -3524,12 +3944,21 @@ app.post('/api/participants/bulk-delete', requirePermission('manage_students'), 
     const pId = p?.id ? String(p.id).trim().toLowerCase() : '';
     const pSid = p?.studentId ? String(p.studentId).trim().toLowerCase() : '';
     if ((pId && cleanSet.has(pId)) || (pSid && cleanSet.has(pSid))) {
+      if (!isParticipantInScope(p, scopedDepts)) {
+        kept.push(p);
+        continue;
+      }
       deletedCount += 1;
       if (p.id) allTargetKeys.add(p.id);
       if (p.studentId) allTargetKeys.add(p.studentId);
     } else {
       kept.push(p);
     }
+  }
+  if (deletedCount === 0 && scopedDepts) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
   }
 
   db.participants = kept;
@@ -3590,6 +4019,7 @@ app.get('/api/participants', async (req, res) => {
   const db = readDB();
 
   let hasAdminAccess = false;
+  let adminScopedDepts = null;
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
@@ -3610,6 +4040,9 @@ app.get('/api/participants', async (req, res) => {
             }
             if (sub && sub.isActive !== false && sanitizePermissions(sub.permissions).includes('manage_students')) {
               hasAdminAccess = true;
+              const depts = normalizeAssignedDepartments(sub.assignedDepartments);
+              const sems = normalizeAssignedSemesters(sub.assignedSemesters);
+              adminScopedDepts = depts.length > 0 || sems.length > 0 ? { departments: depts, semesters: sems } : null;
             }
           }
         }
@@ -3625,7 +4058,9 @@ app.get('/api/participants', async (req, res) => {
     const key = (p.studentId || p.email || p.id || '').toUpperCase().trim();
     if (key && !seen.has(key)) {
       seen.add(key);
-      deduped.push(p);
+      if (!hasAdminAccess || isParticipantInScope(p, adminScopedDepts)) {
+        deduped.push(p);
+      }
     }
   }
 
@@ -4250,21 +4685,24 @@ app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes',
   const now = Date.now();
   const attempts = db.attempts || [];
   const requests = db.retakeRequests || [];
-  const quizzes = (db.quizzes || []).map((q) => {
-    const qa = attempts.filter((a) => attemptQuizId(a) === q.id);
-    const finishedStudents = new Set(qa.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status)).map((a) => a.studentId));
-    const liveStudents = new Set(
-      qa.filter((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now).map((a) => a.studentId)
-    );
-    return {
-      ...publicQuiz(q, now),
-      stats: {
-        studentsFinished: finishedStudents.size,
-        studentsInProgress: liveStudents.size,
-        pendingRetakeRequests: requests.filter((r) => r.quizId === q.id && r.status === 'PENDING').length,
-      },
-    };
-  });
+  const scopedDepts = getScopedDepartments(req.user);
+  const quizzes = (db.quizzes || [])
+    .filter((q) => isQuizInScope(q, scopedDepts, db))
+    .map((q) => {
+      const qa = attempts.filter((a) => attemptQuizId(a) === q.id);
+      const finishedStudents = new Set(qa.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status)).map((a) => a.studentId));
+      const liveStudents = new Set(
+        qa.filter((a) => a.status === 'in_progress' && new Date(a.expiresAt).getTime() > now).map((a) => a.studentId)
+      );
+      return {
+        ...publicQuiz(q, now),
+        stats: {
+          studentsFinished: finishedStudents.size,
+          studentsInProgress: liveStudents.size,
+          pendingRetakeRequests: requests.filter((r) => r.quizId === q.id && r.status === 'PENDING').length,
+        },
+      };
+    });
   res.json({ success: true, quizzes: sortQuizzesForDisplay(quizzes), serverTime: now });
 });
 
@@ -4298,6 +4736,11 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   const db = readDB();
   const audienceResult = normalizeQuizAudience(audienceInput, db);
   if (audienceResult.error) return res.status(400).json({ error: audienceResult.error, validationError: true });
+  const scopedAudienceResult = enforceSubAdminQuizAudience(audienceResult.audience, req.user, db);
+  if (scopedAudienceResult.error) {
+    return res.status(scopedAudienceResult.status || 403).json({ error: scopedAudienceResult.error });
+  }
+  const finalAudience = scopedAudienceResult.audience;
 
   const cleanSubj = String(subject || '').trim();
   const cleanSet = String(questionSet || topic || '').trim();
@@ -4333,7 +4776,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
       questionsImportedAt: null,
       status: 'scheduled',
       timePerQuestionSeconds: perQ,
-      audience: audienceResult.audience,
+      audience: finalAudience,
       shuffleQuestions: shuffleQuestions !== false,
       shuffleOptions: shuffleOptions !== false,
       createdAt: nowIso,
@@ -4438,7 +4881,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     endAt: end,
     status: 'scheduled',
     timePerQuestionSeconds: perQ,
-    audience: audienceResult.audience,
+    audience: finalAudience,
     shuffleQuestions: shuffleQuestions !== false,
     shuffleOptions: shuffleOptions !== false,
     createdAt: nowIso,
@@ -4468,13 +4911,21 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   const { title, startAt, endAt, timePerQuestionSeconds, audience, shuffleQuestions, shuffleOptions } = req.body || {};
 
   let newAudience = null;
   if (audience !== undefined) {
     const audienceResult = normalizeQuizAudience(audience, db);
     if (audienceResult.error) return res.status(400).json({ error: audienceResult.error, validationError: true });
-    newAudience = audienceResult.audience;
+    const scopedAudienceResult = enforceSubAdminQuizAudience(audienceResult.audience, req.user, db);
+    if (scopedAudienceResult.error) {
+      return res.status(scopedAudienceResult.status || 403).json({ error: scopedAudienceResult.error });
+    }
+    newAudience = scopedAudienceResult.audience;
   }
 
   if (title !== undefined) {
@@ -4515,6 +4966,10 @@ app.post('/api/admin/quizzes/:id/start', requirePermission('manage_quiz'), async
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   if (getQuizSource(quiz) === 'import' && !hasQuizQuestions(quiz)) {
     return res.status(400).json({ error: 'Cannot start this quiz before questions are imported. Use Import & Start.' });
   }
@@ -4649,6 +5104,10 @@ async function handleQuizImportQuestions(req, res, { startImmediately }) {
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   if (getQuizSource(quiz) !== 'import') {
     return res.status(400).json({ error: 'Only import-mode quizzes support importing questions directly.' });
   }
@@ -4743,6 +5202,10 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   if (getQuizSource(quiz) !== 'import') {
     return res.status(400).json({ error: 'Only import-mode quizzes can copy questions to the bank.' });
   }
@@ -4799,6 +5262,10 @@ app.post('/api/admin/quizzes/:id/stop', requirePermission('manage_quiz'), async 
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   const nowIso = new Date().toISOString();
   quiz.status = 'stopped';
   if (!quiz.endAt || new Date(quiz.endAt).getTime() > Date.now()) quiz.endAt = nowIso;
@@ -4818,12 +5285,21 @@ app.post('/api/admin/quizzes/bulk-delete', requirePermission('manage_quiz'), asy
     return res.status(400).json({ error: 'At least one quiz id is required.' });
   }
   const db = readDB();
-  const before = (db.quizzes || []).length;
-  db.quizzes = (db.quizzes || []).filter((q) => !idSet.has(q.id));
-  const removed = before - db.quizzes.length;
+  const scopedDepts = getScopedDepartments(req.user);
+  const deletedIds = new Set();
+  db.quizzes = (db.quizzes || []).filter((q) => {
+    if (!idSet.has(q.id)) return true;
+    if (!isQuizInScope(q, scopedDepts, db)) return true;
+    deletedIds.add(q.id);
+    return false;
+  });
+  const removed = deletedIds.size;
+  if (removed === 0 && scopedDepts) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   const nowIso = new Date().toISOString();
   db.retakeRequests = (db.retakeRequests || []).map((r) =>
-    idSet.has(r.quizId) && r.status === 'PENDING'
+    deletedIds.has(r.quizId) && r.status === 'PENDING'
       ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: nowIso }
       : r
   );
@@ -4861,6 +5337,10 @@ app.delete('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (re
   const db = readDB();
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isQuizInScope(quiz, scopedDepts, db)) {
+    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  }
   db.quizzes = (db.quizzes || []).filter((q) => q.id !== quiz.id);
   db.retakeRequests = (db.retakeRequests || []).map((r) =>
     r.quizId === quiz.id && r.status === 'PENDING' ? { ...r, status: 'REJECTED', adminNote: 'Quiz was deleted.', decidedAt: new Date().toISOString() } : r
@@ -4942,10 +5422,19 @@ app.get('/api/admin/retake-requests', requirePermission('manage_retakes'), async
     try { await refreshFromSupabase({ force: true }); } catch {}
   }
   const db = readDB();
-  const list = [...(db.retakeRequests || [])].sort((a, b) => {
-    if ((a.status === 'PENDING') !== (b.status === 'PENDING')) return a.status === 'PENDING' ? -1 : 1;
-    return new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0);
-  });
+  const scopedDepts = getScopedDepartments(req.user);
+  const list = [...(db.retakeRequests || [])]
+    .filter((r) => {
+      if (!scopedDepts) return true;
+      const p = findParticipantRecord(db, r.studentId);
+      if (p) return isParticipantInScope(p, scopedDepts);
+      const q = (db.quizzes || []).find((qz) => qz.id === r.quizId);
+      return q ? isQuizInScope(q, scopedDepts, db) : false;
+    })
+    .sort((a, b) => {
+      if ((a.status === 'PENDING') !== (b.status === 'PENDING')) return a.status === 'PENDING' ? -1 : 1;
+      return new Date(b.requestedAt || 0) - new Date(a.requestedAt || 0);
+    });
   res.json({ success: true, requests: list });
 });
 
@@ -4956,6 +5445,13 @@ async function decideRetakeRequest(req, res, approve) {
   const db = readDB();
   const request = (db.retakeRequests || []).find((r) => r.id === req.params.id);
   if (!request) return res.status(404).json({ error: 'Retake request not found.' });
+  const scopedDepts = getScopedDepartments(req.user);
+  if (scopedDepts) {
+    const p = findParticipantRecord(db, request.studentId);
+    if (p && !isParticipantInScope(p, scopedDepts)) {
+      return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+    }
+  }
   if (request.status !== 'PENDING') return res.status(409).json({ error: `This request was already ${request.status.toLowerCase()}.` });
 
   const nowIso = new Date().toISOString();
@@ -6247,11 +6743,12 @@ app.post('/api/ai-practice/generate-quiz', requireParticipant, async (req, res) 
   const cleanTopic = String(topic || '').trim();
   const cleanCount = Math.min(25, Math.max(1, Number(count) || 10));
   const cleanDifficulty = normalizeDifficultyLabel(difficulty);
-  const detectedProvider = detectAiProviderFromKey(cleanKey, provider);
+  const explicitProv = String(provider || '').toLowerCase().trim();
+  const detectedProvider = detectAiProvider(cleanKey, explicitProv);
   if (!VALID_AI_PROVIDERS.includes(detectedProvider)) {
     return res.status(400).json({ error: `Unsupported AI provider: ${detectedProvider}` });
   }
-  const effectiveModel = String(model || DEFAULT_AI_MODELS[detectedProvider] || '').trim();
+  const effectiveModel = String(model || 'auto').trim();
 
   const systemPrompt = 'You are an expert Computer Science & Academic exam coach. Generate accurate, unambiguous university-level multiple-choice practice questions and return ONLY strict valid JSON with zero markdown fences.';
   const userPrompt = `Create ${cleanCount} unique multiple-choice practice questions for a student preparing for "${cleanSubject}".
@@ -6260,7 +6757,8 @@ Difficulty: ${cleanDifficulty}
 Rules:
 1. Every question must have 4 plausible, distinct options and exactly ONE indisputably correct option.
 2. Provide a concise, helpful explanation for the right answer.
-3. Return strict JSON in this exact structure:
+3. ${ANTI_BIAS_MCQ_RULES}
+4. Return strict JSON in this exact structure:
 {
   "questions": [
     {
@@ -6274,13 +6772,36 @@ Rules:
 }`;
 
   try {
-    const parsed = await callAdminAiProvider({
-      provider: detectedProvider,
-      model: effectiveModel,
-      apiKey: cleanKey,
-      systemPrompt,
-      userPrompt,
-    });
+    let activeProvider = detectedProvider;
+    let usedModel = '';
+    let parsed;
+    try {
+      parsed = await callAdminAiProvider({
+        provider: activeProvider,
+        model: effectiveModel,
+        apiKey: cleanKey,
+        systemPrompt,
+        userPrompt,
+        onModelUsed: (m) => { usedModel = m; },
+      });
+    } catch (firstErr) {
+      // If Auto-Detect guessed wrong between SenseNova vs OpenAI on an sk- key, try the alternate sk- provider once
+      const isAuto = !explicitProv || explicitProv === 'auto';
+      const isSkAuthErr = cleanKey.startsWith('sk-') && !cleanKey.startsWith('sk-ant-') && /401|invalid api key|incorrect api key|unauthorized/i.test(String(firstErr?.message || ''));
+      if (isAuto && isSkAuthErr && (activeProvider === 'sensenova' || activeProvider === 'openai')) {
+        activeProvider = activeProvider === 'sensenova' ? 'openai' : 'sensenova';
+        parsed = await callAdminAiProvider({
+          provider: activeProvider,
+          model: 'auto',
+          apiKey: cleanKey,
+          systemPrompt,
+          userPrompt,
+          onModelUsed: (m) => { usedModel = m; },
+        });
+      } else {
+        throw firstErr;
+      }
+    }
     const list = Array.isArray(parsed?.questions) ? parsed.questions : (Array.isArray(parsed) ? parsed : []);
     const normalized = [];
     for (let i = 0; i < list.length; i++) {
@@ -6304,13 +6825,15 @@ Rules:
     if (normalized.length === 0) {
       return res.status(502).json({ error: 'AI returned no valid practice questions. Try adjusting the topic and retry.' });
     }
+    const balancedQuestions = balanceAndShuffleMcqList(normalized.slice(0, cleanCount));
     res.json({
       success: true,
-      provider: detectedProvider,
+      provider: activeProvider,
+      model: usedModel || undefined,
       subject: cleanSubject,
       topic: cleanTopic,
       difficulty: cleanDifficulty,
-      questions: normalized.slice(0, cleanCount),
+      questions: balancedQuestions,
     });
   } catch (err) {
     res.status(400).json({ error: `AI generation failed: ${err.message}` });
@@ -6371,9 +6894,16 @@ app.get('/api/retake/permissions', requirePermission('manage_retakes'), async (r
     try { await refreshFromSupabase({ force: true }); } catch {}
   }
   const db = readDB();
-  const permissions = db.retakePermissions || [];
+  const scopedDepts = getScopedDepartments(req.user);
+  const allParticipants = db.participants || [];
+  const participants = scopedDepts
+    ? allParticipants.filter((p) => isParticipantInScope(p, scopedDepts))
+    : allParticipants;
+  const scopedStudentIds = new Set(participants.map((p) => String(p.studentId || '').trim().toUpperCase()).filter(Boolean));
+  const permissions = scopedDepts
+    ? (db.retakePermissions || []).filter((perm) => scopedStudentIds.has(String(perm.studentId || '').trim().toUpperCase()))
+    : (db.retakePermissions || []);
   const retakeRequests = db.retakeRequests || [];
-  const participants = db.participants || [];
   const attempts = db.attempts || [];
   const results = db.results || [];
 
@@ -6461,6 +6991,12 @@ app.post('/api/retake/grant', requirePermission('manage_retakes'), async (req, r
   const participant = (db.participants || []).find((p) => sameStudentId(p.studentId, studentId));
   if (!participant) {
     return res.status(404).json({ error: `Student with ID ${studentId} not found.` });
+  }
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isParticipantInScope(participant, scopedDepts)) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
   }
 
   const canonicalSid = participant.studentId;
@@ -6572,6 +7108,13 @@ app.post('/api/retake/revoke', requirePermission('manage_retakes'), async (req, 
   if (!perm) {
     return res.status(404).json({ error: 'Active retake permission not found to revoke.' });
   }
+  const scopedDepts = getScopedDepartments(req.user);
+  if (scopedDepts) {
+    const permParticipant = findParticipantRecord(db, perm.studentId);
+    if (permParticipant && !isParticipantInScope(permParticipant, scopedDepts)) {
+      return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+    }
+  }
 
   perm.status = 'REVOKED';
   perm.revokedAt = new Date().toISOString();
@@ -6604,6 +7147,12 @@ app.post('/api/retake/reject', requirePermission('manage_retakes'), async (req, 
   const participant = (db.participants || []).find((p) => sameStudentId(p.studentId, studentId));
   if (!participant) {
     return res.status(404).json({ error: `Student with ID ${studentId} not found.` });
+  }
+  const scopedDepts = getScopedDepartments(req.user);
+  if (!isParticipantInScope(participant, scopedDepts)) {
+    return res.status(403).json({
+      error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.`,
+    });
   }
 
   const canonicalSid = participant.studentId;
@@ -8611,10 +9160,38 @@ app.get('/api/qualification/status', (req, res) => {
 // Leaderboard: Public view gets published results; Admin gets all students
 app.get('/api/results/leaderboard', (req, res) => {
   const db = readDB();
-  const currentQuizId = (req.query && req.query.quizId) || defaultLeaderboardQuizId(db);
+  let scopedDepts = null;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded && decoded.role === 'admin' && decoded.adminLevel === 'sub') {
+          const sub = (db.subAdmins || []).find((x) => x.id === decoded.subAdminId);
+          const depts = normalizeAssignedDepartments(sub ? sub.assignedDepartments : decoded.assignedDepartments);
+          const sems = normalizeAssignedSemesters(sub ? sub.assignedSemesters : decoded.assignedSemesters);
+          if (depts.length > 0 || sems.length > 0) scopedDepts = { departments: depts, semesters: sems };
+        }
+      } catch {}
+    }
+  }
+
+  const visibleQuizzes = scopedDepts
+    ? (db.quizzes || []).filter((q) => isQuizInScope(q, scopedDepts, db))
+    : (db.quizzes || []);
+  const requestedQuizId = (req.query && req.query.quizId) || null;
+  const currentQuizId = requestedQuizId || (visibleQuizzes.length > 0 ? sortQuizzesForDisplay(visibleQuizzes.map((q) => publicQuiz(q)))[0]?.id : defaultLeaderboardQuizId(db));
   const results = (db.results || []).filter((r) => isSameQuiz(r, currentQuizId));
-  const participants = db.participants || [];
-  const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
+  const participants = scopedDepts
+    ? (db.participants || []).filter((p) => isParticipantInScope(p, scopedDepts))
+    : (db.participants || []);
+  const scopedStudentSet = scopedDepts
+    ? new Set(participants.map((p) => String(p.studentId || '').trim().toUpperCase()).filter(Boolean))
+    : null;
+  const attempts = (db.attempts || []).filter(
+    (a) => isSameQuiz(a, currentQuizId) && (!scopedStudentSet || scopedStudentSet.has(String(a.studentId || '').trim().toUpperCase()))
+  );
   const publishedCount = db.schedule?.publishedQuestionCount || (db.publishedQuestions?.length) || 14;
   const subjectsCatalog = (db.subjects && db.subjects.length > 0 ? db.subjects : DEFAULT_SUBJECTS).map((s) => ({
     id: s.id,
@@ -8794,7 +9371,7 @@ app.get('/api/results/leaderboard', (req, res) => {
     lastUpdated: new Date().toISOString(),
     quizId: currentQuizId,
     quizTitle: leaderboardQuiz ? leaderboardQuiz.title : null,
-    quizzes: sortQuizzesForDisplay((db.quizzes || []).map((q) => publicQuiz(q))).map((q) => ({ id: q.id, title: q.title, state: q.state })),
+    quizzes: sortQuizzesForDisplay(visibleQuizzes.map((q) => publicQuiz(q))).map((q) => ({ id: q.id, title: q.title, state: q.state })),
   });
 });
 
@@ -8999,9 +9576,15 @@ app.post('/api/proctor/report-infraction', requireParticipant, (req, res) => {
 // Admin polls active live alerts
 app.get('/api/proctor/live-alerts', requirePermission('proctoring'), (req, res) => {
   const db = readDB();
+  const scopedDepts = getScopedDepartments(req.user);
   const attemptsById = new Map((db.attempts || []).map((a) => [a.id, a]));
   // attemptStatus tells the admin whether the student is still locked and waiting for a decision
-  res.json((db.liveProctorAlerts || []).map((a) => {
+  const alerts = (db.liveProctorAlerts || []).filter((a) => {
+    if (!scopedDepts) return true;
+    const p = findParticipantRecord(db, a.studentId);
+    return p ? isParticipantInScope(p, scopedDepts) : false;
+  });
+  res.json(alerts.map((a) => {
     const att = a.attemptId ? attemptsById.get(a.attemptId) : null;
     return att
       ? { ...a, attemptStatus: att.status, awaitingDecision: att.status === 'locked' && (!a.lockId || a.lockId === att.lockId) }
@@ -9021,6 +9604,13 @@ app.post('/api/proctor/acknowledge-alert', requirePermission('proctoring'), asyn
 
   if (!alert) {
     return res.status(404).json({ error: 'Alert not found.' });
+  }
+  const scopedDepts = getScopedDepartments(req.user);
+  if (scopedDepts) {
+    const p = findParticipantRecord(db, alert.studentId);
+    if (p && !isParticipantInScope(p, scopedDepts)) {
+      return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -9189,12 +9779,10 @@ app.delete('/api/proctor/alerts', requireAdmin, (req, res) => {
 
 app.get('/api/participants/cohorts', requirePermission('manage_students'), (req, res) => {
   const db = readDB();
-  const participants = db.participants || [];
+  const scopedDepts = getScopedDepartments(req.user);
+  const participants = (db.participants || []).filter((p) => isParticipantInScope(p, scopedDepts));
 
-  const semesters = [
-    '1st Semester', '2nd Semester', '3rd Semester', '4th Semester',
-    '5th Semester', '6th Semester', '7th Semester', '8th Semester', 'Alumni / Graduated'
-  ];
+  const semesters = scopedDepts?.semesters?.length ? scopedDepts.semesters : ['7th Semester', '8th Semester'];
 
   const cohorts = semesters.map((sem) => {
     const students = participants.filter((p) => (p.semester || '').toLowerCase().trim() === sem.toLowerCase().trim());
@@ -9215,10 +9803,12 @@ app.post('/api/participants/promote-semester', requirePermission('manage_student
   }
 
   const db = readDB();
+  const scopedDepts = getScopedDepartments(req.user);
   const participants = db.participants || [];
   let updatedCount = 0;
 
   participants.forEach((p) => {
+    if (!isParticipantInScope(p, scopedDepts)) return;
     if (!studentIds || studentIds.length === 0 || studentIds.includes(p.id) || studentIds.includes(p.studentId)) {
       const pastSem = p.semester || 'Unassigned';
       p.semesterHistory = [
@@ -9641,35 +10231,12 @@ app.delete('/api/documents/:id', requirePermission('manage_documents'), (req, re
 // AI PROVIDER CONFIGURATION (SUPER ADMIN ONLY) & QUESTION GENERATOR
 // ====================================================================
 
-const VALID_AI_PROVIDERS = ['gemini', 'sambanova', 'openai', 'anthropic'];
-const DEFAULT_AI_MODELS = {
-  gemini: 'gemini-3.8-flash',
-  sambanova: 'Meta-Llama-3.3-70B-Instruct',
-  openai: 'gpt-4o-mini',
-  anthropic: 'claude-3-5-sonnet-latest',
-};
-const GEMINI_FALLBACK_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash',
-];
-const SAMBANOVA_FALLBACK_MODELS = [
-  'Meta-Llama-3.3-70B-Instruct',
-  'Meta-Llama-3.1-70B-Instruct',
-  'gpt-oss-120b',
-];
+const VALID_AI_PROVIDERS = ['gemini', 'sensenova', 'sambanova', 'openai', 'anthropic'];
+const DEFAULT_AI_MODELS = DEFAULT_MODELS_BY_PROVIDER;
 const AI_DAILY_QUESTION_LIMIT = 200;
 
 function detectAiProviderFromKey(apiKey, explicitProvider = '') {
-  const cleanExplicit = String(explicitProvider || '').toLowerCase().trim();
-  if (cleanExplicit && cleanExplicit !== 'auto') return cleanExplicit;
-  const k = String(apiKey || '').trim();
-  if (k.startsWith('sk-ant-')) return 'anthropic';
-  if (k.startsWith('sk-')) return 'openai';
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)) return 'sambanova';
-  return 'gemini';
+  return detectAiProvider(apiKey, explicitProvider);
 }
 
 function getAiKeyEncryptionSecret() {
@@ -9733,7 +10300,21 @@ function extractJsonPayload(rawText) {
     .replace(/```\s*$/i, '')
     .trim();
   if (!cleaned) throw new Error('Empty AI response.');
-  return JSON.parse(cleaned);
+  try {
+    return JSON.parse(cleaned);
+  } catch (err) {
+    const objStart = cleaned.indexOf('{');
+    const objEnd = cleaned.lastIndexOf('}');
+    const arrStart = cleaned.indexOf('[');
+    const arrEnd = cleaned.lastIndexOf(']');
+    if (arrStart !== -1 && arrEnd > arrStart && (objStart === -1 || arrStart < objStart)) {
+      return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+    }
+    if (objStart !== -1 && objEnd > objStart) {
+      return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+    }
+    throw err;
+  }
 }
 
 function normalizePastedApiKey(raw) {
@@ -9747,10 +10328,18 @@ function normalizePastedApiKey(raw) {
   return k;
 }
 
-async function callOpenAiCompatibleProvider({ endpoint, providerLabel, defaultModel, fallbackModels = [], apiKey, model, systemPrompt, userPrompt }) {
-  const modelsToTry = [...new Set([model || defaultModel, ...fallbackModels].filter(Boolean))];
+async function callOpenAiCompatibleProvider({ providerKey, endpoint, providerLabel, defaultModel, apiKey, model, systemPrompt, userPrompt, onModelUsed }) {
+  const wantAuto = !model || String(model).toLowerCase() === 'auto' || model === 'sensenova-6.7-flash-lite';
+  const discovered = wantAuto ? await discoverLatestModelsForKey(providerKey, apiKey) : { models: FALLBACK_MODELS_BY_PROVIDER[providerKey] || [] };
+  const initialModels = wantAuto
+    ? discovered.models
+    : [...new Set([model, ...(discovered.models || []), defaultModel].filter(Boolean))];
+  const modelsToTry = initialModels.length > 0 ? initialModels : [defaultModel];
+
   let lastErr = `${providerLabel} request failed.`;
-  for (const candidateModel of modelsToTry) {
+  let refreshedModels = false;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const candidateModel = modelsToTry[i];
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -9769,26 +10358,37 @@ async function callOpenAiCompatibleProvider({ endpoint, providerLabel, defaultMo
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
+      if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
       const content = data?.choices?.[0]?.message?.content || '';
       return extractJsonPayload(content);
     }
     lastErr = data?.error?.message || data?.message || `${providerLabel} HTTP ${res.status}`;
-    if (res.status !== 404 && res.status !== 503 && !/model.*not found|not available/i.test(lastErr)) {
+    const isModelOrRetryErr = res.status === 404 || res.status === 503 || /model.*not found|not available|deprecated|unknown model/i.test(lastErr);
+    if (!isModelOrRetryErr) {
       throw new Error(lastErr);
+    }
+    if (!refreshedModels && !wantAuto) {
+      refreshedModels = true;
+      const live = await discoverLatestModelsForKey(providerKey, apiKey, { forceRefresh: true });
+      for (const m of live.models || []) {
+        if (!modelsToTry.includes(m)) modelsToTry.push(m);
+      }
     }
   }
   throw new Error(lastErr);
 }
 
-async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt }) {
-  const cleanProvider = String(provider || 'gemini').toLowerCase().trim();
-  const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider] || '').trim();
+async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt, onModelUsed }) {
   const cleanKey = normalizePastedApiKey(apiKey);
   if (!cleanKey) throw new Error('API key is missing.');
+  const cleanProvider = detectAiProviderFromKey(cleanKey, provider);
+  const rawModel = String(model || '').trim();
+  const wantAuto = !rawModel || rawModel.toLowerCase() === 'auto' || rawModel === 'gemini-2.5-flash';
 
   if (cleanProvider === 'gemini') {
-    const preferred = cleanModel && cleanModel !== 'gemini-2.5-flash' ? [cleanModel] : [];
-    const candidateModels = [...new Set([...preferred, ...GEMINI_FALLBACK_MODELS])];
+    const discovered = await discoverLatestModelsForKey('gemini', cleanKey);
+    const preferred = !wantAuto ? [rawModel] : [];
+    const candidateModels = [...new Set([...preferred, ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.gemini || [])])];
     const body = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
       generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
@@ -9807,6 +10407,7 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
         signal: AbortSignal.timeout(30000),
       });
       if (res.ok) {
+        if (typeof onModelUsed === 'function') onModelUsed(modelId);
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         return extractJsonPayload(text);
@@ -9821,7 +10422,7 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
 
     // Only check Vertex AI endpoint for AQ.* keys if generativelanguage failed cleanly (never overwrite real 503/429 errors)
     if (cleanKey.startsWith('AQ.') && !genErrors.some((m) => /high demand|503|quota|RESOURCE_EXHAUSTED|429/i.test(m))) {
-      const vertexModel = candidateModels[0] || 'gemini-3.8-flash';
+      const vertexModel = candidateModels[0] || DEFAULT_AI_MODELS.gemini;
       try {
         const res = await fetch(`https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(vertexModel)}:generateContent`, {
           method: 'POST',
@@ -9833,6 +10434,7 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
           signal: AbortSignal.timeout(30000),
         });
         if (res.ok) {
+          if (typeof onModelUsed === 'function') onModelUsed(vertexModel);
           const data = await res.json();
           const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
           return extractJsonPayload(text);
@@ -9846,53 +10448,80 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
     throw new Error(describeGeminiError(genErrors, cleanKey));
   }
 
+  if (cleanProvider === 'sensenova') {
+    return callOpenAiCompatibleProvider({
+      providerKey: 'sensenova',
+      endpoint: 'https://token.sensenova.ai/v1/chat/completions',
+      providerLabel: 'SenseNova',
+      defaultModel: DEFAULT_AI_MODELS.sensenova,
+      apiKey: cleanKey,
+      model: rawModel || 'auto',
+      systemPrompt,
+      userPrompt,
+      onModelUsed,
+    });
+  }
+
   if (cleanProvider === 'sambanova') {
     return callOpenAiCompatibleProvider({
+      providerKey: 'sambanova',
       endpoint: 'https://api.sambanova.ai/v1/chat/completions',
       providerLabel: 'SambaNova',
       defaultModel: DEFAULT_AI_MODELS.sambanova,
-      fallbackModels: SAMBANOVA_FALLBACK_MODELS,
       apiKey: cleanKey,
-      model: cleanModel,
+      model: rawModel || 'auto',
       systemPrompt,
       userPrompt,
+      onModelUsed,
     });
   }
 
   if (cleanProvider === 'openai') {
     return callOpenAiCompatibleProvider({
+      providerKey: 'openai',
       endpoint: 'https://api.openai.com/v1/chat/completions',
       providerLabel: 'OpenAI',
       defaultModel: DEFAULT_AI_MODELS.openai,
       apiKey: cleanKey,
-      model: cleanModel,
+      model: rawModel || 'auto',
       systemPrompt,
       userPrompt,
+      onModelUsed,
     });
   }
 
   if (cleanProvider === 'anthropic') {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': cleanKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: cleanModel || 'claude-3-5-sonnet-latest',
-        max_tokens: 4096,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `Anthropic HTTP ${res.status}`);
+    const discovered = wantAuto ? await discoverLatestModelsForKey('anthropic', cleanKey) : { models: [rawModel] };
+    const candidateModels = [...new Set([!wantAuto ? rawModel : '', ...(discovered.models || []), ...(FALLBACK_MODELS_BY_PROVIDER.anthropic || [])].filter(Boolean))];
+    let lastErr = 'Anthropic request failed.';
+    for (const candidateModel of candidateModels) {
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cleanKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: candidateModel,
+          max_tokens: 4096,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (typeof onModelUsed === 'function') onModelUsed(candidateModel);
+        const content = data?.content?.[0]?.text || '';
+        return extractJsonPayload(content);
+      }
+      lastErr = data?.error?.message || `Anthropic HTTP ${res.status}`;
+      if (res.status !== 404 && res.status !== 529 && res.status !== 503) {
+        throw new Error(lastErr);
+      }
     }
-    const content = data?.content?.[0]?.text || '';
-    return extractJsonPayload(content);
+    throw new Error(lastErr);
   }
 
   throw new Error(`Unsupported AI provider: ${cleanProvider}`);
@@ -9908,18 +10537,21 @@ app.put('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
     return res.status(400).json({ error: 'Server is missing AI_KEY_ENCRYPTION_SECRET' });
   }
   const { provider, model, apiKey } = req.body || {};
-  const cleanProvider = String(provider || '').toLowerCase().trim();
-  if (!VALID_AI_PROVIDERS.includes(cleanProvider)) {
-    return res.status(400).json({ error: `Provider must be one of: ${VALID_AI_PROVIDERS.join(', ')}` });
-  }
-  const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider]).trim().slice(0, 120);
+  const rawProvider = String(provider || 'auto').toLowerCase().trim();
   const cleanKey = normalizePastedApiKey(apiKey);
-
   const db = readDB();
   const existing = db.aiProviderConfig || null;
   if (!cleanKey && (!existing || !existing.encryptedKey)) {
     return res.status(400).json({ error: 'API key is required.' });
   }
+
+  const cleanProvider = rawProvider === 'auto'
+    ? (cleanKey ? detectAiProviderFromKey(cleanKey, 'auto') : (existing?.provider || 'gemini'))
+    : rawProvider;
+  if (!VALID_AI_PROVIDERS.includes(cleanProvider)) {
+    return res.status(400).json({ error: `Provider must be one of: ${VALID_AI_PROVIDERS.join(', ')}` });
+  }
+  const cleanModel = String(model || 'auto').trim().slice(0, 120) || 'auto';
 
   const encryptedKey = cleanKey ? encryptAiApiKey(cleanKey) : existing.encryptedKey;
   const keyLast4 = cleanKey ? cleanKey.slice(-4) : existing.keyLast4;
@@ -9952,28 +10584,55 @@ app.delete('/api/admin/ai-provider', requireSuperAdmin, async (req, res) => {
   res.json({ success: true, ...publicAiProviderConfig(null) });
 });
 
+app.post('/api/admin/ai-provider/detect-model', requireSuperAdmin, async (req, res) => {
+  try {
+    const db = readDB();
+    const body = req.body || {};
+    const cfg = db.aiProviderConfig || {};
+    const rawKey = normalizePastedApiKey(body.apiKey) || decryptAiApiKey(cfg.encryptedKey);
+    if (!rawKey) {
+      return res.status(400).json({ error: 'Paste an API key first to detect the latest model.' });
+    }
+    const provider = detectAiProviderFromKey(rawKey, body.provider || cfg.provider || 'auto');
+    const info = await discoverLatestModelsForKey(provider, rawKey, { forceRefresh: true });
+    res.json({
+      success: true,
+      provider,
+      latestModel: info.latestModel,
+      models: info.models,
+      discovered: info.discovered,
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message || 'Could not detect latest model.' });
+  }
+});
+
 app.post('/api/admin/ai-provider/test', requireSuperAdmin, async (req, res) => {
   try {
     const db = readDB();
     const body = req.body || {};
     const cfg = db.aiProviderConfig || {};
-    const provider = String(body.provider || cfg.provider || 'gemini').toLowerCase().trim();
-    const model = String(body.model || cfg.model || DEFAULT_AI_MODELS[provider] || '').trim();
     const rawKey = normalizePastedApiKey(body.apiKey) || decryptAiApiKey(cfg.encryptedKey);
     if (!rawKey) {
       return res.status(400).json({ error: 'No API key configured or provided to test.' });
     }
+    const provider = detectAiProviderFromKey(rawKey, body.provider || cfg.provider || 'auto');
+    const model = String(body.model || cfg.model || 'auto').trim();
     const t0 = Date.now();
+    let usedModel = model;
     await callAdminAiProvider({
       provider,
       model,
       apiKey: rawKey,
       systemPrompt: 'Respond strictly with JSON.',
       userPrompt: 'Return {"ok": true}',
+      onModelUsed: (m) => { usedModel = m; },
     });
     res.json({
       success: true,
-      message: `Connected to ${provider} (${model}) successfully.`,
+      provider,
+      model: usedModel,
+      message: `Connected to ${provider} (${usedModel}) successfully.`,
       latencyMs: Date.now() - t0,
     });
   } catch (err) {
@@ -10042,18 +10701,20 @@ Return a JSON array of objects, each with exact keys:
   "topic": "one of the requested topics",
   "difficulty": "${cleanDifficulty}"
 }
-Rules: exactly 4 distinct options per question, correctIndex must be 0, 1, 2, or 3.`,
+Rules:
+- Exactly 4 distinct options per question, correctIndex must be 0, 1, 2, or 3.
+${ANTI_BIAS_MCQ_RULES}`,
     });
 
     const rawList = Array.isArray(genPayload) ? genPayload : (Array.isArray(genPayload?.questions) ? genPayload.questions : []);
-    const generated = [];
+    const generatedRaw = [];
     for (const item of rawList) {
       if (!item || !String(item.question || '').trim()) continue;
       const opts = Array.isArray(item.options) ? item.options.slice(0, 4).map((o) => String(o ?? '').trim()) : [];
       if (opts.length < 2 || opts.some((o) => o === '')) continue;
       const cIdx = Number(item.correctIndex);
       if (!Number.isInteger(cIdx) || cIdx < 0 || cIdx >= opts.length) continue;
-      generated.push({
+      generatedRaw.push({
         subject: cleanSubject,
         question: String(item.question).trim(),
         options: opts,
@@ -10065,9 +10726,11 @@ Rules: exactly 4 distinct options per question, correctIndex must be 0, 1, 2, or
       });
     }
 
-    if (generated.length === 0) {
+    if (generatedRaw.length === 0) {
       return res.status(502).json({ error: 'AI provider did not return valid questions.' });
     }
+
+    const generated = balanceAndShuffleMcqList(generatedRaw);
 
     // Pass 2: Independent verification pass (without correctIndex or explanation)
     let answerByIdx = new Map();

@@ -28,7 +28,7 @@ export default function Navbar({
     const handleScroll = () => {
       setIsScrolled(window.scrollY > 30);
 
-      const sections = ['hero', 'about', 'subjects', 'rounds', 'practice', 'rules', 'register', 'contact'];
+      const sections = ['hero', 'about', 'subjects', 'register', 'contact'];
       const scrollPos = window.scrollY + 140;
 
       for (const section of sections) {
@@ -52,9 +52,6 @@ export default function Navbar({
     { name: 'Home', href: '#hero', id: 'hero' },
     { name: 'About', href: '#about', id: 'about' },
     { name: 'Subjects', href: '#subjects', id: 'subjects' },
-    { name: 'Rounds', href: '#rounds', id: 'rounds' },
-    { name: 'Practice', href: '#practice', id: 'practice' },
-    { name: 'Rules', href: '#rules', id: 'rules' },
     { name: 'Contact', href: '#contact', id: 'contact' },
   ];
 

@@ -63,9 +63,9 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     password: '',
     confirmPassword: '',
     universityName: 'COMSATS University Islamabad',
-    campus: 'Islamabad Campus',
+    campus: 'Vehari Campus',
     degreeProgram: 'BS Computer Science',
-    semester: '4th Semester',
+    semester: '7th Semester',
     rulesAccepted: false,
   });
   const [indivShowPassword, setIndivShowPassword] = useState(false);
@@ -88,7 +88,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     leaderConfirmPassword: '',
     universityName: 'COMSATS University Islamabad',
     department: 'Computer Science',
-    semester: '4th Semester',
+    semester: '7th Semester',
     rulesAccepted: false,
   });
   const [createShowPassword, setCreateShowPassword] = useState(false);
@@ -105,7 +105,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     fullName: '',
     email: '',
     mobile: '',
-    semester: '4th Semester',
+    semester: '7th Semester',
     password: '',
     confirmPassword: '',
     rulesAccepted: false,
@@ -125,7 +125,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     fullName: '',
     email: '',
     mobile: '',
-    semester: '4th Semester',
+    semester: '7th Semester',
     password: '',
   });
   const [directShowPassword, setDirectShowPassword] = useState(false);
@@ -149,24 +149,11 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
   const degreePrograms = [
     'BS Computer Science',
     'BS Software Engineering',
-    'BS Artificial Intelligence',
-    'BS Cyber Security',
-    'BS Data Science',
-    'BS Information Technology',
-    'MS Computer Science',
-    'Other Computing Program',
   ];
 
   const semesters = [
-    '1st Semester',
-    '2nd Semester',
-    '3rd Semester',
-    '4th Semester',
-    '5th Semester',
-    '6th Semester',
     '7th Semester',
     '8th Semester',
-    'Postgraduate / Other',
   ];
 
   // Auto-detect invitation code from URL hash or query params
@@ -309,9 +296,9 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
         password: '',
         confirmPassword: '',
         universityName: 'COMSATS University Islamabad',
-        campus: 'Islamabad Campus',
+        campus: 'Vehari Campus',
         degreeProgram: 'BS Computer Science',
-        semester: '4th Semester',
+        semester: '7th Semester',
         rulesAccepted: false,
       });
     } catch (err) {
@@ -396,7 +383,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
         leaderConfirmPassword: '',
         universityName: 'COMSATS University Islamabad',
         department: 'Computer Science',
-        semester: '4th Semester',
+        semester: '7th Semester',
         rulesAccepted: false,
       });
     } catch (err) {
@@ -479,7 +466,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
         fullName: '',
         email: '',
         mobile: '',
-        semester: '4th Semester',
+        semester: '7th Semester',
         password: '',
         confirmPassword: '',
         rulesAccepted: false,
@@ -547,7 +534,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
       setActiveTeam(confirmedTeam);
       setFinalizeSuccess(`${directMemberForm.fullName} successfully registered & confirmed in team!`);
       fireCelebration();
-      setDirectMemberForm({ fullName: '', email: '', mobile: '', semester: '4th Semester', password: '' });
+      setDirectMemberForm({ fullName: '', email: '', mobile: '', semester: '7th Semester', password: '' });
       setShowDirectForm(false);
     } catch (err) {
       setDirectServerError(err.message || 'Error adding teammate.');
@@ -1978,7 +1965,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Academic Semester:</span>
-                  <span className="text-blue-300 font-bold block">{successIndividual.semester || '4th Semester'}</span>
+                  <span className="text-blue-300 font-bold block">{successIndividual.semester || '7th Semester'}</span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Tournament Status:</span>

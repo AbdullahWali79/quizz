@@ -334,9 +334,13 @@ export default function StudentPortal({
 
   const handleSaveGeminiKey = (e) => {
     e?.preventDefault();
-    const cleaned = String(geminiKeyInput || '').trim();
+    let cleaned = String(geminiKeyInput || '').trim();
+    if (cleaned.startsWith('[') && cleaned.endsWith(']')) cleaned = cleaned.slice(1, -1).trim();
+    if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
     if (!cleaned) {
-      setGeminiKeyFeedback('Please paste your personal Gemini (AQ.... / AIza...), SambaNova, or OpenAI (sk-...) API key first.');
+      setGeminiKeyFeedback('Please paste your personal Gemini (AQ.... / AIza...), SenseNova (sk-...), SambaNova, or OpenAI API key first.');
       return;
     }
     const sid = currentUser?.studentId || '';
@@ -345,6 +349,7 @@ export default function StudentPortal({
       localStorage.setItem(`bob_student_ai_provider_${sid || 'default'}`, studentAiProvider || 'auto');
     } catch {}
     setStudentGeminiKey(cleaned);
+    setGeminiKeyInput(cleaned);
     setGeminiKeyFeedback('Personal API key saved in your browser. Enter any Subject & Topic below (or pick an announced quiz topic) and click Generate Practice Quiz!');
     setShowGeminiGuide(false);
   };
@@ -3112,7 +3117,7 @@ export default function StudentPortal({
                           </span>
                         </div>
                         <p className={`text-[11px] ${mutedCls}`}>
-                          Supports Google Gemini (<code className="font-mono">AQ....</code> / <code className="font-mono">AIza...</code>), SambaNova Cloud, or OpenAI (<code className="font-mono">sk-...</code>). Saved privately in your browser.
+                          Supports Google Gemini (<code className="font-mono">AQ....</code> / <code className="font-mono">AIza...</code>), SenseNova (<code className="font-mono">sk-...</code>), SambaNova, or OpenAI. Saved privately in your browser.
                         </p>
                       </div>
                     </div>
@@ -3142,14 +3147,14 @@ export default function StudentPortal({
                         </ol>
                       </div>
                       <div>
-                        <div className="font-bold text-emerald-500">Option 2: Free SambaNova Cloud Key</div>
+                        <div className="font-bold text-emerald-500">Option 2: Free SenseTime SenseNova Key</div>
                         <ol className="list-decimal pl-5 space-y-0.5 mt-1">
                           <li>
-                            Sign in at{' '}
-                            <a href="https://cloud.sambanova.ai" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
-                              cloud.sambanova.ai
+                            Open{' '}
+                            <a href="https://platform.sensenova.ai/console/keys" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
+                              platform.sensenova.ai/console/keys
                             </a>{' '}
-                            and create a free API key, then choose <strong>SambaNova Cloud</strong> below.
+                            and create a free <code className="font-mono">sk-...</code> API key, then paste it below (Auto-Detect or select <strong>SenseNova</strong>).
                           </li>
                         </ol>
                       </div>
@@ -3171,6 +3176,7 @@ export default function StudentPortal({
                     >
                       <option value="auto">Auto-Detect</option>
                       <option value="gemini">Google Gemini</option>
+                      <option value="sensenova">SenseNova (SenseTime)</option>
                       <option value="sambanova">SambaNova Cloud</option>
                       <option value="openai">OpenAI</option>
                     </select>
@@ -3179,7 +3185,7 @@ export default function StudentPortal({
                         type={showGeminiKey ? 'text' : 'password'}
                         value={geminiKeyInput}
                         onChange={(e) => setGeminiKeyInput(e.target.value)}
-                        placeholder="Paste Gemini (AQ.... / AIza...), SambaNova, or OpenAI key..."
+                        placeholder="Paste Gemini (AQ....), SenseNova (sk-...), SambaNova, or OpenAI key..."
                         autoComplete="off"
                         className={`w-full py-2.5 pl-3 pr-10 rounded-xl border font-mono text-xs focus:outline-none ${inputCls}`}
                       />

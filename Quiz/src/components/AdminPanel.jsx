@@ -131,6 +131,7 @@ import {
   apiAdminSaveAiProvider,
   apiAdminRemoveAiProvider,
   apiAdminTestAiProvider,
+  apiAdminDetectAiModel,
   apiAdminGetStudentMenus,
   apiAdminSaveStudentMenus,
   apiAdminListQuizzes,
@@ -654,8 +655,8 @@ export default function AdminPanel({
     studentId: '',
     email: '',
     phone: '',
-    department: 'Computer Science',
-    semester: '4th Semester',
+    department: 'BS Computer Science',
+    semester: '7th Semester',
   });
   const [isAddingUser, setIsAddingUser] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -1292,8 +1293,8 @@ export default function AdminPanel({
     studentId: '',
     email: '',
     phone: '',
-    department: 'Computer Science',
-    semester: '4th Semester',
+    department: 'BS Computer Science',
+    semester: '7th Semester',
   };
 
   const syncParticipants = (updated) => {
@@ -5152,10 +5153,9 @@ export default function AdminPanel({
                           className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                         >
                           {[...new Set([
-                            'Computer Science', 'Software Engineering', 'Information Technology',
-                            'Artificial Intelligence', 'Cyber Security', 'Data Science',
-                            'Electrical & Computer Engineering', newParticipant.department,
-                          ])].map((d) => (
+                            'BS Computer Science', 'BS Software Engineering',
+                            newParticipant.department,
+                          ].filter(Boolean))].map((d) => (
                             <option key={d} value={d} className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'}>{d}</option>
                           ))}
                         </select>
@@ -5169,10 +5169,9 @@ export default function AdminPanel({
                           className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                         >
                           {[...new Set([
-                            '1st Semester', '2nd Semester', '3rd Semester', '4th Semester',
-                            '5th Semester', '6th Semester', '7th Semester', '8th Semester',
+                            '7th Semester', '8th Semester',
                             newParticipant.semester,
-                          ])].map((sem) => (
+                          ].filter(Boolean))].map((sem) => (
                             <option key={sem} value={sem} className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'}>{sem}</option>
                           ))}
                         </select>
@@ -5235,12 +5234,8 @@ export default function AdminPanel({
                     className={`w-full md:w-44 px-3 py-2.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                   >
                     <option value="All">All Departments</option>
-                    <option value="Computer Science">Computer Science</option>
-                    <option value="Software Engineering">Software Engineering</option>
-                    <option value="Information Technology">Information Technology</option>
-                    <option value="Artificial Intelligence">Artificial Intelligence</option>
-                    <option value="Cyber Security">Cyber Security</option>
-                    <option value="Data Science">Data Science</option>
+                    <option value="BS Computer Science">BS Computer Science</option>
+                    <option value="BS Software Engineering">BS Software Engineering</option>
                   </select>
 
                   <select
@@ -5249,9 +5244,9 @@ export default function AdminPanel({
                     className={`w-full md:w-36 px-3 py-2.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                   >
                     <option value="All">All Semesters</option>
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
-                      <option key={s} value={`${s}${s === 1 ? 'st' : s === 2 ? 'nd' : s === 3 ? 'rd' : 'th'} Semester`}>
-                        {s}{s === 1 ? 'st' : s === 2 ? 'nd' : s === 3 ? 'rd' : 'th'} Semester
+                    {['7th Semester', '8th Semester'].map((sem) => (
+                      <option key={sem} value={sem}>
+                        {sem}
                       </option>
                     ))}
                   </select>
@@ -5519,7 +5514,9 @@ export default function AdminPanel({
                         onChange={(e) => {
                           const nextProv = e.target.value;
                           const defaults = {
+                            auto: 'auto',
                             gemini: 'gemini-3.8-flash',
+                            sensenova: 'sensenova-6.8-flash-lite',
                             sambanova: 'Meta-Llama-3.3-70B-Instruct',
                             openai: 'gpt-4o-mini',
                             anthropic: 'claude-3-5-sonnet-latest',
@@ -5532,7 +5529,9 @@ export default function AdminPanel({
                         }}
                         className={`w-full px-3 py-2.5 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
                       >
+                        <option value="auto">Auto-Detect Provider (from API key)</option>
                         <option value="gemini">Google Gemini (gemini)</option>
+                        <option value="sensenova">SenseTime SenseNova (sensenova)</option>
                         <option value="sambanova">SambaNova Cloud (sambanova)</option>
                         <option value="openai">OpenAI (openai)</option>
                         <option value="anthropic">Anthropic Claude (anthropic)</option>
@@ -5540,12 +5539,21 @@ export default function AdminPanel({
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-500 mb-1">Model Name</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-bold text-slate-500">Model Name</label>
+                        <button
+                          type="button"
+                          onClick={() => setAiProviderForm((prev) => ({ ...prev, model: 'auto' }))}
+                          className="text-[11px] font-bold text-purple-500 hover:underline cursor-pointer"
+                        >
+                          Use Auto Latest
+                        </button>
+                      </div>
                       <input
                         type="text"
                         value={aiProviderForm.model}
                         onChange={(e) => setAiProviderForm((prev) => ({ ...prev, model: e.target.value }))}
-                        placeholder="e.g. gemini-3.8-flash, Meta-Llama-3.3-70B-Instruct, gpt-4o-mini"
+                        placeholder="auto (detects latest model automatically) or exact model ID"
                         className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
                         required
                       />
@@ -5561,12 +5569,21 @@ export default function AdminPanel({
                       autoComplete="off"
                       value={aiProviderForm.apiKey}
                       onChange={(e) => setAiProviderForm((prev) => ({ ...prev, apiKey: e.target.value }))}
-                      placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste Gemini (AQ.../AIza...), SambaNova, or OpenAI key...'}
+                      placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste Gemini (AQ.../AIza...), SenseNova (sk-...), or OpenAI key...'}
                       className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
                     />
                     {aiProviderForm.provider === 'gemini' && (String(aiProviderForm.apiKey || '').trim().startsWith('AQ.') || String(aiProviderForm.apiKey || '').trim().startsWith('AIza')) && (
                       <p className="mt-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                         Google AI Studio Gemini key detected — supported directly on Gemini API (`gemini-3.8-flash` / `gemini-flash-latest`).
+                      </p>
+                    )}
+                    {aiProviderForm.provider === 'sensenova' && (
+                      <p className="mt-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                        Get a free SenseTime SenseNova key at{' '}
+                        <a href="https://platform.sensenova.ai/console/keys" target="_blank" rel="noopener noreferrer" className="underline font-bold">
+                          platform.sensenova.ai/console/keys
+                        </a>{' '}
+                        (default model: <code className="font-mono">sensenova-6.8-flash-lite</code>).
                       </p>
                     )}
                     {aiProviderForm.provider === 'sambanova' && (
@@ -5596,6 +5613,38 @@ export default function AdminPanel({
                       onClick={async () => {
                         setAiProviderBusy(true);
                         setAiProviderMsg({ text: '', isError: false });
+                        const res = await apiAdminDetectAiModel({
+                          provider: aiProviderForm.provider,
+                          apiKey: aiProviderForm.apiKey || undefined,
+                        });
+                        setAiProviderBusy(false);
+                        if (res.success && res.latestModel) {
+                          setAiProviderForm((prev) => ({
+                            ...prev,
+                            provider: res.provider || prev.provider,
+                            model: res.latestModel,
+                          }));
+                          setAiProviderMsg({
+                            text: res.discovered
+                              ? `Detected live latest model for ${res.provider}: ${res.latestModel}`
+                              : `Using recommended default model for ${res.provider}: ${res.latestModel}`,
+                            isError: false,
+                          });
+                        } else {
+                          setAiProviderMsg({ text: res.error || 'Could not detect latest model.', isError: true });
+                        }
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-500 border border-emerald-500/30 text-xs font-heading font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Detect Latest Model
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={aiProviderBusy}
+                      onClick={async () => {
+                        setAiProviderBusy(true);
+                        setAiProviderMsg({ text: '', isError: false });
                         const res = await apiAdminTestAiProvider({
                           provider: aiProviderForm.provider,
                           model: aiProviderForm.model,
@@ -5603,6 +5652,9 @@ export default function AdminPanel({
                         });
                         setAiProviderBusy(false);
                         if (res.success) {
+                          if (res.model && aiProviderForm.model === 'auto') {
+                            setAiProviderForm((prev) => ({ ...prev, model: res.model }));
+                          }
                           setAiProviderMsg({ text: `${res.message} (${res.latencyMs}ms)`, isError: false });
                         } else {
                           setAiProviderMsg({ text: res.error || 'Connection test failed.', isError: true });

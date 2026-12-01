@@ -13,22 +13,23 @@ import {
   BookOpen
 } from 'lucide-react';
 
-export default function About({ details }) {
+export default function About({ details, subjects = [] }) {
   const organizer = details?.organizer || "Department of Computer Science & Information Technology";
   const university = details?.university || "COMSATS University Islamabad";
+  const activeCount = Array.isArray(subjects) ? subjects.filter((s) => s && s.isActive !== false).length : 0;
 
   const highlights = [
     {
       icon: Target,
       title: "Individual Excellence",
-      desc: "Designed to spotlight personal intellectual mastery, analytical agility, and independent computer science problem solving.",
+      desc: "Designed to spotlight personal intellectual mastery, analytical agility, and independent problem solving.",
       badge: "Solo Competitor",
     },
     {
       icon: Cpu,
-      title: "Comprehensive CS Scope",
-      desc: "Questions rigorously evaluate core syntax, OOP paradigms, asymptotic complexity, network protocols, ACID models, and OS internals.",
-      badge: "7 Core Domains",
+      title: "Dynamic Quiz Tracks",
+      desc: "Assesses conceptual mastery and applied skills across the active competition subjects configured by the faculty.",
+      badge: activeCount > 0 ? `${activeCount} Active Subjects` : "Scheduled Tracks",
     },
     {
       icon: Award,
@@ -60,10 +61,7 @@ export default function About({ details }) {
         <div className="mb-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#0b1020]/90 border border-slate-200 dark:border-white/10 shadow-sm dark:shadow-xl">
           <div className="max-w-4xl mx-auto text-slate-700 dark:text-slate-300 text-sm sm:text-base leading-relaxed space-y-4">
             <p>
-              The <strong className="text-slate-900 dark:text-white font-bold">Battle of Brains</strong> brings together enrolled undergraduate students to compete individually across four escalating rounds. Every contestant relies solely on their personal intellect, recall speed, and composure under the clock without any teammates or external help.
-            </p>
-            <p>
-              From rapid screening MCQs to rapid-fire queries and the final 1-on-1 buzzer showdown, this tournament is designed to crown the university's premier individual computing champion.
+              The <strong className="text-slate-900 dark:text-white font-bold">Battle of Brains</strong> brings together enrolled university students to compete individually across scheduled, proctored online quizzes. Every contestant relies solely on their personal intellect, accuracy, and composure under the clock without teammates or external assistance.
             </p>
           </div>
         </div>

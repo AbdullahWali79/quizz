@@ -1,4 +1,6 @@
 import { describeGeminiError } from './geminiErrors.js';
+import { ANTI_BIAS_MCQ_RULES, balanceAndShuffleMcqList, shuffleSingleMcqOptions } from './mcqAntiBias.js';
+import { detectAiProvider, discoverLatestModelsForKey } from './aiModelDiscovery.js';
 /**
  * CLIENT-SIDE AI PRACTICE QUESTION GENERATOR & FALLBACK ENGINE
  * Battle of Brains 2026 - Educational Quiz System
@@ -539,6 +541,7 @@ export async function clientGenerateGeminiPracticeQuestion({
   const prompt = `You are an expert Computer Science professor for the "Battle of Brains" competition.
 Generate ONE unique, rigorous practice MCQ question for "${disc.name}".
 Topic: "${targetTopic}". Difficulty: "${targetDiff}". Type: "${targetType}".
+${ANTI_BIAS_MCQ_RULES}
 Output strictly valid JSON:
 {
   "question": "string",
@@ -581,6 +584,7 @@ Output strictly valid JSON:
           const parsed = JSON.parse(cleaned);
           if (parsed.question && Array.isArray(parsed.options) && parsed.options.length === 4) {
             const safeIdx = typeof parsed.correctIndex === 'number' && parsed.correctIndex >= 0 && parsed.correctIndex < 4 ? parsed.correctIndex : 0;
+            const shuffledOne = shuffleSingleMcqOptions({ options: parsed.options, correctIndex: safeIdx });
             const candidate = {
               id: generateId('AI-GEM'),
               subjectId: targetSub,
@@ -589,9 +593,9 @@ Output strictly valid JSON:
               difficulty: targetDiff,
               questionType: targetType,
               question: parsed.question,
-              options: parsed.options,
-              correctIndex: safeIdx,
-              correctAnswer: parsed.options[safeIdx],
+              options: shuffledOne.options,
+              correctIndex: shuffledOne.correctIndex,
+              correctAnswer: shuffledOne.options[shuffledOne.correctIndex],
               explanation: parsed.explanation || 'Concept verified via Gemini AI.',
               learningObjective: parsed.learningObjective || disc.learningObjectives[0],
               isAIGenerated: true,
@@ -711,18 +715,11 @@ export async function clientGenerateStudentAiPracticeQuiz({
   const cleanTopic = String(topic || '').trim();
   const cleanCount = Math.min(25, Math.max(1, Number(count) || 10));
   const cleanProvider = String(provider || '').toLowerCase().trim();
-  const resolvedProvider = (cleanProvider && cleanProvider !== 'auto')
-    ? cleanProvider
-    : cleanKey.startsWith('sk-ant-')
-      ? 'anthropic'
-      : cleanKey.startsWith('sk-')
-        ? 'openai'
-        : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanKey)
-          ? 'sambanova'
-          : 'gemini';
+  let resolvedProvider = detectAiProvider(cleanKey, cleanProvider);
 
   const prompt = `You are an expert exam coach. Generate ${cleanCount} unique multiple-choice practice questions for "${cleanSubject}".
 Topic focus: "${cleanTopic || 'Core concepts of ' + cleanSubject}". Difficulty: ${difficulty}.
+${ANTI_BIAS_MCQ_RULES}
 Return ONLY strict valid JSON (no markdown fences):
 {
   "questions": [
@@ -759,19 +756,26 @@ Return ONLY strict valid JSON (no markdown fences):
       .filter(Boolean);
   };
 
-  if (resolvedProvider === 'sambanova' || resolvedProvider === 'openai') {
-    const isSamba = resolvedProvider === 'sambanova';
-    const endpoint = isSamba ? 'https://api.sambanova.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
-    const model = isSamba ? 'Meta-Llama-3.3-70B-Instruct' : 'gpt-4o-mini';
-    try {
-      const res = await fetch(endpoint, {
+  const tryOpenAiCompatible = async (targetProv) => {
+    const endpointMap = {
+      sensenova: { url: 'https://token.sensenova.ai/v1/chat/completions', label: 'SenseNova' },
+      sambanova: { url: 'https://api.sambanova.ai/v1/chat/completions', label: 'SambaNova' },
+      openai: { url: 'https://api.openai.com/v1/chat/completions', label: 'OpenAI' },
+    };
+    const cfg = endpointMap[targetProv];
+    const discovered = await discoverLatestModelsForKey(targetProv, cleanKey);
+    const modelsToTry = discovered.models.length > 0 ? discovered.models : ['sensenova-6.8-flash-lite'];
+    let lastStatus = 0;
+    let lastMsg = `${cfg.label} request failed.`;
+    for (const modelId of modelsToTry) {
+      const res = await fetch(cfg.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cleanKey}`,
         },
         body: JSON.stringify({
-          model,
+          model: modelId,
           messages: [
             { role: 'system', content: 'Return ONLY strict valid JSON with zero markdown fences.' },
             { role: 'user', content: prompt },
@@ -780,16 +784,39 @@ Return ONLY strict valid JSON (no markdown fences):
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        return { success: false, error: data?.error?.message || data?.message || `${isSamba ? 'SambaNova' : 'OpenAI'} HTTP ${res.status}` };
+      if (res.ok) {
+        const rawText = data?.choices?.[0]?.message?.content || '';
+        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+        const objStart = cleaned.indexOf('{');
+        const objEnd = cleaned.lastIndexOf('}');
+        const jsonText = objStart !== -1 && objEnd > objStart ? cleaned.slice(objStart, objEnd + 1) : cleaned;
+        const questions = balanceAndShuffleMcqList(mapQuestions(JSON.parse(jsonText)));
+        if (questions.length > 0) {
+          return { success: true, provider: targetProv, model: modelId, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
+        }
+        return { success: false, status: 502, error: 'AI returned an empty question list. Please try again.' };
       }
-      const rawText = data?.choices?.[0]?.message?.content || '';
-      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
-      const questions = mapQuestions(JSON.parse(cleaned));
-      if (questions.length > 0) {
-        return { success: true, provider: resolvedProvider, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
+      lastStatus = res.status;
+      lastMsg = data?.error?.message || data?.message || `${cfg.label} HTTP ${res.status}`;
+      if (res.status !== 404 && res.status !== 503 && !/model.*not found|not available|deprecated/i.test(lastMsg)) {
+        break;
       }
-      return { success: false, error: 'AI returned an empty question list. Please try again.' };
+    }
+    return { success: false, status: lastStatus, error: lastMsg };
+  };
+
+  if (resolvedProvider === 'sensenova' || resolvedProvider === 'sambanova' || resolvedProvider === 'openai') {
+    try {
+      const firstAttempt = await tryOpenAiCompatible(resolvedProvider);
+      if (firstAttempt.success) return firstAttempt;
+      const isAuto = !cleanProvider || cleanProvider === 'auto';
+      if (isAuto && firstAttempt.status === 401 && (resolvedProvider === 'sensenova' || resolvedProvider === 'openai')) {
+        const alt = resolvedProvider === 'sensenova' ? 'openai' : 'sensenova';
+        const secondAttempt = await tryOpenAiCompatible(alt);
+        if (secondAttempt.success) return secondAttempt;
+        return { success: false, error: secondAttempt.error || firstAttempt.error };
+      }
+      return { success: false, error: firstAttempt.error };
     } catch (err) {
       return { success: false, error: `AI generation failed: ${err.message || 'Network error'}` };
     }
@@ -800,13 +827,10 @@ Return ONLY strict valid JSON (no markdown fences):
     generationConfig: { responseMimeType: 'application/json', temperature: 0.5 },
   });
 
-  const endpoints = [
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-  ];
+  const geminiInfo = await discoverLatestModelsForKey('gemini', cleanKey);
+  const endpoints = (geminiInfo.models || ['gemini-3.8-flash', 'gemini-flash-latest']).map(
+    (m) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`
+  );
 
   const errors = [];
   for (const url of endpoints) {
@@ -823,13 +847,14 @@ Return ONLY strict valid JSON (no markdown fences):
         const data = await res.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-        const questions = mapQuestions(JSON.parse(cleaned));
+        const questions = balanceAndShuffleMcqList(mapQuestions(JSON.parse(cleaned)));
         if (questions.length > 0) {
           return { success: true, questions: questions.slice(0, cleanCount), subject: cleanSubject, topic: cleanTopic, difficulty };
         }
       } else {
         const errBody = await res.json().catch(() => ({}));
         errors.push(errBody?.error?.message || `HTTP ${res.status}`);
+        if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429) break;
       }
     } catch (err) {
       errors.push(err.message || 'Network error');

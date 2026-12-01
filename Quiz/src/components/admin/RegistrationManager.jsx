@@ -39,6 +39,7 @@ import {
 import { 
   apiGetRegistrations, 
   apiUpdateRegistrationStatus, 
+  apiBulkUpdateRegistrationStatus,
   apiUpdateParticipant, 
   apiDeleteParticipant,
   apiBulkDeleteParticipants,
@@ -62,6 +63,15 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [search, setSearch] = useState(highlightSearch || '');
   const [statusFilter, setStatusFilter] = useState('All');
   const [deptFilter, setDeptFilter] = useState('All');
+  const [semFilter, setSemFilter] = useState('All');
+
+  const canonicalDept = (raw) => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('computer science') || s === 'bscs' || s === 'bs cs' || s === 'bs-cs') return 'bs computer science';
+    if (s.includes('software engineering') || s === 'bsse' || s === 'bs se' || s === 'bs-se') return 'bs software engineering';
+    return s;
+  };
 
   useEffect(() => {
     if (highlightSearch) {
@@ -74,7 +84,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [cohortsData, setCohortsData] = useState([]);
   const [selectedSemester, setSelectedSemester] = useState('All');
   const [selectedStudentsForPromotion, setSelectedStudentsForPromotion] = useState([]);
-  const [targetSemester, setTargetSemester] = useState('5th Semester');
+  const [targetSemester, setTargetSemester] = useState('8th Semester');
   const [promotionLoading, setPromotionLoading] = useState(false);
 
   // Email Outbox state
@@ -89,6 +99,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [statusMessage, setStatusMessage] = useState({ text: '', isError: false });
   const [selectedForBulkDelete, setSelectedForBulkDelete] = useState([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkApproving, setBulkApproving] = useState(false);
 
   const openResetPasswordModal = (student) => {
     setResetPassModal({
@@ -176,7 +187,12 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       }
 
       if (deptFilter && deptFilter !== 'All') {
-        filtered = filtered.filter((r) => (r.department || '').toLowerCase() === deptFilter.toLowerCase());
+        const targetCanon = canonicalDept(deptFilter);
+        filtered = filtered.filter((r) => canonicalDept(r.department || r.degreeProgram) === targetCanon);
+      }
+
+      if (semFilter && semFilter !== 'All') {
+        filtered = filtered.filter((r) => String(r.semester || '').trim().toLowerCase() === semFilter.toLowerCase());
       }
 
       if (activeSearch) {
@@ -280,7 +296,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
     } else if (activeTab === 'outbox') {
       fetchOutbox();
     }
-  }, [activeTab, statusFilter, deptFilter, search]);
+  }, [activeTab, statusFilter, deptFilter, semFilter, search]);
 
   const handlePromoteCohort = async () => {
     if (selectedStudentsForPromotion.length === 0) {
@@ -407,6 +423,56 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
       setSelectedForBulkDelete((prev) => prev.filter((k) => !visibleSet.has(k)));
     } else {
       setSelectedForBulkDelete((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+    }
+  };
+
+  const handleBulkApproveSelected = async () => {
+    const selectedSet = new Set(selectedForBulkDelete);
+    const targets = (allRegistrations.length > 0 ? allRegistrations : registrations).filter(
+      (s) => selectedSet.has(getBulkStudentKey(s))
+    );
+    if (targets.length === 0) return;
+
+    setBulkApproving(true);
+    try {
+      const res = await apiBulkUpdateRegistrationStatus(targets, 'Approved');
+      if (res.success) {
+        setStatusMessage({ text: res.message || `${res.updatedCount} student(s) approved successfully.`, isError: false });
+        setSelectedForBulkDelete([]);
+        fetchRegistrations();
+      } else {
+        setStatusMessage({ text: res.error || 'Bulk approve failed.', isError: true });
+      }
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'Bulk approve failed.', isError: true });
+    } finally {
+      setBulkApproving(false);
+    }
+  };
+
+  const handleApproveAllPending = async () => {
+    const source = allRegistrations.length > 0 ? allRegistrations : registrations;
+    const pendingList = source.filter((s) => {
+      const isApp = s.registrationStatus === 'Approved' || s.status === 'Verified' || s.status === 'Approved';
+      return !isApp && (!s.registrationStatus || s.registrationStatus === 'Pending' || s.status === 'Pending');
+    });
+    if (pendingList.length === 0) return;
+    if (!window.confirm(`Approve all ${pendingList.length} pending student(s)?`)) return;
+
+    setBulkApproving(true);
+    try {
+      const res = await apiBulkUpdateRegistrationStatus(pendingList, 'Approved');
+      if (res.success) {
+        setStatusMessage({ text: res.message || `${res.updatedCount} pending student(s) approved.`, isError: false });
+        setSelectedForBulkDelete([]);
+        fetchRegistrations();
+      } else {
+        setStatusMessage({ text: res.error || 'Bulk approve failed.', isError: true });
+      }
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'Bulk approve failed.', isError: true });
+    } finally {
+      setBulkApproving(false);
     }
   };
 
@@ -581,6 +647,18 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {canApprove && stats.pending > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApproveAllPending}
+                    disabled={bulkApproving || bulkDeleting}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-500 border border-emerald-500/30 text-xs font-heading font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                    title="Approve all pending students"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{bulkApproving ? 'Approving...' : `Approve All Pending (${stats.pending})`}</span>
+                  </button>
+                )}
                 {canManageStudents && statsSource.length > 0 && (
                   <button
                     type="button"
@@ -717,44 +795,66 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <option value="All">All Departments</option>
-                <option value="Computer Science">Computer Science</option>
-                <option value="Software Engineering">Software Engineering</option>
-                <option value="Artificial Intelligence">Artificial Intelligence</option>
-                <option value="Cyber Security">Cyber Security</option>
-                <option value="Data Science">Data Science</option>
+                <option value="BS Computer Science">BS Computer Science</option>
+                <option value="BS Software Engineering">BS Software Engineering</option>
+              </select>
+
+              <select
+                value={semFilter}
+                onChange={(e) => setSemFilter(e.target.value)}
+                className={`px-3 py-2 rounded-xl text-xs border focus:outline-none ${
+                  isDark ? 'bg-black/50 border-white/10 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              >
+                <option value="All">All Semesters</option>
+                <option value="7th Semester">7th Semester</option>
+                <option value="8th Semester">8th Semester</option>
               </select>
             </div>
           </div>
 
           {/* Bulk Selection Toolbar */}
-          {canManageStudents && selectedForBulkDelete.length > 0 && (
+          {(canManageStudents || canApprove) && selectedForBulkDelete.length > 0 && (
             <div className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
-              isDark ? 'bg-rose-950/30 border-rose-500/40 text-rose-200' : 'bg-rose-50 border-rose-300 text-rose-900'
+              isDark ? 'bg-blue-950/30 border-blue-500/40 text-blue-200' : 'bg-blue-50 border-blue-300 text-blue-900'
             }`}>
               <div className="flex items-center gap-2 text-xs font-heading font-bold">
-                <CheckSquare className="w-4 h-4 text-rose-500" />
+                <CheckSquare className="w-4 h-4 text-blue-500" />
                 <span>{selectedForBulkDelete.length} student(s) selected</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSelectedForBulkDelete([])}
-                  disabled={bulkDeleting}
+                  disabled={bulkDeleting || bulkApproving}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                     isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-100'
                   }`}
                 >
                   Clear Selection
                 </button>
-                <button
-                  type="button"
-                  onClick={handleBulkDeleteSelected}
-                  disabled={bulkDeleting}
-                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-heading font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedForBulkDelete.length})`}</span>
-                </button>
+                {canApprove && (
+                  <button
+                    type="button"
+                    onClick={handleBulkApproveSelected}
+                    disabled={bulkApproving || bulkDeleting}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-heading font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{bulkApproving ? 'Approving...' : `Approve Selected (${selectedForBulkDelete.length})`}</span>
+                  </button>
+                )}
+                {canManageStudents && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDeleteSelected}
+                    disabled={bulkDeleting || bulkApproving}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-heading font-bold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedForBulkDelete.length})`}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -765,14 +865,14 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
               <table className="w-full text-left text-sm border-collapse">
                 <thead>
                   <tr className={`border-b ${isDark ? 'border-slate-800 bg-black/40 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
-                    {canManageStudents && (
+                    {(canManageStudents || canApprove) && (
                       <th className="p-3.5 w-10 text-center">
                         <input
                           type="checkbox"
                           checked={registrations.length > 0 && registrations.every((s) => selectedForBulkDelete.includes(getBulkStudentKey(s)))}
                           onChange={handleToggleSelectAllVisible}
                           aria-label="Select all visible students"
-                          className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                          className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
                           title="Select / Deselect All"
                         />
                       </th>
@@ -788,7 +888,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 <tbody className="divide-y divide-white/5">
                   {registrations.length === 0 ? (
                     <tr>
-                      <td colSpan={canManageStudents ? 7 : 6} className="p-8 text-center text-slate-500">
+                      <td colSpan={(canManageStudents || canApprove) ? 7 : 6} className="p-8 text-center text-slate-500">
                         No student registrations match current filter criteria.
                       </td>
                     </tr>
@@ -818,14 +918,14 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                                 : isDark ? 'border-slate-800/80 hover:bg-white/[0.02] text-slate-200' : 'border-slate-200 hover:bg-slate-50 text-slate-900'
                           }`}
                         >
-                          {canManageStudents && (
+                          {(canManageStudents || canApprove) && (
                             <td className="p-3.5 text-center">
                               <input
                                 type="checkbox"
                                 checked={isBulkChecked}
                                 onChange={() => handleToggleBulkSelect(student)}
                                 aria-label={`Select ${student.fullName}`}
-                                className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+                                className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
                               />
                             </td>
                           )}
@@ -1060,14 +1160,8 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                     isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900 shadow-sm'
                   }`}
                 >
-                  <option value="2nd Semester">2nd Semester</option>
-                  <option value="3rd Semester">3rd Semester</option>
-                  <option value="4th Semester">4th Semester</option>
-                  <option value="5th Semester">5th Semester</option>
-                  <option value="6th Semester">6th Semester</option>
                   <option value="7th Semester">7th Semester</option>
                   <option value="8th Semester">8th Semester</option>
-                  <option value="Alumni / Graduated">Alumni / Graduated</option>
                 </select>
               </div>
 
@@ -1622,23 +1716,29 @@ COMSATS University Islamabad`
               </div>
 
               <div>
-                <label className="block text-slate-300 mb-1">Academic Department</label>
-                <input
-                  type="text"
+                <label className="block text-slate-300 mb-1">Academic Department / Program</label>
+                <select
                   value={editStudent.department}
-                  onChange={(e) => setEditStudent({ ...editStudent, department: e.target.value })}
+                  onChange={(e) => setEditStudent({ ...editStudent, department: e.target.value, degreeProgram: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
-                />
+                >
+                  {[...new Set(['BS Computer Science', 'BS Software Engineering', editStudent.department].filter(Boolean))].map((d) => (
+                    <option key={d} value={d} className="bg-slate-900 text-white">{d}</option>
+                  ))}
+                </select>
               </div>
 
               <div>
                 <label className="block text-slate-300 mb-1">Semester</label>
-                <input
-                  type="text"
+                <select
                   value={editStudent.semester}
                   onChange={(e) => setEditStudent({ ...editStudent, semester: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
-                />
+                >
+                  {[...new Set(['7th Semester', '8th Semester', editStudent.semester].filter(Boolean))].map((sem) => (
+                    <option key={sem} value={sem} className="bg-slate-900 text-white">{sem}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex justify-end gap-2.5 pt-3">

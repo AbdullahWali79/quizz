@@ -1,3 +1,5 @@
+import { ANTI_BIAS_MCQ_RULES, shuffleSingleMcqOptions } from './src/utils/mcqAntiBias.js';
+
 /**
  * AI-POWERED DYNAMIC PRACTICE QUESTION ENGINE
  * Battle of Brains 2026 - Educational Quiz System
@@ -702,7 +704,8 @@ STRICT RULES:
 1. Do NOT replicate existing textbook or competition questions. Create fresh variables, numbers, and code scenarios.
 2. Provide exactly 4 distinct MCQ options (A, B, C, D).
 3. The explanation must be pedagogical, explaining why the correct choice is right and where common pitfalls occur.
-4. Output strictly valid JSON matching this schema:
+4. ${ANTI_BIAS_MCQ_RULES}
+5. Output strictly valid JSON matching this schema:
 {
   "question": "string with clear formatting and code blocks if applicable",
   "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
@@ -716,6 +719,7 @@ STRICT RULES:
   const liveResult = llmOutcome?.parsed;
   if (liveResult && liveResult.question && Array.isArray(liveResult.options) && liveResult.options.length === 4) {
     const safeCorrectIndex = (typeof liveResult.correctIndex === 'number' && liveResult.correctIndex >= 0 && liveResult.correctIndex < 4) ? liveResult.correctIndex : 0;
+    const balancedOne = shuffleSingleMcqOptions({ options: liveResult.options, correctIndex: safeCorrectIndex });
     return {
       id: generateSecureHexId('AI-PQ'),
       subjectId: normId,
@@ -724,9 +728,9 @@ STRICT RULES:
       difficulty,
       questionType,
       question: liveResult.question,
-      options: liveResult.options,
-      correctIndex: safeCorrectIndex,
-      correctAnswer: liveResult.options[safeCorrectIndex],
+      options: balancedOne.options,
+      correctIndex: balancedOne.correctIndex,
+      correctAnswer: balancedOne.options[balancedOne.correctIndex],
       explanation: liveResult.explanation || 'Demonstrates mastery of core Computer Science principles.',
       learningObjective: liveResult.learningObjective || disc.learningObjectives[0],
       generatedAt: new Date().toISOString(),

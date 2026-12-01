@@ -39,6 +39,7 @@ import {
   apiGetCompetition,
   apiGetQuestions,
   apiGetParticipants,
+  getAdminProfile,
 } from '../../utils/api';
 import {
   downloadPerQuizTemplate,
@@ -93,17 +94,52 @@ const audienceSummary = (audience) => {
   return `Batch: ${parts.join(' · ') || '—'}`;
 };
 
-function AudiencePicker({ value, onChange, participants, isDark, input, muted }) {
+const ALLOWED_PROGRAM_DEPARTMENTS = ['BS Computer Science', 'BS Software Engineering'];
+const TARGET_BATCH_SEMESTERS = ['7th Semester', '8th Semester'];
+
+const canonicalProgramDept = (raw) => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('computer science') || s === 'bscs' || s === 'bs cs' || s === 'bs-cs') return 'BS Computer Science';
+  if (s.includes('software engineering') || s === 'bsse' || s === 'bs se' || s === 'bs-se') return 'BS Software Engineering';
+  return '';
+};
+
+function AudiencePicker({
+  value,
+  onChange,
+  participants,
+  isDark,
+  input,
+  muted,
+  scopedDepartments = [],
+  scopedSemesters = [],
+}) {
   const [search, setSearch] = useState('');
-  const approved = useMemo(() => (participants || []).filter(isApprovedParticipant), [participants]);
-  const departments = useMemo(
-    () => Array.from(new Set(approved.map(participantDept).filter(Boolean))).sort(),
-    [approved]
-  );
-  const semesters = useMemo(
-    () => Array.from(new Set(approved.map(participantSem).filter(Boolean))).sort(),
-    [approved]
-  );
+  const hasDeptScope = Array.isArray(scopedDepartments) && scopedDepartments.length > 0;
+  const hasSemScope = Array.isArray(scopedSemesters) && scopedSemesters.length > 0;
+  const isScoped = hasDeptScope || hasSemScope;
+  const approved = useMemo(() => {
+    const base = (participants || []).filter(isApprovedParticipant);
+    if (!isScoped) return base;
+    return base.filter((p) => {
+      const deptOk = !hasDeptScope || scopedDepartments.includes(canonicalProgramDept(participantDept(p)));
+      const semOk = !hasSemScope || scopedSemesters.includes(participantSem(p));
+      return deptOk && semOk;
+    });
+  }, [participants, isScoped, hasDeptScope, hasSemScope, scopedDepartments, scopedSemesters]);
+  const departments = useMemo(() => {
+    if (hasDeptScope) return scopedDepartments;
+    return [...ALLOWED_PROGRAM_DEPARTMENTS];
+  }, [hasDeptScope, scopedDepartments]);
+  const semesters = useMemo(() => {
+    if (hasSemScope) return scopedSemesters;
+    const list = [...TARGET_BATCH_SEMESTERS];
+    (value.semesters || []).forEach((s) => {
+      if (s && !list.includes(s)) list.push(s);
+    });
+    return list;
+  }, [hasSemScope, scopedSemesters, value.semesters]);
   const shownStudents = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return approved;
@@ -115,10 +151,14 @@ function AudiencePicker({ value, onChange, participants, isDark, input, muted })
 
   const batchMatches = useMemo(() => {
     if (value.type !== 'batch') return 0;
-    return approved.filter((p) =>
-      (!value.departments.length || value.departments.includes(participantDept(p))) &&
-      (!value.semesters.length || value.semesters.includes(participantSem(p)))
-    ).length;
+    return approved.filter((p) => {
+      const pDeptCanon = canonicalProgramDept(participantDept(p)) || participantDept(p);
+      const deptOk =
+        !value.departments.length ||
+        value.departments.some((d) => (canonicalProgramDept(d) || d) === pDeptCanon);
+      const semOk = !value.semesters.length || value.semesters.includes(participantSem(p));
+      return deptOk && semOk;
+    }).length;
   }, [approved, value]);
 
   const toggle = (key, item) => {
@@ -135,11 +175,17 @@ function AudiencePicker({ value, onChange, participants, isDark, input, muted })
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap gap-1.5">
-        {[
-          ['all', 'All approved students'],
-          ['batch', 'Batch (department / semester)'],
-          ['students', 'Specific students'],
-        ].map(([type, label]) => (
+        {(isScoped
+          ? [
+              ['batch', `Batch (${[...scopedDepartments, ...scopedSemesters].join(' • ') || 'scoped'})`],
+              ['students', 'Specific students'],
+            ]
+          : [
+              ['all', 'All approved students'],
+              ['batch', 'Batch (department / semester)'],
+              ['students', 'Specific students'],
+            ]
+        ).map(([type, label]) => (
           <button key={type} type="button" onClick={() => onChange({ ...value, type })} className={chip(value.type === type)}>
             {label}
           </button>
@@ -220,6 +266,22 @@ function AudiencePicker({ value, onChange, participants, isDark, input, muted })
 }
 
 export default function QuizzesManager({ isDark = true }) {
+  const adminProfile = useMemo(() => getAdminProfile(), []);
+  const scopedDepartments = useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    return Array.isArray(adminProfile.assignedDepartments) ? adminProfile.assignedDepartments.filter(Boolean) : [];
+  }, [adminProfile]);
+  const scopedSemesters = useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    return Array.isArray(adminProfile.assignedSemesters) ? adminProfile.assignedSemesters.filter(Boolean) : [];
+  }, [adminProfile]);
+  const defaultAudience = useMemo(
+    () => (scopedDepartments.length > 0 || scopedSemesters.length > 0
+      ? { type: 'batch', departments: [...scopedDepartments], semesters: [...scopedSemesters] }
+      : { ...EMPTY_AUDIENCE }),
+    [scopedDepartments, scopedSemesters]
+  );
+
   const [quizzes, setQuizzes] = useState([]);
   const [subjectsCatalog, setSubjectsCatalog] = useState([]);
   const [questionBank, setQuestionBank] = useState([]);
@@ -242,7 +304,7 @@ export default function QuizzesManager({ isDark = true }) {
     startAt: '',
     endAt: '',
     timePerQuestionSeconds: 15,
-    audience: { ...EMPTY_AUDIENCE },
+    audience: defaultAudience,
     shuffleQuestions: true,
     shuffleOptions: true,
   });
@@ -812,6 +874,8 @@ export default function QuizzesManager({ isDark = true }) {
             isDark={isDark}
             input={input}
             muted={muted}
+            scopedDepartments={scopedDepartments}
+            scopedSemesters={scopedSemesters}
           />
         </div>
         <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
@@ -1140,6 +1204,8 @@ export default function QuizzesManager({ isDark = true }) {
                         isDark={isDark}
                         input={input}
                         muted={muted}
+                        scopedDepartments={scopedDepartments}
+                        scopedSemesters={scopedSemesters}
                       />
                     </div>
                     <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">

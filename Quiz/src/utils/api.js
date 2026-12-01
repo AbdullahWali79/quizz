@@ -959,6 +959,76 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
   return { success: true, id: rawId, status: cleanStatus };
 }
 
+export async function apiBulkUpdateRegistrationStatus(studentsOrIds = [], status = 'Approved', notes = '') {
+  const rawList = Array.isArray(studentsOrIds) ? studentsOrIds : [];
+  const ids = [...new Set(
+    rawList
+      .flatMap((item) => (typeof item === 'string' ? [item] : [item?.id, item?.studentId, item?.email]))
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  )];
+  if (ids.length === 0) return { success: false, error: 'At least one student must be selected.' };
+
+  const cleanStatus = status === 'Approved' ? 'Approved' : status;
+  const verifiedStatus = cleanStatus === 'Approved' ? 'Verified' : cleanStatus;
+
+  let serverData = null;
+  let serverOk = false;
+  let serverError = '';
+  try {
+    const res = await fetch(`${API_BASE}/registrations/bulk-status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getAdminAuthToken()}`,
+      },
+      body: JSON.stringify({ ids, status: cleanStatus, notes }),
+    });
+    serverData = await safeJson(res);
+    if (res.ok && serverData && serverData.success !== false) {
+      serverOk = true;
+    } else {
+      serverError = (serverData && serverData.error) || `Server responded ${res.status}`;
+    }
+  } catch (err) {
+    serverError = err.message;
+  }
+
+  if (!serverOk) {
+    return { success: false, error: serverError || 'Bulk status update failed.' };
+  }
+
+  try {
+    const cleanSet = new Set(ids.map((x) => x.toLowerCase()));
+    const participants = getStoredParticipants() || [];
+    let touched = false;
+    participants.forEach((p) => {
+      if (!p) return;
+      const match = [p.id, p.studentId, p.email]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .some((v) => v && cleanSet.has(v));
+      if (match) {
+        p.registrationStatus = cleanStatus;
+        p.status = verifiedStatus;
+        if (notes) p.adminNotes = notes;
+        touched = true;
+      }
+    });
+    if (touched) saveStoredParticipants(participants);
+    ids.forEach((id) => updateLocalRegNotificationStatus(id, cleanStatus, true));
+    localStorage.setItem('bob_participants_updated', Date.now().toString());
+    window.dispatchEvent(new CustomEvent('bob_participants_updated'));
+    window.dispatchEvent(new CustomEvent('bob_student_status_changed', { detail: { ids, status: cleanStatus } }));
+  } catch {}
+
+  return {
+    success: true,
+    updatedCount: serverData?.updatedCount ?? rawList.length,
+    status: cleanStatus,
+    message: serverData?.message || `${serverData?.updatedCount ?? rawList.length} student(s) marked as ${cleanStatus}.`,
+  };
+}
+
 export async function apiUpdateParticipant(id, changes) {
   const rawId = String(id || '').trim();
   if (!rawId) return { success: false, error: 'Missing participant id.' };
@@ -1897,6 +1967,8 @@ export const apiAdminRemoveAiProvider = () =>
   adminRequest('/admin/ai-provider', { method: 'DELETE' });
 export const apiAdminTestAiProvider = (payload = {}) =>
   adminRequest('/admin/ai-provider/test', { method: 'POST', body: payload });
+export const apiAdminDetectAiModel = (payload = {}) =>
+  adminRequest('/admin/ai-provider/detect-model', { method: 'POST', body: payload });
 export const apiAdminGenerateAiQuestions = (payload) =>
   adminRequest('/admin/ai/generate-questions', { method: 'POST', body: payload });
 export const apiAdminGetStudentMenus = () => adminRequest('/admin/student-menus');

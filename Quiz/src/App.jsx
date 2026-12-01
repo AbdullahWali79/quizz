@@ -4,11 +4,7 @@ import Hero from './components/Hero';
 import CountdownTimer from './components/CountdownTimer';
 import About from './components/About';
 import Subjects from './components/Subjects';
-import Rounds from './components/Rounds';
-import PracticeArena from './components/PracticeArena';
-import Rules from './components/Rules';
 import Registration from './components/Registration';
-import RegisteredParticipants from './components/RegisteredParticipants';
 import StudentPortal from './components/StudentPortal';
 import AdminPanel from './components/AdminPanel';
 import UnifiedLoginModal from './components/UnifiedLoginModal';
@@ -85,7 +81,6 @@ export default function App() {
     if (h === '#student' && !getLoggedInStudent()) return true;
     return false;
   });
-  const [practiceRoundMode, setPracticeRoundMode] = useState('round1');
   const [theme, setTheme] = useState(() => getStoredTheme());
 
   // Dynamic application state managed by Admin Panel
@@ -211,18 +206,6 @@ export default function App() {
     if (newData.participants) setParticipants(newData.participants);
   };
 
-  const handleTryPractice = (roundNum) => {
-    let mode = 'round1';
-    if (roundNum === 3) mode = 'rapidFire';
-    else if (roundNum === 4) mode = 'buzzer';
-
-    setPracticeRoundMode(mode);
-    const el = document.getElementById('practice');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
   const handleOpenStudentPortal = () => {
     if (getLoggedInStudent()) {
       setIsStudentPortalOpen(true);
@@ -308,6 +291,7 @@ export default function App() {
           onOpenStudentPortal={handleOpenLogin}
           onOpenLogin={handleOpenLogin}
           details={details}
+          subjects={subjects}
           currentTheme={theme}
         />
 
@@ -317,23 +301,11 @@ export default function App() {
           details={details}
         />
 
-        {/* About The Competition Section (Pic removed, clean full-width layout) */}
-        <About details={details} />
+        {/* About The Competition Section */}
+        <About details={details} subjects={subjects} />
 
-        {/* 7 Competition Subjects */}
+        {/* Active Competition Subjects */}
         <Subjects subjects={subjects} />
-
-        {/* 4 Competition Rounds (Individual format) */}
-        <Rounds 
-          onTryPractice={handleTryPractice} 
-          rounds={rounds}
-        />
-
-        {/* Interactive Practice Arena Simulator */}
-        <PracticeArena initialMode={practiceRoundMode} />
-
-        {/* Rules & Regulations Section */}
-        <Rules rules={rules} />
 
         {/* Individual Participant Registration Form Section */}
         <Registration 
@@ -350,6 +322,7 @@ export default function App() {
       <Footer 
         onOpenAdmin={handleOpenAdmin} 
         onOpenStudentPortal={handleOpenLogin}
+        subjects={subjects}
       />
 
       {/* Single Unified Login Modal (Super Admin, Sub-Admin & Student) */}
