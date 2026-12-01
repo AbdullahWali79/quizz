@@ -9740,8 +9740,8 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
     const modelId = cleanModel || 'gemini-2.5-flash';
     const endpoints = isAqKey
       ? [
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
           `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
         ]
       : [
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
@@ -9753,7 +9753,7 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
       generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
     });
 
-    let lastErr = 'Gemini request failed.';
+    const errors = [];
     for (const url of endpoints) {
       const res = await fetch(url, {
         method: 'POST',
@@ -9770,9 +9770,13 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
         return extractJsonPayload(text);
       }
       const errData = await res.json().catch(() => ({}));
-      lastErr = errData?.error?.message || `Gemini HTTP ${res.status}`;
+      errors.push(errData?.error?.message || `Gemini HTTP ${res.status}`);
     }
-    throw new Error(lastErr);
+    const primaryErr = errors.find((m) => /has not been used in project|is disabled/i.test(m)) || errors[0] || 'Gemini request failed.';
+    if (/aiplatform\.googleapis\.com|has not been used in project/i.test(primaryErr)) {
+      throw new Error(`${primaryErr} — Or paste a standard AIza... key from https://aistudio.google.com/apikey which needs no Google Cloud API setup.`);
+    }
+    throw new Error(primaryErr);
   }
 
   if (cleanProvider === 'openai') {

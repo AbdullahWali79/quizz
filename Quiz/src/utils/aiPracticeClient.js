@@ -731,12 +731,18 @@ Return ONLY strict valid JSON (no markdown fences):
     generationConfig: { responseMimeType: 'application/json', temperature: 0.5 },
   });
 
-  const endpoints = [
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
-    `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
-  ];
+  const isAqKey = cleanKey.startsWith('AQ.');
+  const endpoints = isAqKey
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+      ];
 
-  let lastError = 'Could not reach Gemini API.';
+  const errors = [];
   for (const url of endpoints) {
     try {
       const res = await fetch(url, {
@@ -777,14 +783,18 @@ Return ONLY strict valid JSON (no markdown fences):
         }
       } else {
         const errBody = await res.json().catch(() => ({}));
-        lastError = errBody?.error?.message || `HTTP ${res.status}`;
+        errors.push(errBody?.error?.message || `HTTP ${res.status}`);
       }
     } catch (err) {
-      lastError = err.message || 'Network error';
+      errors.push(err.message || 'Network error');
     }
   }
 
-  return { success: false, error: `AI generation failed: ${lastError}` };
+  const primaryErr = errors.find((m) => /has not been used in project|is disabled/i.test(m)) || errors[0] || 'Could not reach Gemini API.';
+  const helpSuffix = /aiplatform\.googleapis\.com|has not been used in project/i.test(primaryErr)
+    ? ' — Or paste a standard AIza... key from https://aistudio.google.com/apikey which needs no Google Cloud API setup.'
+    : '';
+  return { success: false, error: `AI generation failed: ${primaryErr}${helpSuffix}` };
 }
 
 export function clientRecordPracticeQuizStats({ totalQuestions = 0, correctCount = 0 } = {}) {

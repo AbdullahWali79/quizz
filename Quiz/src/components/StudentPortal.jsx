@@ -3121,7 +3121,8 @@ export default function StudentPortal({
                           </a>{' '}
                           and sign in with Google.
                         </li>
-                        <li>Click <strong>Create API key</strong> and copy your <code className="font-mono">AIza...</code> or <code className="font-mono">AQ....</code> key.</li>
+                        <li>Click <strong>Create API key</strong> and copy your <code className="font-mono">AIza...</code> key (recommended — works immediately).</li>
+                        <li>If using a Google Cloud <code className="font-mono">AQ....</code> key instead, make sure <strong>Vertex AI / Agent Platform API</strong> (<code className="font-mono">aiplatform.googleapis.com</code>) is enabled in your Google Cloud project.</li>
                         <li>Paste it below and click <strong>Save API Key</strong>.</li>
                       </ol>
                     </div>
