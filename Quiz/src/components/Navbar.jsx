@@ -73,9 +73,11 @@ export default function Navbar({
           
           {/* Brand Logo */}
           <a href="#hero" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-lg bg-[#1d4ed8] flex items-center justify-center shadow-sm group-hover:bg-[#2563eb] transition-colors">
-              <Zap className="w-5 h-5 text-white fill-white/10" />
-            </div>
+            <img
+              src="/images/comsats-logo.jpg"
+              alt="COMSATS University Islamabad Logo"
+              className="w-10 h-10 rounded-full object-cover bg-white p-0.5 border border-slate-200 shadow-sm shrink-0 group-hover:scale-105 transition-transform"
+            />
             
             <div className="flex items-center">
               <span className={`font-heading font-black text-xl tracking-tight ${

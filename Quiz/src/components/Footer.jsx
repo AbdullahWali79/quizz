@@ -45,9 +45,11 @@ export default function Footer({ onOpenAdmin, onOpenStudentPortal }) {
           {/* Column 1: Brand & University Identity */}
           <div className="lg:col-span-4 space-y-4">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/25">
-                <Zap className="w-5 h-5 fill-current" />
-              </div>
+              <img
+                src="/images/comsats-logo.jpg"
+                alt="COMSATS University Islamabad Logo"
+                className="w-11 h-11 rounded-full object-cover bg-white p-0.5 border border-sky-200 shadow-sm shrink-0"
+              />
               <div className="flex items-center">
                 <span className="font-heading font-black text-xl tracking-tight text-blue-700">
                   BATTLE

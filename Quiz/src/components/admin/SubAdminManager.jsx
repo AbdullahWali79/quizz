@@ -100,9 +100,17 @@ export default function SubAdminManager({ isDark }) {
     const res = await apiCreateSubAdmin(form);
     setCreating(false);
     if (res.success) {
-      flash(`Sub-admin ${res.subAdmin?.email || ''} created. They can now log in with this email and password.`);
+      if (Array.isArray(res.subAdmins)) {
+        setSubAdmins(res.subAdmins);
+      } else if (res.subAdmin) {
+        setSubAdmins((prev) => [res.subAdmin, ...prev.filter((x) => x.id !== res.subAdmin.id)]);
+      }
+      if (res.cloudWarning) {
+        flash(res.cloudWarning, true);
+      } else {
+        flash(`Sub-admin ${res.subAdmin?.email || ''} created. They can now log in with this email and password.`);
+      }
       setForm({ fullName: '', email: '', password: '', permissions: defaults });
-      load();
     } else {
       flash(res.error || 'Failed to create sub-admin.', true);
     }
@@ -116,9 +124,10 @@ export default function SubAdminManager({ isDark }) {
     const res = await apiUpdateSubAdmin(editing.id, changes);
     setSaving(false);
     if (res.success) {
+      if (Array.isArray(res.subAdmins)) setSubAdmins(res.subAdmins);
+      else load();
       flash('Sub-admin updated. New permissions apply immediately.');
       setEditing(null);
-      load();
     } else {
       flash(res.error || 'Failed to update sub-admin.', true);
     }
@@ -127,8 +136,9 @@ export default function SubAdminManager({ isDark }) {
   const handleToggleActive = async (sub) => {
     const res = await apiUpdateSubAdmin(sub.id, { isActive: sub.isActive === false });
     if (res.success) {
+      if (Array.isArray(res.subAdmins)) setSubAdmins(res.subAdmins);
+      else load();
       flash(sub.isActive === false ? 'Sub-admin enabled.' : 'Sub-admin disabled. They are signed out of the admin console.');
-      load();
     } else {
       flash(res.error || 'Failed to change status.', true);
     }
@@ -138,8 +148,9 @@ export default function SubAdminManager({ isDark }) {
     if (!window.confirm(`Delete sub-admin "${sub.fullName}" (${sub.email})? They will lose all admin access.`)) return;
     const res = await apiDeleteSubAdmin(sub.id);
     if (res.success) {
+      if (Array.isArray(res.subAdmins)) setSubAdmins(res.subAdmins);
+      else load();
       flash('Sub-admin deleted.');
-      load();
     } else {
       flash(res.error || 'Failed to delete sub-admin.', true);
     }

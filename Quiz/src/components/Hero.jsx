@@ -6,7 +6,6 @@ import {
   IdCard,
   MapPin,
   ShieldCheck,
-  Terminal,
   Trophy,
   UserCheck,
 } from 'lucide-react';
@@ -179,9 +178,11 @@ export default function Hero({
                 }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-[#2563eb] flex items-center justify-center text-white">
-                    <Terminal className="w-4 h-4" />
-                  </div>
+                  <img
+                    src="/images/comsats-logo.jpg"
+                    alt="COMSATS University Islamabad Logo"
+                    className="w-9 h-9 rounded-full object-cover bg-white p-0.5 border border-slate-200 shadow-sm shrink-0"
+                  />
                   <div>
                     <div
                       className={`text-xs font-heading font-extrabold uppercase tracking-wider ${

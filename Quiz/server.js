@@ -17,6 +17,8 @@ import {
   getSnapshotUpdatedAt,
   syncScheduleToSupabase,
   getScheduleFromSupabase,
+  syncSubAdminsToSupabase,
+  getSubAdminsFromSupabase,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -79,6 +81,7 @@ app.use((req, res, next) => {
 // Each serverless instance keeps an in-memory copy (cachedDB). Before handling an API request we
 // pull newer data from Supabase (throttled), so every instance sees the same participants and state.
 let lastLocalWriteAt = 0;      // when this instance last wrote its snapshot (ms)
+let lastSubAdminWriteAt = 0;   // when this instance last wrote subAdmins (ms)
 let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
@@ -131,20 +134,28 @@ function mergeParticipantsFromCloud(localList, cloudList) {
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) return;
   try {
-    const [remoteAt, cloudParticipants] = await Promise.all([
+    const [remoteAt, cloudParticipants, cloudSubAdmins] = await Promise.all([
       getSnapshotUpdatedAt(),
       loadParticipantsFromSupabase(),
+      getSubAdminsFromSupabase(),
     ]);
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase();
       if (snapshot && typeof snapshot === 'object') {
+        const preservedSubAdmins = Date.now() - lastSubAdminWriteAt < 5000 ? cachedDB?.subAdmins : null;
         cachedDB = normalizeDB(snapshot);
+        if (Array.isArray(preservedSubAdmins)) {
+          cachedDB.subAdmins = preservedSubAdmins;
+        }
         lastSnapshotSeenAt = remoteAt;
       }
     }
+    const db = readDB();
     if (cloudParticipants) {
-      const db = readDB();
       db.participants = mergeParticipantsFromCloud(db.participants, cloudParticipants);
+    }
+    if (Array.isArray(cloudSubAdmins) && Date.now() - lastSubAdminWriteAt >= 2000) {
+      db.subAdmins = cloudSubAdmins;
     }
   } catch (err) {
     console.warn('⚠️ Supabase refresh error:', err.message);
@@ -1220,6 +1231,7 @@ function normalizeDB(parsed) {
     if (!parsed.encryptedDocuments) parsed.encryptedDocuments = [];
     if (!parsed.documentSecurityLogs) parsed.documentSecurityLogs = [];
     if (!parsed.retakePermissions) parsed.retakePermissions = [];
+    if (!Array.isArray(parsed.subAdmins)) parsed.subAdmins = [];
     if (!parsed.schedule) parsed.schedule = DEFAULT_SCHEDULE;
     parsed.rounds = DEFAULT_ROUNDS;
     if (!parsed.publishedQuestions || parsed.publishedQuestions.length === 0) {
@@ -1275,7 +1287,7 @@ async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false
 }
 
 // Helper: Add Audit Log
-function addAuditLog(actor, action, targetType, targetId, details = {}) {
+function addAuditLog(actor, action, targetType, targetId, details = {}, { persist = true } = {}) {
   const db = readDB();
   const log = {
     id: `LOG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1287,7 +1299,9 @@ function addAuditLog(actor, action, targetType, targetId, details = {}) {
     timestamp: new Date().toISOString(),
   };
   db.auditLogs = [log, ...(db.auditLogs || [])].slice(0, 500); // retain last 500
-  writeDB(db);
+  if (persist) {
+    writeDB(db);
+  }
   return log;
 }
 
@@ -1462,7 +1476,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // Admin Login (POST /api/auth/login)
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { username, passcode } = req.body;
   const db = readDB();
 
@@ -1472,6 +1486,12 @@ app.post('/api/auth/login', (req, res) => {
 
   // Sub-admin login (email matches a sub-admin account)
   const loginName = String(username || '').trim().toLowerCase();
+  if (loginName && getSupabaseServerClient()) {
+    const cloudSubs = await getSubAdminsFromSupabase();
+    if (Array.isArray(cloudSubs)) {
+      db.subAdmins = cloudSubs;
+    }
+  }
   const subAdmin = loginName ? (db.subAdmins || []).find((x) => (x.email || '').toLowerCase() === loginName) : null;
   if (subAdmin) {
     if (subAdmin.isActive === false) {
@@ -1490,9 +1510,13 @@ app.post('/api/auth/login', (req, res) => {
       permissions: sanitizePermissions(subAdmin.permissions),
     };
     subAdmin.lastLoginAt = new Date().toISOString();
-    writeDB(db);
+    lastSubAdminWriteAt = Date.now();
+    addAuditLog(subUser.username, 'SUBADMIN_LOGIN', 'auth', subAdmin.id, {}, { persist: false });
+    await Promise.all([
+      syncSubAdminsToSupabase(db.subAdmins),
+      persistDB(db, { snapshotOnly: true }),
+    ]);
     const subToken = jwt.sign(subUser, JWT_SECRET, { expiresIn: '7d' });
-    addAuditLog(subUser.username, 'SUBADMIN_LOGIN', 'auth', subAdmin.id);
     return res.json({ success: true, token: subToken, user: subUser, adminEmail: subAdmin.email });
   }
 
@@ -1543,13 +1567,22 @@ app.get('/api/admin/me', requireAdmin, (req, res) => {
 });
 
 // List sub-admins
-app.get('/api/admin/subadmins', requireSuperAdmin, (req, res) => {
+app.get('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
   const db = readDB();
+  const hasSupabase = Boolean(getSupabaseServerClient());
+  if (hasSupabase) {
+    const cloudSubAdmins = await getSubAdminsFromSupabase();
+    if (Array.isArray(cloudSubAdmins)) {
+      db.subAdmins = cloudSubAdmins;
+      writeDB(db, { skipCloudSync: true });
+    }
+  }
   res.json({
     success: true,
     subAdmins: (db.subAdmins || []).map(publicSubAdmin),
     permissionCatalog: ADMIN_PERMISSIONS,
     defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
+    cloudConnected: hasSupabase,
   });
 });
 
@@ -1565,6 +1598,12 @@ app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
   if (cleanPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
 
   const db = readDB();
+  if (getSupabaseServerClient()) {
+    const cloudSubAdmins = await getSubAdminsFromSupabase();
+    if (Array.isArray(cloudSubAdmins)) {
+      db.subAdmins = cloudSubAdmins;
+    }
+  }
   const superEmail = (db.adminEmail || 'admin@comsats.edu.pk').toLowerCase();
   if (cleanEmail === superEmail || cleanEmail === 'admin') {
     return res.status(400).json({ error: 'This email belongs to the super admin.' });
@@ -1587,18 +1626,43 @@ app.post('/api/admin/subadmins', requireSuperAdmin, async (req, res) => {
     lastLoginAt: null,
   };
   db.subAdmins = [sub, ...(db.subAdmins || [])];
-  await persistDB(db);
-
+  lastSubAdminWriteAt = Date.now();
   addAuditLog(req.user.username, 'SUBADMIN_CREATED', 'security', sub.id, {
     email: sub.email,
     permissions: sub.permissions,
+  }, { persist: false });
+
+  const hasSupabase = Boolean(getSupabaseServerClient());
+  const [cloudSaved] = await Promise.all([
+    syncSubAdminsToSupabase(db.subAdmins),
+    persistDB(db),
+  ]);
+
+  let cloudWarning = null;
+  if (process.env.VERCEL && !hasSupabase) {
+    cloudWarning = 'Supabase environment variables (SUPABASE_URL / SUPABASE_KEY) are not configured on Vercel; sub-admin will not persist across serverless instances.';
+  } else if (hasSupabase && !cloudSaved) {
+    cloudWarning = 'Could not save sub-admin to Supabase cloud. Check SUPABASE_KEY and Supabase competition_settings permissions.';
+  }
+
+  res.json({
+    success: true,
+    subAdmin: publicSubAdmin(sub),
+    subAdmins: db.subAdmins.map(publicSubAdmin),
+    cloudSaved,
+    cloudWarning,
   });
-  res.json({ success: true, subAdmin: publicSubAdmin(sub) });
 });
 
 // Update a sub-admin (name, permissions, active flag, password)
 app.put('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
   const db = readDB();
+  if (getSupabaseServerClient()) {
+    const cloudSubAdmins = await getSubAdminsFromSupabase();
+    if (Array.isArray(cloudSubAdmins)) {
+      db.subAdmins = cloudSubAdmins;
+    }
+  }
   const sub = (db.subAdmins || []).find((x) => x.id === req.params.id);
   if (!sub) return res.status(404).json({ error: 'Sub-admin not found.' });
 
@@ -1624,21 +1688,47 @@ app.put('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
     changes.passwordReset = true;
   }
   sub.updatedAt = new Date().toISOString();
-  await persistDB(db);
+  lastSubAdminWriteAt = Date.now();
+  addAuditLog(req.user.username, 'SUBADMIN_UPDATED', 'security', sub.id, changes, { persist: false });
 
-  addAuditLog(req.user.username, 'SUBADMIN_UPDATED', 'security', sub.id, changes);
-  res.json({ success: true, subAdmin: publicSubAdmin(sub) });
+  const [cloudSaved] = await Promise.all([
+    syncSubAdminsToSupabase(db.subAdmins),
+    persistDB(db),
+  ]);
+
+  res.json({
+    success: true,
+    subAdmin: publicSubAdmin(sub),
+    subAdmins: db.subAdmins.map(publicSubAdmin),
+    cloudSaved,
+  });
 });
 
 // Delete a sub-admin
 app.delete('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
   const db = readDB();
+  if (getSupabaseServerClient()) {
+    const cloudSubAdmins = await getSubAdminsFromSupabase();
+    if (Array.isArray(cloudSubAdmins)) {
+      db.subAdmins = cloudSubAdmins;
+    }
+  }
   const sub = (db.subAdmins || []).find((x) => x.id === req.params.id);
   if (!sub) return res.status(404).json({ error: 'Sub-admin not found.' });
   db.subAdmins = (db.subAdmins || []).filter((x) => x.id !== req.params.id);
-  await persistDB(db);
-  addAuditLog(req.user.username, 'SUBADMIN_DELETED', 'security', sub.id, { email: sub.email });
-  res.json({ success: true });
+  lastSubAdminWriteAt = Date.now();
+  addAuditLog(req.user.username, 'SUBADMIN_DELETED', 'security', sub.id, { email: sub.email }, { persist: false });
+
+  const [cloudSaved] = await Promise.all([
+    syncSubAdminsToSupabase(db.subAdmins),
+    persistDB(db),
+  ]);
+
+  res.json({
+    success: true,
+    subAdmins: db.subAdmins.map(publicSubAdmin),
+    cloudSaved,
+  });
 });
 
 // Get Admin Profile (GET /api/admin/profile)

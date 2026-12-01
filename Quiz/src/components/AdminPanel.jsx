@@ -1574,9 +1574,11 @@ export default function AdminPanel({
           </button>
 
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm">
-              <Zap className="w-4 h-4" />
-            </div>
+            <img
+              src="/images/comsats-logo.jpg"
+              alt="COMSATS University Islamabad Logo"
+              className="w-9 h-9 rounded-full object-cover bg-white p-0.5 border border-slate-200 shadow-sm shrink-0"
+            />
             <div className="flex items-center gap-1.5">
               <span className="font-heading font-black text-sm sm:text-base tracking-tight text-blue-600">BATTLE</span>
               <span className={`font-heading font-black text-sm sm:text-base tracking-tight ${isDark ? 'text-white' : 'text-slate-900'}`}>OF BRAINS</span>

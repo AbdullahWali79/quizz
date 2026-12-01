@@ -229,6 +229,53 @@ export async function getScheduleFromSupabase() {
 }
 
 /**
+ * Sync sub-admins directly to Supabase competition_settings (key: 'sub_admins')
+ * Isolated from full-snapshot writes so unrelated serverless instances never overwrite sub-admins.
+ */
+export async function syncSubAdminsToSupabase(subAdmins) {
+  const client = getSupabaseServerClient();
+  if (!client || !Array.isArray(subAdmins)) return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'sub_admins',
+        value: { list: subAdmins },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Supabase sub_admins sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing sub_admins to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Read sub-admins directly from Supabase competition_settings (key: 'sub_admins')
+ */
+export async function getSubAdminsFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'sub_admins')
+      .maybeSingle();
+    if (!error && data && data.value && Array.isArray(data.value.list)) {
+      return data.value.list;
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load sub_admins from Supabase:', err.message);
+  }
+  return null;
+}
+
+/**
  * Sync an individual student participant directly to Supabase participants table
  */
 export async function syncParticipantToSupabase(participant) {
@@ -262,7 +309,7 @@ export async function loadDbFromSupabase() {
   if (!client) return null;
 
   try {
-    const [{ data, error }, { data: schedData }] = await Promise.all([
+    const [{ data, error }, { data: schedData }, { data: subAdminsData }] = await Promise.all([
       client
         .from('app_state_backup')
         .select('data')
@@ -273,12 +320,20 @@ export async function loadDbFromSupabase() {
         .select('value')
         .eq('key', 'schedule')
         .maybeSingle(),
+      client
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'sub_admins')
+        .maybeSingle(),
     ]);
 
     if (!error && data && data.data && typeof data.data === 'object') {
       const restored = data.data;
       if (schedData && schedData.value && typeof schedData.value === 'object') {
         restored.schedule = { ...(restored.schedule || {}), ...schedData.value };
+      }
+      if (subAdminsData && subAdminsData.value && Array.isArray(subAdminsData.value.list)) {
+        restored.subAdmins = subAdminsData.value.list;
       }
       console.log('✅ Loaded database state snapshot from Supabase cloud!');
       return restored;
