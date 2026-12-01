@@ -750,10 +750,11 @@ export const saveStoredQuestions = (questions) => {
 
 // 1. Download Blank/Sample Excel Template for Questions (General or Subject-Specific)
 export const downloadQuestionsTemplate = (targetSubject = '') => {
+  const cleanSubject = typeof targetSubject === 'string' ? targetSubject.trim() : '';
   let templateRows = [];
 
-  if (targetSubject && targetSubject.trim()) {
-    const sName = targetSubject.trim();
+  if (cleanSubject) {
+    const sName = cleanSubject;
     templateRows = [
       {
         'Subject': sName,
@@ -885,8 +886,8 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
     { wch: 15 }, // Difficulty
   ];
 
-  const safeSubjectName = targetSubject ? targetSubject.replace(/[^a-zA-Z0-9]/g, '_') : 'General';
-  const fileName = targetSubject 
+  const safeSubjectName = cleanSubject ? cleanSubject.replace(/[^a-zA-Z0-9]/g, '_') : 'General';
+  const fileName = cleanSubject 
     ? `${safeSubjectName}_Questions_Template.xlsx` 
     : 'BattleOfBrains_Questions_Template.xlsx';
 

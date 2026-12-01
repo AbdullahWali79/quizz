@@ -1199,13 +1199,15 @@ export default function AdminPanel({
   };
 
   const handleDownloadQuestionsTemplate = (targetSubject = '') => {
-    downloadQuestionsTemplate(targetSubject);
+    const cleanSubject = typeof targetSubject === 'string' ? targetSubject.trim() : '';
+    downloadQuestionsTemplate(cleanSubject);
   };
 
   const handleExportQuestionsExcel = (targetSubject = '') => {
-    if (targetSubject) {
+    const cleanSubject = typeof targetSubject === 'string' ? targetSubject.trim() : '';
+    if (cleanSubject) {
       const subjectQuestions = questions.filter(
-        (q) => (q.subject || '').trim().toLowerCase() === targetSubject.trim().toLowerCase()
+        (q) => (q.subject || '').trim().toLowerCase() === cleanSubject.toLowerCase()
       );
       exportQuestionsToExcel(subjectQuestions.length ? subjectQuestions : questions);
     } else {
@@ -3047,7 +3049,7 @@ export default function AdminPanel({
 
                 <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto shrink-0 justify-end">
                   <button
-                    onClick={handleDownloadQuestionsTemplate}
+                    onClick={() => handleDownloadQuestionsTemplate('')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-white dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-50 dark:hover:bg-blue-500/20 transition-all shadow-sm cursor-pointer"
                     title="Download pre-formatted Excel template (.xlsx)"
                   >
@@ -3283,7 +3285,7 @@ export default function AdminPanel({
                 <div className="flex flex-wrap items-center gap-2.5">
                   {/* Download Template */}
                   <button
-                    onClick={handleDownloadQuestionsTemplate}
+                    onClick={() => handleDownloadQuestionsTemplate('')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 transition-all shadow-sm cursor-pointer"
                     title="Download Excel Sheet Template"
                   >
@@ -3306,7 +3308,7 @@ export default function AdminPanel({
 
                   {/* Export Current Questions */}
                   <button
-                    onClick={handleExportQuestionsExcel}
+                    onClick={() => handleExportQuestionsExcel('')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shadow-sm cursor-pointer"
                     title="Export all questions to Excel"
                   >
@@ -3562,8 +3564,8 @@ export default function AdminPanel({
                   </div>
                   <div className="flex items-center justify-center gap-3 pt-2">
                     <button
-                      onClick={handleDownloadQuestionsTemplate}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20"
+                      onClick={() => handleDownloadQuestionsTemplate('')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
                       <span>Download Excel Template</span>
