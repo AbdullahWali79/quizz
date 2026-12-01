@@ -29,6 +29,7 @@ import {
   getQuizzesFromSupabase,
   syncAiProviderConfigToSupabase,
   getAiProviderConfigFromSupabase,
+  getSupabaseConfigStatus,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -1876,11 +1877,19 @@ app.get('/api/admin/me', requireAdmin, (req, res) => {
     defaultSubAdminPermissions: DEFAULT_SUBADMIN_PERMISSIONS,
     // On Vercel every server instance has its own temporary copy of the database. Without
     // Supabase cloud sync, changes (deletes, new questions, attempts) are lost or come back.
-    storage: {
-      cloudSync: Boolean(getSupabaseServerClient()),
-      serverless: Boolean(process.env.VERCEL),
-      changesPersist: Boolean(getSupabaseServerClient()) || !process.env.VERCEL,
-    },
+    storage: (() => {
+      const cfg = getSupabaseConfigStatus();
+      const cloudSync = Boolean(getSupabaseServerClient()) && !cfg.lastSyncError;
+      return {
+        cloudSync,
+        serverless: Boolean(process.env.VERCEL),
+        changesPersist: cloudSync || !process.env.VERCEL,
+        missing: cfg.missing,
+        serviceKeyIsPublicKey: cfg.serviceKeyIsPublicKey,
+        lastSyncError: cfg.lastSyncError,
+        lastSyncOkAt: cfg.lastSyncOkAt,
+      };
+    })(),
   });
 });
 

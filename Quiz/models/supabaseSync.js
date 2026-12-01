@@ -7,15 +7,56 @@ import { createClient } from '@supabase/supabase-js';
 // receive anon/public RLS policies. Only the server service role (which bypasses RLS) may access them.
 let supabaseClient = null;
 let warnedMissingSupabaseConfig = false;
+// Last error from a cloud write (message only, never data) — shown to admins
+let lastCloudSyncError = null;
+let lastCloudSyncOkAt = null;
+
+// The project URL is not secret, so the public VITE_ name is accepted as a fallback
+const readSupabaseUrl = () => String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+const readServiceRoleKey = () => String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+// A public (anon / publishable) key in the secret slot cannot write once RLS is locked down
+function keyLooksPublic(key) {
+  if (!key) return false;
+  if (key.startsWith('sb_publishable_')) return true;
+  if (key.startsWith('sb_secret_')) return false;
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+      return payload && payload.role && payload.role !== 'service_role';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// Why cloud sync is (not) working, without revealing any secret values
+export function getSupabaseConfigStatus() {
+  const url = readSupabaseUrl();
+  const key = readServiceRoleKey();
+  const missing = [];
+  if (!url) missing.push('SUPABASE_URL');
+  if (!key) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  return {
+    urlSet: Boolean(url),
+    serviceKeySet: Boolean(key),
+    serviceKeyIsPublicKey: keyLooksPublic(key),
+    missing,
+    lastSyncError: lastCloudSyncError,
+    lastSyncOkAt: lastCloudSyncOkAt,
+  };
+}
 
 export function getSupabaseServerClient() {
   if (supabaseClient) return supabaseClient;
-  const supabaseUrl = process.env.SUPABASE_URL || '';
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!supabaseUrl || !serviceRoleKey) {
+  const supabaseUrl = readSupabaseUrl();
+  const serviceRoleKey = readServiceRoleKey();
+  if (!supabaseUrl || !serviceRoleKey || keyLooksPublic(serviceRoleKey)) {
     if (!warnedMissingSupabaseConfig) {
       warnedMissingSupabaseConfig = true;
-      console.warn('⚠️ Supabase cloud sync disabled: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required on the server (anon/publishable keys are not permitted).');
+      console.warn('⚠️ Supabase cloud sync disabled: SUPABASE_URL and a service_role SUPABASE_SERVICE_ROLE_KEY are required on the server (anon/publishable keys are not permitted).');
     }
     return null;
   }
@@ -595,9 +636,15 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
           updated_at: updatedAtIso || new Date().toISOString()
         }, { onConflict: 'key' });
       if (snapErr) {
+        lastCloudSyncError = { message: String(snapErr.message || 'Snapshot write failed').slice(0, 300), at: new Date().toISOString() };
         console.warn('⚠️ Supabase snapshot upsert warning:', snapErr.message);
+      } else {
+        lastCloudSyncError = null;
+        lastCloudSyncOkAt = new Date().toISOString();
       }
-    } catch {}
+    } catch (err) {
+      lastCloudSyncError = { message: String(err?.message || 'Snapshot write failed').slice(0, 300), at: new Date().toISOString() };
+    }
 
     if (snapshotOnly) return;
 

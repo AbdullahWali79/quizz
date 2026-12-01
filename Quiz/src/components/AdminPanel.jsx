@@ -2849,9 +2849,21 @@ export default function AdminPanel({
                 The server has no cloud database connection (Supabase sync is off). Deleting or adding subjects,
                 questions, quizzes or students may look done, then come back or disappear on the next request.
               </div>
+              {Array.isArray(storageStatus.missing) && storageStatus.missing.length > 0 && (
+                <div className="font-semibold">Missing on the server: {storageStatus.missing.join(', ')}</div>
+              )}
+              {storageStatus.serviceKeyIsPublicKey && (
+                <div className="font-semibold">
+                  SUPABASE_SERVICE_ROLE_KEY contains the PUBLIC (publishable / anon) key. Use the SECRET key instead
+                  (starts with "sb_secret_", or the legacy "service_role" key).
+                </div>
+              )}
+              {storageStatus.lastSyncError && (
+                <div className="font-semibold">Last cloud save error: {storageStatus.lastSyncError.message}</div>
+              )}
               <div className="font-semibold">
-                Fix: in Vercel → Project → Settings → Environment Variables, set SUPABASE_URL and
-                SUPABASE_SERVICE_ROLE_KEY (the service_role key from Supabase → Project Settings → API), then redeploy.
+                Fix: in Vercel → Project → Settings → Environment Variables (Production), set SUPABASE_URL and
+                SUPABASE_SERVICE_ROLE_KEY (Supabase → Project Settings → API Keys → Secret key), then redeploy.
               </div>
             </div>
           )}
