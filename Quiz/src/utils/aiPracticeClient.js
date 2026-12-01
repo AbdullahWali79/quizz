@@ -1,3 +1,4 @@
+import { describeGeminiError } from './geminiErrors.js';
 /**
  * CLIENT-SIDE AI PRACTICE QUESTION GENERATOR & FALLBACK ENGINE
  * Battle of Brains 2026 - Educational Quiz System
@@ -635,7 +636,7 @@ Output strictly valid JSON:
   const fallback = clientGeneratePracticeQuestion({ subjectId, difficulty, questionType });
   return {
     ...fallback,
-    aiWarning: lastError ? `Gemini API key error (${lastError}) — using built-in practice engine.` : null
+    aiWarning: lastError ? `${describeGeminiError([lastError], cleanKey)} (Using the built-in practice questions for now.)` : null
   };
 }
 
@@ -790,11 +791,7 @@ Return ONLY strict valid JSON (no markdown fences):
     }
   }
 
-  const primaryErr = errors.find((m) => /has not been used in project|is disabled/i.test(m)) || errors[0] || 'Could not reach Gemini API.';
-  const helpSuffix = /aiplatform\.googleapis\.com|has not been used in project/i.test(primaryErr)
-    ? ' — Or paste a standard AIza... key from https://aistudio.google.com/apikey which needs no Google Cloud API setup.'
-    : '';
-  return { success: false, error: `AI generation failed: ${primaryErr}${helpSuffix}` };
+  return { success: false, error: `AI generation failed: ${describeGeminiError(errors, cleanKey)}` };
 }
 
 export function clientRecordPracticeQuizStats({ totalQuestions = 0, correctCount = 0 } = {}) {

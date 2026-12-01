@@ -5558,6 +5558,12 @@ export default function AdminPanel({
                       placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste provider API key...'}
                       className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
                     />
+                    {String(aiProviderForm.apiKey || '').trim().startsWith('AQ.') && (
+                      <p className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                        This is a Google Cloud key ("AQ."). It needs the Vertex AI API turned on (with billing) in its Cloud
+                        project. A key starting with "AIza" from aistudio.google.com/apikey works straight away.
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5 pt-2">

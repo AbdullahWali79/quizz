@@ -1,4 +1,5 @@
 import './utils/loadLocalEnv.js';
+import { describeGeminiError } from './src/utils/geminiErrors.js';
 import express from 'express';
 import cors from 'cors';
 import fs from 'fs';
@@ -9772,11 +9773,7 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
       const errData = await res.json().catch(() => ({}));
       errors.push(errData?.error?.message || `Gemini HTTP ${res.status}`);
     }
-    const primaryErr = errors.find((m) => /has not been used in project|is disabled/i.test(m)) || errors[0] || 'Gemini request failed.';
-    if (/aiplatform\.googleapis\.com|has not been used in project/i.test(primaryErr)) {
-      throw new Error(`${primaryErr} — Or paste a standard AIza... key from https://aistudio.google.com/apikey which needs no Google Cloud API setup.`);
-    }
-    throw new Error(primaryErr);
+    throw new Error(describeGeminiError(errors, cleanKey));
   }
 
   if (cleanProvider === 'openai') {

@@ -3163,6 +3163,16 @@ export default function StudentPortal({
                     )}
                   </form>
 
+                  {String(geminiKeyInput || studentGeminiKey || '').trim().startsWith('AQ.') && (
+                    <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-medium">
+                      This is a Google Cloud key (starts with "AQ."). It only works if the Vertex AI API is turned on (with billing)
+                      in its Google Cloud project. For a key that works straight away, create one starting with "AIza" at{' '}
+                      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="underline font-bold">
+                        aistudio.google.com/apikey
+                      </a>.
+                    </div>
+                  )}
+
                   {geminiKeyFeedback && (
                     <div className="px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-500 text-xs font-medium">
                       {geminiKeyFeedback}
