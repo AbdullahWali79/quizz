@@ -108,6 +108,10 @@ import {
   apiDeleteParticipant, 
   apiDeleteAllParticipants, 
   apiGetQuestions, 
+  apiCreateQuestion,
+  apiUpdateQuestion,
+  apiDeleteQuestion,
+  apiDeleteQuestions,
   apiSaveQuestions,
   apiGetProctorAlerts,
   apiAcknowledgeProctorAlert,
@@ -564,7 +568,23 @@ export default function AdminPanel({
   const [questions, setQuestions] = useState(() => getStoredQuestions());
   const [questionSearch, setQuestionSearch] = useState('');
   const [questionSubjectFilter, setQuestionSubjectFilter] = useState('All');
+  const [questionSetFilter, setQuestionSetFilter] = useState('All');
+  const [questionDifficultyFilter, setQuestionDifficultyFilter] = useState('All');
   const [questionRoundFilter, setQuestionRoundFilter] = useState('All');
+  const [questionViewMode, setQuestionViewMode] = useState('compact'); // 'compact' | 'detailed'
+  const [questionPage, setQuestionPage] = useState(1);
+  const [questionPageSize, setQuestionPageSize] = useState(25);
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState([]);
+  const [showVaultBannerDetails, setShowVaultBannerDetails] = useState(false);
+  const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
+  const [newSubjectForm, setNewSubjectForm] = useState({
+    name: '',
+    code: '',
+    difficulty: 'Moderate',
+    description: '',
+    topicsText: '',
+  });
+  const [subjectActionMsg, setSubjectActionMsg] = useState({ text: '', isError: false });
   const [isEditingQuestion, setIsEditingQuestion] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState(null);
   const [isUploadingQuestions, setIsUploadingQuestions] = useState(false);
@@ -648,11 +668,17 @@ export default function AdminPanel({
 
       // Central server sync for Question Bank
       apiGetQuestions().then((serverQuestions) => {
-        if (serverQuestions && Array.isArray(serverQuestions) && serverQuestions.length > 0) {
+        if (Array.isArray(serverQuestions)) {
           setQuestions(serverQuestions);
-          try {
-            localStorage.setItem('bob_questions_bank_v1', JSON.stringify(serverQuestions));
-          } catch {}
+          saveStoredQuestions(serverQuestions);
+        }
+      }).catch(() => {});
+
+      // Central server sync for Competition Subjects & Settings
+      apiGetCompetition().then((comp) => {
+        if (comp && Array.isArray(comp.subjects)) {
+          setSubjects(comp.subjects);
+          saveStoredSubjects(comp.subjects);
         }
       }).catch(() => {});
     }
@@ -1164,6 +1190,58 @@ export default function AdminPanel({
   };
 
   // Subject helpers
+  const persistSubjectsList = async (updatedSubjects, flashText = '') => {
+    setSubjects(updatedSubjects);
+    saveStoredSubjects(updatedSubjects);
+    try {
+      await apiSaveCompetition({ details, subjects: updatedSubjects, rounds, rules });
+    } catch {}
+    onDataUpdated && onDataUpdated({
+      details,
+      subjects: updatedSubjects,
+      rounds,
+      rules,
+      participants,
+    });
+    if (flashText) {
+      setSubjectActionMsg({ text: flashText, isError: false });
+      setTimeout(() => setSubjectActionMsg((m) => (m.text === flashText ? { text: '', isError: false } : m)), 4000);
+    }
+  };
+
+  const ensureSubjectsRegistered = async (candidateNames = []) => {
+    const cleanNames = [...new Set(
+      (candidateNames || [])
+        .map((n) => String(n || '').trim())
+        .filter(Boolean)
+    )];
+    if (cleanNames.length === 0) return [];
+    const existingKeys = new Set((subjects || []).map((s) => String(s?.name || '').trim().toLowerCase()));
+    const added = [];
+    cleanNames.forEach((name) => {
+      if (!existingKeys.has(name.toLowerCase())) {
+        existingKeys.add(name.toLowerCase());
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `subj_${Date.now()}`;
+        const codePrefix = name.split(/\s+/).filter(Boolean).slice(0, 3).map((w) => w[0]).join('').toUpperCase() || 'SUB';
+        added.push({
+          id: `${slug}_${Date.now().toString().slice(-3)}`,
+          code: `${codePrefix}-${100 + subjects.length + added.length + 1}`,
+          name,
+          icon: 'Code2',
+          difficulty: 'Moderate',
+          description: `Curated competition track for ${name} (Easy, Moderate & Advance questions).`,
+          topics: ['Fundamentals', 'Core Concepts', 'Applied Scenarios', 'Advanced Security & Architecture'],
+          isActive: true,
+        });
+      }
+    });
+    if (added.length > 0) {
+      const merged = [...(subjects || []), ...added];
+      await persistSubjectsList(merged);
+    }
+    return added;
+  };
+
   const updateSubject = (index, field, value) => {
     const updated = [...subjects];
     if (field === 'topics') {
@@ -1172,6 +1250,75 @@ export default function AdminPanel({
       updated[index][field] = value;
     }
     setSubjects(updated);
+  };
+
+  const openAddSubjectModal = () => {
+    setNewSubjectForm({
+      name: '',
+      code: '',
+      difficulty: 'Moderate',
+      description: '',
+      topicsText: '',
+    });
+    setShowAddSubjectModal(true);
+  };
+
+  const handleCreateSubject = async (e) => {
+    e.preventDefault();
+    const cleanName = newSubjectForm.name.trim();
+    if (!cleanName) return;
+    const duplicate = (subjects || []).some(
+      (s) => String(s.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      setSubjectActionMsg({ text: `Subject "${cleanName}" already exists.`, isError: true });
+      return;
+    }
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `subj_${Date.now()}`;
+    const autoCode = cleanName.split(/\s+/).filter(Boolean).slice(0, 3).map((w) => w[0]).join('').toUpperCase() || 'CS';
+    const newSubj = {
+      id: `${slug}_${Date.now().toString().slice(-4)}`,
+      code: newSubjectForm.code.trim() || `${autoCode}-${100 + (subjects || []).length + 1}`,
+      name: cleanName,
+      icon: 'Code2',
+      difficulty: newSubjectForm.difficulty || 'Moderate',
+      description: newSubjectForm.description.trim() || `Subject track for ${cleanName} across Easy, Moderate, and Advance levels.`,
+      topics: newSubjectForm.topicsText.trim()
+        ? newSubjectForm.topicsText.split(',').map((t) => t.trim()).filter(Boolean)
+        : ['Core Fundamentals', 'Intermediate Concepts', 'Advance Problem Solving'],
+      isActive: true,
+    };
+
+    const nextSubjects = [...(subjects || []), newSubj];
+    await persistSubjectsList(nextSubjects, `Subject "${cleanName}" added and saved!`);
+    setShowAddSubjectModal(false);
+    if (isEditingQuestion && editingQuestion) {
+      setEditingQuestion({ ...editingQuestion, subject: cleanName });
+    } else if (activeTab === 'questions') {
+      setQuestionSubjectFilter(cleanName);
+    }
+  };
+
+  const handleDeleteSubject = async (idx, subjectObj) => {
+    const sName = subjectObj?.name || 'this subject';
+    const qCount = questions.filter(
+      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() === sName.trim().toLowerCase()
+    ).length;
+    const msg = qCount > 0
+      ? `Delete subject "${sName}"? Note: its ${qCount} question(s) will remain in Question Bank unless you clear them separately.`
+      : `Delete subject "${sName}"?`;
+    if (!window.confirm(msg)) return;
+
+    const nextSubjects = subjects.filter((_, i) => i !== idx);
+    await persistSubjectsList(nextSubjects, `Subject "${sName}" removed.`);
+    if (questionSubjectFilter === sName) setQuestionSubjectFilter('All');
+  };
+
+  const handleClearAllSubjects = async () => {
+    if (!subjects.length) return;
+    if (!window.confirm(`Warning: Remove ALL ${subjects.length} subjects? You can add new custom subjects anytime.`)) return;
+    await persistSubjectsList([], 'All subjects cleared. Add your new subjects below.');
+    setQuestionSubjectFilter('All');
   };
 
   // Round helpers
@@ -1184,8 +1331,17 @@ export default function AdminPanel({
   // =========================================================================
   // Question Bank Actions & Excel File Handlers
   // =========================================================================
+  const matchesDifficultyFilter = (qDiff, filterVal) => {
+    if (!filterVal || filterVal === 'All') return true;
+    const d = String(qDiff || 'Moderate').trim().toLowerCase();
+    if (filterVal === 'Easy') return d === 'easy';
+    if (filterVal === 'Moderate') return d === 'moderate' || d === 'medium' || d === 'intermediate';
+    if (filterVal === 'Advance') return d === 'advance' || d === 'advanced' || d === 'hard';
+    return d === filterVal.toLowerCase();
+  };
+
   const emptyQuestion = {
-    subject: 'Data Structures & Algorithms',
+    subject: subjects[0]?.name || '',
     round: 'Round 1 (MCQs)',
     question: '',
     optionA: '',
@@ -1199,19 +1355,19 @@ export default function AdminPanel({
   };
 
   const handleDownloadQuestionsTemplate = (targetSubject = '') => {
-    const cleanSubject = typeof targetSubject === 'string' ? targetSubject.trim() : '';
+    const cleanSubject = typeof targetSubject === 'string' && targetSubject !== 'All' ? targetSubject.trim() : '';
     downloadQuestionsTemplate(cleanSubject);
   };
 
   const handleExportQuestionsExcel = (targetSubject = '') => {
-    const cleanSubject = typeof targetSubject === 'string' ? targetSubject.trim() : '';
+    const cleanSubject = typeof targetSubject === 'string' && targetSubject !== 'All' ? targetSubject.trim() : '';
     if (cleanSubject) {
       const subjectQuestions = questions.filter(
-        (q) => (q.subject || '').trim().toLowerCase() === cleanSubject.toLowerCase()
+        (q) => (q.subject || q.subjectName || '').trim().toLowerCase() === cleanSubject.toLowerCase()
       );
-      exportQuestionsToExcel(subjectQuestions.length ? subjectQuestions : questions);
+      exportQuestionsToExcel(subjectQuestions.length ? subjectQuestions : filteredQuestions);
     } else {
-      exportQuestionsToExcel(questions);
+      exportQuestionsToExcel(filteredQuestions.length && (questionDifficultyFilter !== 'All' || questionSearch.trim()) ? filteredQuestions : questions);
     }
   };
 
@@ -1219,16 +1375,19 @@ export default function AdminPanel({
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
+    const fallbackSub = typeof defaultSubject === 'string' && defaultSubject !== 'All'
+      ? defaultSubject
+      : (questionSubjectFilter !== 'All' ? questionSubjectFilter : '');
+
     setIsUploadingQuestions(true);
-    const subLabel = defaultSubject ? ` for "${defaultSubject}"` : '';
+    const subLabel = fallbackSub ? ` (default: "${fallbackSub}")` : '';
     setQuestionStatusMessage({ 
-      text: `Strict Security Ingestion: Encrypting with AES-256-GCM & calculating unique SHA-256 fingerprint for "${file.name}"${subLabel}...`, 
+      text: `Strict Security Ingestion: Encrypting with AES-256-GCM & importing "${file.name}"${subLabel}...`, 
       isError: false,
       isEncrypted: false 
     });
 
     try {
-      // 1-3. Strict Security: Automatically generate SHA-256 hash & encrypt with AES-256-GCM before storing
       let encryptedDocRecord = null;
       try {
         encryptedDocRecord = await apiUploadEncryptedDocument(file, {
@@ -1239,16 +1398,24 @@ export default function AdminPanel({
         console.warn('API vault upload note:', vaultErr);
       }
 
-      const parsed = await parseQuestionsFile(file, defaultSubject);
+      const parsed = await parseQuestionsFile(
+        file,
+        fallbackSub,
+        questionSetFilter !== 'All' ? questionSetFilter : ''
+      );
       const updatedList = [...parsed, ...questions];
       setQuestions(updatedList);
       saveStoredQuestions(updatedList);
+
+      // Auto-register any new subjects from Excel into Subjects catalog
+      await ensureSubjectsRegistered(parsed.map((q) => q.subject));
+
       try {
-        await apiSaveQuestions(updatedList);
+        await apiSaveQuestions(parsed);
       } catch {}
 
       setQuestionStatusMessage({ 
-        text: `Success! Imported ${parsed.length} questions${subLabel}. Document "${file.name}" ENCRYPTED with AES-256-GCM (SHA-256: ${encryptedDocRecord?.sha256Hash ? (encryptedDocRecord.sha256Hash.slice(0, 16) + '...') : 'Verified'}). Stored in Zero-Knowledge Vault. Admin preview & downloading strictly Disabled (403).`,
+        text: `Imported ${parsed.length} questions from "${file.name}". File encrypted with AES-256-GCM (SHA-256: ${encryptedDocRecord?.sha256Hash ? (encryptedDocRecord.sha256Hash.slice(0, 14) + '...') : 'Verified'}) in Zero-Knowledge Vault.`,
         isEncrypted: true,
         docName: file.name,
         sha256: encryptedDocRecord?.sha256Hash || '',
@@ -1256,7 +1423,7 @@ export default function AdminPanel({
         count: parsed.length, 
         isError: false 
       });
-      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 6000);
+      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 7000);
     } catch (err) {
       setQuestionStatusMessage({ 
         text: `Import failed: ${err.message || 'Invalid file format'}`, 
@@ -1309,17 +1476,32 @@ export default function AdminPanel({
     }
   };
 
-  const openAddQuestion = (defaultSubject = '') => {
+  const openAddQuestion = (defaultSubject = '', defaultDifficulty = '') => {
+    const activeFilterSub = questionSubjectFilter !== 'All' ? questionSubjectFilter : '';
+    const activeFilterDiff = questionDifficultyFilter !== 'All' ? questionDifficultyFilter : 'Moderate';
+    const activeFilterSet = questionSetFilter !== 'All' ? questionSetFilter : '';
     setEditingQuestion({
       ...emptyQuestion,
-      subject: defaultSubject || (subjects[0] ? subjects[0].name : 'Data Structures & Algorithms')
+      subject: defaultSubject || activeFilterSub || (subjects[0] ? subjects[0].name : ''),
+      questionSet: activeFilterSet,
+      topic: activeFilterSet,
+      difficulty: defaultDifficulty || activeFilterDiff || 'Moderate',
+      round: questionRoundFilter !== 'All' ? questionRoundFilter : 'Round 1 (MCQs)',
     });
     setIsEditingQuestion(true);
   };
 
   const openEditQuestion = (q) => {
+    const rawDiff = String(q.difficulty || 'Moderate').trim();
+    const normDiff = rawDiff.toLowerCase() === 'easy' ? 'Easy' : (rawDiff.toLowerCase() === 'advance' || rawDiff.toLowerCase() === 'advanced' || rawDiff.toLowerCase() === 'hard') ? 'Advance' : 'Moderate';
+    const qSet = String(q.questionSet || q.topic || '').trim();
     setEditingQuestion({
       ...q,
+      subject: q.subject || q.subjectName || (subjects[0]?.name || ''),
+      questionSet: qSet,
+      topic: qSet,
+      round: q.round || 'Round 1 (MCQs)',
+      difficulty: q.difficulty === 'Hard' ? 'Hard' : normDiff,
       optionA: q.optionA || (q.options && q.options[0]) || '',
       optionB: q.optionB || (q.options && q.options[1]) || '',
       optionC: q.optionC || (q.options && q.options[2]) || '',
@@ -1334,9 +1516,13 @@ export default function AdminPanel({
     setEditingQuestion(null);
   };
 
-  const handleSaveQuestion = async (e) => {
-    e.preventDefault();
-    if (!editingQuestion.question.trim()) return;
+  const saveQuestionRecord = async ({ keepOpenForNext = false } = {}) => {
+    if (!editingQuestion || !editingQuestion.question.trim()) return;
+    const chosenSubject = String(editingQuestion.subject || '').trim();
+    if (!chosenSubject) {
+      setQuestionStatusMessage({ text: 'Please select or add a subject before saving.', isError: true });
+      return;
+    }
 
     let correctIdx = 0;
     if (editingQuestion.correctOption === 'B') correctIdx = 1;
@@ -1350,35 +1536,79 @@ export default function AdminPanel({
       editingQuestion.optionD.trim() || 'Option D'
     ];
 
+    const roundStr = editingQuestion.round || 'Round 1 (MCQs)';
+    const roundNum = typeof roundStr === 'string' && roundStr.includes('2') ? 2 : typeof roundStr === 'string' && roundStr.includes('3') ? 3 : typeof roundStr === 'string' && roundStr.includes('4') ? 4 : 1;
+
+    const matchingSubj = (subjects || []).find((s) => String(s.name || '').trim().toLowerCase() === chosenSubject.toLowerCase());
+    const cleanSetTag = String(editingQuestion.questionSet || editingQuestion.topic || '').trim();
     const finalizedQ = {
       ...editingQuestion,
+      subject: chosenSubject,
+      subjectName: chosenSubject,
+      subjectId: matchingSubj?.id || editingQuestion.subjectId || chosenSubject.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+      questionSet: cleanSetTag,
+      topic: cleanSetTag,
       options: optList,
+      optionA: optList[0],
+      optionB: optList[1],
+      optionC: optList[2],
+      optionD: optList[3],
       correct: correctIdx,
-      roundNumber: typeof editingQuestion.round === 'string' && editingQuestion.round.includes('2') ? 2 : typeof editingQuestion.round === 'string' && editingQuestion.round.includes('3') ? 3 : typeof editingQuestion.round === 'string' && editingQuestion.round.includes('4') ? 4 : 1,
-      subjectName: editingQuestion.subject || 'General Computer Science',
+      correctOption: ['A', 'B', 'C', 'D'][correctIdx],
+      round: roundStr,
+      roundNumber: roundNum,
+      difficulty: editingQuestion.difficulty || 'Moderate',
       isActive: true
     };
 
+    await ensureSubjectsRegistered([chosenSubject]);
+
     let updated;
     if (editingQuestion.id) {
-      updated = questions.map((q) => q.id === editingQuestion.id ? finalizedQ : q);
+      let savedRecord = finalizedQ;
+      try {
+        const res = await apiUpdateQuestion(editingQuestion.id, finalizedQ);
+        if (res && res.success && res.question) savedRecord = { ...finalizedQ, ...res.question };
+      } catch {}
+      updated = questions.map((q) => (q.id === editingQuestion.id ? savedRecord : q));
     } else {
-      const newRecord = {
+      let newRecord = {
         ...finalizedQ,
         id: `Q-${Date.now().toString().slice(-4)}-${questions.length + 1}`
       };
+      try {
+        const res = await apiCreateQuestion(finalizedQ);
+        if (res && res.success && res.question) {
+          newRecord = { ...finalizedQ, ...res.question };
+        }
+      } catch {}
       updated = [newRecord, ...questions];
     }
 
     setQuestions(updated);
     saveStoredQuestions(updated);
-    try {
-      await apiSaveQuestions(updated);
-    } catch {}
 
-    closeQuestionModal();
-    setQuestionStatusMessage({ text: 'Question saved successfully in the database!', isError: false });
-    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    if (keepOpenForNext) {
+      setEditingQuestion({
+        ...emptyQuestion,
+        subject: chosenSubject,
+        questionSet: cleanSetTag,
+        topic: cleanSetTag,
+        round: roundStr,
+        difficulty: finalizedQ.difficulty,
+      });
+      setQuestionStatusMessage({ text: `Question added to "${chosenSubject}"! Ready for next question.`, isError: false });
+      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    } else {
+      closeQuestionModal();
+      setQuestionStatusMessage({ text: 'Question saved successfully in the database!', isError: false });
+      setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+    }
+  };
+
+  const handleSaveQuestion = async (e) => {
+    e.preventDefault();
+    await saveQuestionRecord({ keepOpenForNext: false });
   };
 
   const handleDeleteQuestion = async (id) => {
@@ -1386,9 +1616,52 @@ export default function AdminPanel({
     const updated = questions.filter((q) => q.id !== id);
     setQuestions(updated);
     saveStoredQuestions(updated);
+    setSelectedQuestionIds((prev) => prev.filter((x) => x !== id));
     try {
-      await apiSaveQuestions(updated);
+      const res = await apiDeleteQuestion(id);
+      if (!res || res.success === false) {
+        await apiSaveQuestions(updated, { replaceAll: true });
+      }
     } catch {}
+  };
+
+  const handleDeleteSelectedQuestions = async () => {
+    if (!selectedQuestionIds.length) return;
+    if (!window.confirm(`Delete ${selectedQuestionIds.length} selected question(s)?`)) return;
+    const idSet = new Set(selectedQuestionIds);
+    const updated = questions.filter((q) => !idSet.has(q.id));
+    setQuestions(updated);
+    saveStoredQuestions(updated);
+    setSelectedQuestionIds([]);
+    try {
+      if (updated.length === 0) {
+        await apiDeleteQuestions();
+      } else {
+        await apiSaveQuestions(updated, { replaceAll: true });
+      }
+    } catch {}
+    setQuestionStatusMessage({ text: `Removed ${idSet.size} selected question(s).`, isError: false });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
+  };
+
+  const handleDeleteSubjectQuestions = async (subjectName) => {
+    if (!subjectName || subjectName === 'All') return;
+    const count = questions.filter(
+      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() === subjectName.trim().toLowerCase()
+    ).length;
+    if (!count) return;
+    if (!window.confirm(`Delete all ${count} questions under "${subjectName}"?`)) return;
+    const updated = questions.filter(
+      (q) => String(q.subject || q.subjectName || '').trim().toLowerCase() !== subjectName.trim().toLowerCase()
+    );
+    setQuestions(updated);
+    saveStoredQuestions(updated);
+    setSelectedQuestionIds([]);
+    try {
+      await apiDeleteQuestions({ subject: subjectName });
+    } catch {}
+    setQuestionStatusMessage({ text: `Deleted ${count} questions from "${subjectName}".`, isError: false });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
   };
 
   const handleDeleteAllQuestions = async () => {
@@ -1396,25 +1669,122 @@ export default function AdminPanel({
     if (!window.confirm(`Warning: Are you sure you want to delete all ${questions.length} questions from the Question Bank?`)) return;
     setQuestions([]);
     saveStoredQuestions([]);
+    setSelectedQuestionIds([]);
     try {
-      await apiSaveQuestions([]);
+      await apiDeleteQuestions();
     } catch {}
+    setQuestionStatusMessage({ text: 'All questions cleared from Question Bank.', isError: false });
+    setTimeout(() => setQuestionStatusMessage({ text: '', isError: false }), 3500);
   };
 
-  // Filtered questions
-  const filteredQuestions = questions.filter((q) => {
+  // Unique subjects combining configured Subjects + any subject present in questions
+  const questionSubjectTabs = useMemo(() => {
+    const counts = new Map();
+    const canonicalNames = new Map();
+
+    (subjects || []).forEach((s) => {
+      const name = String(s?.name || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      canonicalNames.set(key, name);
+      if (!counts.has(key)) counts.set(key, { total: 0, easy: 0, moderate: 0, advance: 0 });
+    });
+
+    (questions || []).forEach((q) => {
+      const name = String(q?.subject || q?.subjectName || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (!canonicalNames.has(key)) canonicalNames.set(key, name);
+      const entry = counts.get(key) || { total: 0, easy: 0, moderate: 0, advance: 0 };
+      entry.total += 1;
+      if (matchesDifficultyFilter(q.difficulty, 'Easy')) entry.easy += 1;
+      else if (matchesDifficultyFilter(q.difficulty, 'Advance')) entry.advance += 1;
+      else entry.moderate += 1;
+      counts.set(key, entry);
+    });
+
+    return Array.from(canonicalNames.entries()).map(([key, name]) => ({
+      name,
+      ...(counts.get(key) || { total: 0, easy: 0, moderate: 0, advance: 0 }),
+    }));
+  }, [subjects, questions]);
+
+  // Available Set / Topic / Date tags for the currently selected Subject
+  const availableSetsForSubject = useMemo(() => {
+    const map = new Map();
+    (questions || []).forEach((q) => {
+      const qSubj = String(q.subject || q.subjectName || '').trim();
+      if (questionSubjectFilter !== 'All' && qSubj.toLowerCase() !== questionSubjectFilter.toLowerCase()) return;
+      const tag = String(q.questionSet || q.topic || '').trim();
+      if (!tag) return;
+      const key = tag.toLowerCase();
+      if (!map.has(key)) map.set(key, { name: tag, count: 0 });
+      map.get(key).count += 1;
+    });
+    return Array.from(map.values());
+  }, [questions, questionSubjectFilter]);
+
+  useEffect(() => {
+    setQuestionSetFilter('All');
+  }, [questionSubjectFilter]);
+
+  // Base list filtered by Subject + Set/Topic + Round + Search (used to compute live Difficulty chip counts)
+  const questionsMatchingSubjectAndSearch = useMemo(() => {
     const search = questionSearch.trim().toLowerCase();
-    const matchesSearch = !search || 
-      (q.question && q.question.toLowerCase().includes(search)) ||
-      (q.subject && q.subject.toLowerCase().includes(search)) ||
-      (q.explanation && q.explanation.toLowerCase().includes(search)) ||
-      (q.id && q.id.toLowerCase().includes(search));
+    return (questions || []).filter((q) => {
+      const qSubj = String(q.subject || q.subjectName || '').trim();
+      const qSet = String(q.questionSet || q.topic || '').trim();
+      const qRound = String(q.round || `Round ${q.roundNumber || 1}`).trim();
+      const matchesSearch = !search ||
+        (q.question && q.question.toLowerCase().includes(search)) ||
+        qSubj.toLowerCase().includes(search) ||
+        qSet.toLowerCase().includes(search) ||
+        (q.explanation && q.explanation.toLowerCase().includes(search)) ||
+        (q.id && q.id.toLowerCase().includes(search));
 
-    const matchesSub = questionSubjectFilter === 'All' || q.subject === questionSubjectFilter;
-    const matchesRound = questionRoundFilter === 'All' || q.round === questionRoundFilter;
+      const matchesSub = questionSubjectFilter === 'All' || qSubj.toLowerCase() === questionSubjectFilter.toLowerCase();
+      const matchesSet = questionSetFilter === 'All' || qSet.toLowerCase() === questionSetFilter.toLowerCase();
+      const matchesRound = questionRoundFilter === 'All' || qRound === questionRoundFilter || qRound.includes(questionRoundFilter);
+      return matchesSearch && matchesSub && matchesSet && matchesRound;
+    });
+  }, [questions, questionSearch, questionSubjectFilter, questionSetFilter, questionRoundFilter]);
 
-    return matchesSearch && matchesSub && matchesRound;
-  });
+  const difficultyCounts = useMemo(() => {
+    let easy = 0;
+    let moderate = 0;
+    let advance = 0;
+    questionsMatchingSubjectAndSearch.forEach((q) => {
+      if (matchesDifficultyFilter(q.difficulty, 'Easy')) easy += 1;
+      else if (matchesDifficultyFilter(q.difficulty, 'Advance')) advance += 1;
+      else moderate += 1;
+    });
+    return {
+      all: questionsMatchingSubjectAndSearch.length,
+      easy,
+      moderate,
+      advance,
+    };
+  }, [questionsMatchingSubjectAndSearch]);
+
+  // Filtered questions (Subject + Round + Search + Difficulty)
+  const filteredQuestions = useMemo(() => {
+    return questionsMatchingSubjectAndSearch.filter((q) =>
+      matchesDifficultyFilter(q.difficulty, questionDifficultyFilter)
+    );
+  }, [questionsMatchingSubjectAndSearch, questionDifficultyFilter]);
+
+  // Reset pagination & bulk selection when filters change
+  useEffect(() => {
+    setQuestionPage(1);
+    setSelectedQuestionIds([]);
+  }, [questionSearch, questionSubjectFilter, questionSetFilter, questionDifficultyFilter, questionRoundFilter, questionPageSize]);
+
+  const totalQuestionPages = Math.max(1, Math.ceil(filteredQuestions.length / questionPageSize));
+  const safeQuestionPage = Math.min(questionPage, totalQuestionPages);
+  const paginatedQuestions = useMemo(() => {
+    const start = (safeQuestionPage - 1) * questionPageSize;
+    return filteredQuestions.slice(start, start + questionPageSize);
+  }, [filteredQuestions, safeQuestionPage, questionPageSize]);
 
   // Calculate days remaining to event
   const calculateDaysLeft = () => {
@@ -1450,7 +1820,7 @@ export default function AdminPanel({
     { id: 'dashboard', group: 'Overview', label: 'Dashboard', icon: LayoutDashboard, badge: null },
     { id: 'schedule', group: 'Competition', label: 'Quizzes & Schedule', icon: CalendarClock, badge: null },
     { id: 'questions', group: 'Competition', label: 'Question Bank', icon: FileSpreadsheet, badge: `${(questions || []).length}` },
-    { id: 'subjects', group: 'Competition', label: 'CS Subjects', icon: BookOpen, badge: '7' },
+    { id: 'subjects', group: 'Competition', label: 'Subjects', icon: BookOpen, badge: `${(subjects || []).length}` },
     { id: 'teams', group: 'Competition', label: 'Teams Roster', icon: Users, badge: null },
     {
       id: 'registrations',
@@ -3008,258 +3378,303 @@ export default function AdminPanel({
               TAB 2: 7 CS CORE SUBJECTS
               ========================================================================= */}
           {activeTab === 'subjects' && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               
-              <div className={`pb-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+              <div className={`pb-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
                 <div>
                   <h1 className={`text-xl sm:text-2xl font-heading font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
                     <BookOpen className="w-6 h-6 text-indigo-500" />
-                    <span>7 CS Core Disciplines & Curriculum</span>
+                    <span>Subjects & Curriculum ({subjects.length})</span>
                   </h1>
-                  <p className={`text-xs sm:text-sm mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Edit course names, codes, difficulty tags, tested topics, and scope descriptions.
+                  <p className={`text-xs sm:text-sm mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Add custom subjects, edit syllabus details, or manage Easy / Moderate / Advance questions per subject.
                   </p>
                 </div>
 
-                <button
-                  onClick={handleSaveAll}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-heading font-bold text-xs shadow-md transition-all cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>Save Subjects</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openAddSubjectModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-heading font-bold text-xs shadow-md shadow-indigo-600/20 transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Subject</span>
+                  </button>
+
+                  {subjects.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAllSubjects}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-heading font-bold text-rose-500 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition-all cursor-pointer"
+                      title="Remove all subjects"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove All</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={handleSaveAll}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-heading font-bold text-xs shadow-md transition-all cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Save Subjects</span>
+                  </button>
+                </div>
               </div>
 
-              {/* EXCEL QUESTIONS TEMPLATE & IMPORT BANNER (REQUESTED BY USER) */}
-              <div className={`p-5 rounded-2xl border flex flex-col md:flex-row items-center justify-between gap-4 ${
+              {subjectActionMsg.text && (
+                <div className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                  subjectActionMsg.isError
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                }`}>
+                  {subjectActionMsg.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
+                  <span>{subjectActionMsg.text}</span>
+                </div>
+              )}
+
+              {/* Compact Excel Sheet Banner */}
+              <div className={`p-4 rounded-2xl border flex flex-col md:flex-row items-center justify-between gap-3 ${
                 isDark 
                   ? 'bg-gradient-to-r from-blue-950/40 via-indigo-950/30 to-purple-950/40 border-blue-500/30' 
                   : 'bg-blue-50/80 border-blue-200 shadow-sm'
               }`}>
-                <div className="flex items-start gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-blue-600/20 text-blue-500 border border-blue-500/30 flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
-                    <FileSpreadsheet className="w-6 h-6" />
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-blue-600/20 text-blue-500 border border-blue-500/30 flex items-center justify-center shrink-0">
+                    <FileSpreadsheet className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className={`text-sm sm:text-base font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                      Subjects Question Bank (Excel / CSV Spreadsheet)
+                    <h3 className={`text-sm font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      Subject-Wise Excel / CSV Bank
                     </h3>
+                    <p className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      Download template (Easy, Moderate, Advance), import filled sheet, and subjects auto-register automatically.
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto shrink-0 justify-end">
+                <div className="flex flex-wrap items-center gap-2 w-full md:w-auto shrink-0 justify-end">
                   <button
                     onClick={() => handleDownloadQuestionsTemplate('')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-white dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-50 dark:hover:bg-blue-500/20 transition-all shadow-sm cursor-pointer"
-                    title="Download pre-formatted Excel template (.xlsx)"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-white dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-50 dark:hover:bg-blue-500/20 transition-all shadow-sm cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Download Excel Template</span>
+                    <span>Template (.xlsx)</span>
                   </button>
 
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 border border-blue-500 transition-all shadow-md shadow-blue-600/20 cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 border border-blue-500 transition-all shadow-md shadow-blue-600/20 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Import Filled Excel</span>
-                    <input 
-                      type="file" 
-                      accept=".xlsx,.xls,.csv" 
-                      onChange={handleQuestionsImport} 
-                      className="hidden" 
-                    />
+                    <span>Import Excel</span>
+                    <input type="file" accept=".xlsx,.xls,.csv" onChange={handleQuestionsImport} className="hidden" />
                   </label>
 
                   <button
                     onClick={() => setActiveTab('questions')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-all cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-all cursor-pointer"
                   >
-                    <span>View Questions ({questions.length})</span>
+                    <span>Question Bank ({questions.length})</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              {/* Status Message if file imported */}
               {questionStatusMessage.text && (
-                <div className={`p-4 rounded-xl text-xs flex items-center gap-2.5 ${
+                <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
                   questionStatusMessage.isError 
-                    ? 'bg-rose-500/10 border border-rose-500/40 text-rose-600 font-bold' 
-                    : 'bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 font-bold'
+                    ? 'bg-rose-500/10 border border-rose-500/40 text-rose-500 font-bold' 
+                    : 'bg-emerald-500/10 border border-emerald-500/40 text-emerald-500 font-bold'
                 }`}>
                   <CheckCircle className="w-4 h-4 shrink-0" />
                   <span>{questionStatusMessage.text}</span>
                 </div>
               )}
 
-              {/* Responsive Grid of Subjects */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {subjects.map((s, idx) => {
-                  const subjectQuestions = questions.filter(
-                    (q) => (q.subject || '').trim().toLowerCase() === (s.name || '').trim().toLowerCase()
-                  );
+              {/* Empty state when admin removes all subjects */}
+              {subjects.length === 0 ? (
+                <div className={`p-10 text-center rounded-2xl border space-y-4 ${cardTheme}`}>
+                  <BookOpen className="w-12 h-12 mx-auto text-indigo-500 opacity-40" />
+                  <div>
+                    <h3 className={`text-base font-heading font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      No Subjects Configured Yet
+                    </h3>
+                    <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Add your custom subjects below or import an Excel sheet to automatically create subjects and questions.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={openAddSubjectModal}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-heading font-bold text-xs cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add First Subject</span>
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 cursor-pointer">
+                      <Upload className="w-4 h-4" />
+                      <span>Import Excel Sheet</span>
+                      <input type="file" accept=".xlsx,.xls,.csv" onChange={handleQuestionsImport} className="hidden" />
+                    </label>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {subjects.map((s, idx) => {
+                    const subjectQuestions = questions.filter(
+                      (q) => (q.subject || q.subjectName || '').trim().toLowerCase() === (s.name || '').trim().toLowerCase()
+                    );
+                    const easyCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Easy')).length;
+                    const modCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Moderate')).length;
+                    const advCount = subjectQuestions.filter((q) => matchesDifficultyFilter(q.difficulty, 'Advance')).length;
 
-                  return (
-                    <div key={s.id || idx} className={`p-5 rounded-2xl border space-y-4 hover:border-indigo-500/50 transition-colors ${cardTheme}`}>
-                      
-                      {/* Subject Card Header with Course Code and Direct Template Button */}
-                      <div className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                        <div className="flex items-center gap-2">
-                          <span className="w-6 h-6 rounded-lg bg-indigo-500/10 text-indigo-600 font-mono text-xs font-bold flex items-center justify-center border border-indigo-500/30">
-                            0{idx + 1}
-                          </span>
-                          <strong className={`text-sm font-heading font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>{s.name}</strong>
-                          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 border border-blue-500/20 font-bold">
-                            {s.code}
-                          </span>
-                        </div>
-
-                        {/* Excel Template Button on Header */}
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadQuestionsTemplate(s.name)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-heading font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all cursor-pointer shadow-sm"
-                          title={`Download Excel template for ${s.name}`}
-                        >
-                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                          <span>Template (.xlsx)</span>
-                          <Download className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="sm:col-span-1">
-                          <label className="block text-[11px] text-slate-500 font-bold mb-1">Subject Name</label>
-                          <input
-                            type="text"
-                            value={s.name}
-                            onChange={(e) => updateSubject(idx, 'name', e.target.value)}
-                            className={`w-full px-3 py-2 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] text-slate-500 font-bold mb-1">Course Code</label>
-                          <input
-                            type="text"
-                            value={s.code}
-                            onChange={(e) => updateSubject(idx, 'code', e.target.value)}
-                            className={`w-full px-3 py-2 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] text-slate-500 font-bold mb-1">Difficulty</label>
-                          <input
-                            type="text"
-                            value={s.difficulty}
-                            onChange={(e) => updateSubject(idx, 'difficulty', e.target.value)}
-                            className={`w-full px-3 py-2 rounded-xl border text-xs font-bold text-amber-500 focus:outline-none ${inputTheme}`}
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] text-slate-500 font-bold mb-1">Syllabus Overview</label>
-                        <input
-                          type="text"
-                          value={s.description}
-                          onChange={(e) => updateSubject(idx, 'description', e.target.value)}
-                          className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] text-slate-500 font-bold mb-1">Topics (comma separated)</label>
-                        <input
-                          type="text"
-                          value={Array.isArray(s.topics) ? s.topics.join(', ') : s.topics}
-                          onChange={(e) => updateSubject(idx, 'topics', e.target.value)}
-                          className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                        />
-                        
-                        {/* Topic Tags Preview */}
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          {(Array.isArray(s.topics) ? s.topics : (typeof s.topics === 'string' ? s.topics.split(',') : [])).map((tag, tIdx) => (
-                            <span key={tIdx} className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${
-                              isDark ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}>
-                              {tag.trim()}
+                    return (
+                      <div key={s.id || idx} className={`p-4 rounded-2xl border space-y-3 hover:border-indigo-500/50 transition-colors ${cardTheme}`}>
+                        <div className={`flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-lg bg-indigo-500/10 text-indigo-500 font-mono text-xs font-bold flex items-center justify-center border border-indigo-500/30 shrink-0">
+                              {String(idx + 1).padStart(2, '0')}
                             </span>
-                          ))}
+                            <strong className={`text-sm font-heading font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{s.name}</strong>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20 font-bold shrink-0">
+                              {s.code}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadQuestionsTemplate(s.name)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all cursor-pointer"
+                              title={`Download Excel template for ${s.name}`}
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Template</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSubject(idx, s)}
+                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                              title={`Delete ${s.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
 
-                      {/* Dedicated Subject Excel Template & Action Panel */}
-                      <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 ${
-                        isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-slate-50 border-slate-200'
-                      }`}>
-                        <div className="flex items-center gap-2">
-                          <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                          <span className="text-xs font-heading font-bold text-slate-700 dark:text-slate-300">
-                            Questions Bank:
-                          </span>
-                          <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-                            {subjectQuestions.length} Active
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {/* 1. Download Subject Template */}
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadQuestionsTemplate(s.name)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all cursor-pointer shadow-sm"
-                            title={`Download Excel template customized for ${s.name}`}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Template</span>
-                          </button>
-
-                          {/* 2. Import Excel for this Subject */}
-                          <label
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold text-blue-700 dark:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 transition-all cursor-pointer shadow-sm"
-                            title={`Import filled Excel / CSV questions for ${s.name}`}
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>Import Excel</span>
-                            <input 
-                              type="file" 
-                              accept=".xlsx,.xls,.csv" 
-                              onChange={(e) => handleQuestionsImport(e, s.name)} 
-                              className="hidden" 
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] text-slate-500 font-bold mb-1 uppercase">Subject Name</label>
+                            <input
+                              type="text"
+                              value={s.name}
+                              onChange={(e) => updateSubject(idx, 'name', e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
                             />
-                          </label>
+                          </div>
 
-                          {/* 3. Add Single Question */}
-                          <button
-                            type="button"
-                            onClick={() => openAddQuestion(s.name)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold text-purple-700 dark:text-purple-300 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 transition-all cursor-pointer shadow-sm"
-                            title={`Add a new question for ${s.name}`}
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>Add Q</span>
-                          </button>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 font-bold mb-1 uppercase">Course Code</label>
+                            <input
+                              type="text"
+                              value={s.code}
+                              onChange={(e) => updateSubject(idx, 'code', e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
+                            />
+                          </div>
 
-                          {/* 4. View Questions in Question Bank */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setQuestionSubjectFilter(s.name);
-                              setActiveTab('questions');
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-heading font-bold text-slate-700 dark:text-slate-300 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-all cursor-pointer shadow-sm"
-                            title={`View all questions for ${s.name}`}
-                          >
-                            <span>Manage</span>
-                            <ArrowRight className="w-3 h-3" />
-                          </button>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 font-bold mb-1 uppercase">Default Level</label>
+                            <select
+                              value={s.difficulty || 'Moderate'}
+                              onChange={(e) => updateSubject(idx, 'difficulty', e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
+                            >
+                              <option value="Easy">Easy</option>
+                              <option value="Moderate">Moderate</option>
+                              <option value="Advance">Advance</option>
+                              <option value="Hard">Hard</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] text-slate-500 font-bold mb-1 uppercase">Syllabus Overview</label>
+                            <input
+                              type="text"
+                              value={s.description || ''}
+                              onChange={(e) => updateSubject(idx, 'description', e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-500 font-bold mb-1 uppercase">Topics (comma separated)</label>
+                            <input
+                              type="text"
+                              value={Array.isArray(s.topics) ? s.topics.join(', ') : (s.topics || '')}
+                              onChange={(e) => updateSubject(idx, 'topics', e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Subject Question Counts + Quick Actions */}
+                        <div className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                          isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono font-bold">
+                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-500 border border-indigo-500/20">
+                              {subjectQuestions.length} Total
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500">E: {easyCount}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-500">M: {modCount}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500">Adv: {advCount}</span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <label
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold text-blue-600 dark:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 transition-all cursor-pointer"
+                              title={`Import Excel/CSV for ${s.name}`}
+                            >
+                              <Upload className="w-3 h-3" />
+                              <span>Import</span>
+                              <input
+                                type="file"
+                                accept=".xlsx,.xls,.csv"
+                                onChange={(e) => handleQuestionsImport(e, s.name)}
+                                className="hidden"
+                              />
+                            </label>
+
+                            <button
+                              type="button"
+                              onClick={() => openAddQuestion(s.name)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold text-purple-600 dark:text-purple-300 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 transition-all cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Add Q</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuestionSubjectFilter(s.name);
+                                setActiveTab('questions');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold text-slate-700 dark:text-slate-200 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-all cursor-pointer"
+                            >
+                              <span>Manage</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
                       </div>
-
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
 
             </div>
           )}
@@ -3268,60 +3683,75 @@ export default function AdminPanel({
               TAB: QUESTION BANK & EXCEL SHEET MANAGER (REQUESTED BY USER)
               ========================================================================= */}
           {activeTab === 'questions' && (
-            <div className="space-y-6">
-              
-              {/* Header with Title and Global Action Buttons */}
-              <div className={`pb-3 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
+            <div className="space-y-4">
+              {/* Top Header & Primary Action Toolbar */}
+              <div className={`pb-3 border-b flex flex-col xl:flex-row xl:items-center justify-between gap-3 ${isDark ? 'border-slate-800/80' : 'border-slate-200'}`}>
                 <div>
-                  <h1 className={`text-xl sm:text-2xl font-heading font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                    <FileSpreadsheet className="w-6 h-6 text-blue-500" />
-                    <span>Question Bank & Excel Spreadsheet Manager</span>
-                  </h1>
-                  <p className={`text-xs sm:text-sm mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Bulk import questions using Excel/CSV sheets, download templates, and edit questions directly.
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className={`text-lg sm:text-xl font-heading font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      <FileSpreadsheet className="w-5 h-5 text-blue-500" />
+                      <span>Question Bank</span>
+                    </h1>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-blue-500/15 text-blue-500 border border-blue-500/25">
+                      {questions.length} Questions
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-indigo-500/15 text-indigo-500 border border-indigo-500/25">
+                      {questionSubjectTabs.length} Subjects
+                    </span>
+                  </div>
+                  <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Filter by subject, topic/date set, & difficulty (Easy, Moderate, Advance), import Excel/CSV, or add questions manually.
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* Download Template */}
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => handleDownloadQuestionsTemplate('')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 transition-all shadow-sm cursor-pointer"
-                    title="Download Excel Sheet Template"
+                    type="button"
+                    onClick={openAddSubjectModal}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 transition-all cursor-pointer"
                   >
-                    <Download className="w-4 h-4" />
-                    <span>Download Excel Template</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Subject</span>
                   </button>
 
-                  {/* Import Excel */}
-                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 border border-blue-500 transition-all shadow-md shadow-blue-600/30 cursor-pointer">
-                    <Upload className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadQuestionsTemplate(questionSubjectFilter === 'All' ? '' : questionSubjectFilter)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 transition-all cursor-pointer"
+                    title={questionSubjectFilter === 'All' ? 'Download Excel Template (Easy, Moderate, Advance + Topic_Set)' : `Download Excel Template for ${questionSubjectFilter}`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{questionSubjectFilter === 'All' ? 'Template (.xlsx)' : `${questionSubjectFilter.slice(0, 14)}${questionSubjectFilter.length > 14 ? '…' : ''} Template`}</span>
+                  </button>
+
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 border border-blue-500 transition-all shadow-sm cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
                     <span>{isUploadingQuestions ? 'Importing...' : 'Import Excel / CSV'}</span>
-                    <input 
-                      type="file" 
-                      accept=".xlsx,.xls,.csv" 
-                      onChange={handleQuestionsImport} 
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={(e) => handleQuestionsImport(e, questionSubjectFilter === 'All' ? '' : questionSubjectFilter)}
                       disabled={isUploadingQuestions}
-                      className="hidden" 
+                      className="hidden"
                     />
                   </label>
 
-                  {/* Export Current Questions */}
                   <button
-                    onClick={() => handleExportQuestionsExcel('')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all shadow-sm cursor-pointer"
-                    title="Export all questions to Excel"
+                    type="button"
+                    onClick={() => handleExportQuestionsExcel(questionSubjectFilter === 'All' ? '' : questionSubjectFilter)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-heading font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all cursor-pointer"
+                    title="Export current view to Excel"
                   >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    <span>Export Excel</span>
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Export</span>
                   </button>
 
-                  {/* Add Question Manually */}
                   <button
-                    onClick={() => openAddQuestion()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-all cursor-pointer"
+                    type="button"
+                    onClick={() => openAddQuestion(questionSubjectFilter === 'All' ? '' : questionSubjectFilter, questionDifficultyFilter === 'All' ? 'Moderate' : questionDifficultyFilter)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-heading font-bold text-white bg-indigo-600 hover:bg-indigo-500 border border-indigo-500 shadow-sm transition-all cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-3.5 h-3.5" />
                     <span>Add Question</span>
                   </button>
                 </div>
@@ -3406,234 +3836,468 @@ export default function AdminPanel({
                 )
               )}
 
-              {/* STRICT DOCUMENT SECURITY BANNER FOR QUESTION BANK & SOLUTION TEMPLATES */}
-              <div className={`p-5 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                isDark ? 'bg-slate-900/80 border-slate-800 text-white' : 'bg-blue-50/60 border-blue-200 text-slate-900'
-              }`}>
-                <div className="flex items-start gap-3.5">
-                  <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0 shadow-inner">
-                    <Lock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                        AES-256-GCM Cryptography
-                      </span>
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        SHA-256 Tamper-Proof
-                      </span>
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                        Zero-Knowledge Admin Lockout
-                      </span>
+              {/* Status Message */}
+              {questionStatusMessage.text && (
+                questionStatusMessage.isEncrypted ? (
+                  <div className="p-3.5 rounded-xl border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <span>{questionStatusMessage.text}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('encryptedVault')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-600 dark:text-emerald-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>Open Vault</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
                     </div>
-                    <h3 className="text-sm font-heading font-black">
-                      Strict Document Security: Bank Solution & Question Bank Ingestion
-                    </h3>
-                    <p className={`text-xs mt-0.5 leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                      Whenever an admin uploads a Question Bank Template, Solution file, or exam document, it is automatically encrypted with <strong>AES-256-GCM</strong> and fingerprinted with <strong>SHA-256</strong>. Only encrypted ciphertext is stored; readable original files are wiped immediately. Admin preview, viewing, opening, reading, and downloading are completely disabled.
-                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+                    questionStatusMessage.isError 
+                      ? 'bg-rose-500/10 border border-rose-500/40 text-rose-500 font-bold' 
+                      : 'bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-bold'
+                  }`}>
+                    {questionStatusMessage.isError ? <AlertTriangle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
+                    <span>{questionStatusMessage.text}</span>
+                  </div>
+                )
+              )}
 
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-heading font-bold text-white bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 transition-all shadow-md cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Bank Solution Template</span>
-                    <input 
-                      type="file" 
-                      accept=".xlsx,.xls,.csv,.docx,.pdf,.txt,.zip" 
+              {/* Compact AES-256-GCM Security Bar */}
+              <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                isDark ? 'bg-slate-900/70 border-slate-800' : 'bg-blue-50/70 border-blue-200'
+              }`}>
+                <div className="flex items-center gap-2 text-xs">
+                  <Lock className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span className="font-heading font-bold">Zero-Knowledge Vault</span>
+                  <span className="hidden sm:inline text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500 border border-sky-500/25">AES-256-GCM</span>
+                  <span className="hidden md:inline text-[11px] text-slate-500 dark:text-slate-400">
+                    Uploaded sheets & solutions are encrypted & SHA-256 verified.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold text-white bg-sky-600 hover:bg-sky-500 cursor-pointer">
+                    <Upload className="w-3 h-3" />
+                    <span>Upload Solution</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.docx,.pdf,.txt,.zip"
                       onChange={handleDirectBankSolutionUpload}
                       disabled={isUploadingQuestions}
-                      className="hidden" 
+                      className="hidden"
                     />
                   </label>
-
                   <button
                     type="button"
                     onClick={() => setActiveTab('encryptedVault')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-sky-400 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-all cursor-pointer"
-                    title="Open Encrypted Vault Manager"
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      isDark ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-400' : 'bg-white hover:bg-slate-100 border-slate-300 text-sky-700'
+                    }`}
                   >
-                    <span>View Vault</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    Vault →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowVaultBannerDetails((v) => !v)}
+                    className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer px-1"
+                  >
+                    {showVaultBannerDetails ? 'Less' : 'Info'}
                   </button>
                 </div>
+                {showVaultBannerDetails && (
+                  <p className={`w-full text-[11px] pt-1.5 border-t ${isDark ? 'border-slate-800 text-slate-400' : 'border-blue-200 text-slate-600'}`}>
+                    Whenever an admin uploads a Question Bank Template, Solution file, or exam document, it is encrypted with <strong>AES-256-GCM</strong> and fingerprinted with <strong>SHA-256</strong>. Readable originals are wiped immediately.
+                  </p>
+                )}
               </div>
               
 
-              {/* Stats Overview */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div className={`p-4 rounded-2xl border ${cardTheme}`}>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Total Questions</span>
-                  <div className="text-2xl font-black font-heading text-blue-600 mt-1">{questions.length}</div>
-                  <span className="text-[10px] text-slate-400">In Active Question Bank</span>
-                </div>
-
-                <div className={`p-4 rounded-2xl border ${cardTheme}`}>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">CS Disciplines</span>
-                  <div className="text-2xl font-black font-heading text-indigo-600 mt-1">{subjects.length}</div>
-                  <span className="text-[10px] text-slate-400">Official Curriculum</span>
-                </div>
-
-                <div className={`p-4 rounded-2xl border ${cardTheme}`}>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Tournament Stages</span>
-                  <div className="text-2xl font-black font-heading text-amber-500 mt-1">{rounds.length}</div>
-                  <span className="text-[10px] text-slate-400">Rounds 1 through 4</span>
-                </div>
-
-                <div className={`p-4 rounded-2xl border ${cardTheme}`}>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Filtered View</span>
-                  <div className="text-2xl font-black font-heading text-emerald-600 mt-1">{filteredQuestions.length}</div>
-                  <span className="text-[10px] text-slate-400">Questions Displayed</span>
-                </div>
-              </div>
-
-              {/* Filters & Search Toolbar */}
-              <div className={`p-4 rounded-2xl border flex flex-col md:flex-row items-center justify-between gap-3 ${cardTheme}`}>
-                
-                {/* Search Input */}
-                <div className="relative w-full md:w-80">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={questionSearch}
-                    onChange={(e) => setQuestionSearch(e.target.value)}
-                    placeholder="Search question statement, options, or ID..."
-                    className={`w-full pl-9 pr-4 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
-                  />
-                  {questionSearch && (
-                    <button 
-                      onClick={() => setQuestionSearch('')} 
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+              {/* Subject-Wise Filter Bar + Set/Topic + Difficulty + Search */}
+              <div className={`p-3 rounded-2xl border space-y-2.5 ${cardTheme}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                    <Filter className="w-3.5 h-3.5 text-blue-500" />
+                    <span>Subject-Wise Filter</span>
+                  </span>
+                  {questionSubjectFilter !== 'All' && (
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSubjectQuestions(questionSubjectFilter)}
+                        className="text-[11px] font-bold text-rose-500 hover:text-rose-400 cursor-pointer flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear Subject Questions</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuestionSubjectFilter('All')}
+                        className="text-[11px] font-bold text-blue-500 hover:underline cursor-pointer"
+                      >
+                        Show All Subjects
+                      </button>
+                    </div>
                   )}
                 </div>
 
-                {/* Dropdowns */}
-                <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-                  {/* Subject filter */}
-                  <select
-                    value={questionSubjectFilter}
-                    onChange={(e) => setQuestionSubjectFilter(e.target.value)}
-                    className={`px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                {/* Subject Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setQuestionSubjectFilter('All')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-heading font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+                      questionSubjectFilter === 'All'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : isDark
+                          ? 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                    }`}
                   >
-                    <option value="All">All Subjects ({subjects.length})</option>
-                    {subjects.map((s, idx) => (
-                      <option key={s.id || idx} value={s.name}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                    <span>All Subjects</span>
+                    <span className={`text-[10px] font-mono px-1.5 rounded-full ${
+                      questionSubjectFilter === 'All' ? 'bg-white/20 text-white' : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                    }`}>
+                      {questions.length}
+                    </span>
+                  </button>
 
-                  {/* Round filter */}
-                  <select
-                    value={questionRoundFilter}
-                    onChange={(e) => setQuestionRoundFilter(e.target.value)}
-                    className={`px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                  {questionSubjectTabs.map((sub) => {
+                    const active = questionSubjectFilter.toLowerCase() === sub.name.toLowerCase();
+                    return (
+                      <button
+                        key={sub.name}
+                        type="button"
+                        onClick={() => setQuestionSubjectFilter(sub.name)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-heading font-bold transition-all cursor-pointer flex items-center gap-1.5 border ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : isDark
+                              ? 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <span>{sub.name}</span>
+                        <span className={`text-[10px] font-mono px-1.5 rounded-full ${
+                          active ? 'bg-white/20 text-white' : 'bg-blue-500/10 text-blue-500'
+                        }`}>
+                          {sub.total}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={openAddSubjectModal}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-heading font-bold border border-dashed transition-all cursor-pointer flex items-center gap-1 ${
+                      isDark ? 'border-slate-700 text-indigo-400 hover:border-indigo-500' : 'border-slate-300 text-indigo-600 hover:border-indigo-500'
+                    }`}
                   >
-                    <option value="All">All Questions (7 Core CS Subjects)</option>
-                    <option value="Round 1 (MCQs)">Combined Championship Quiz</option>
-                  </select>
-
-                  {questions.length > 0 && (
-                    <button
-                      onClick={handleDeleteAllQuestions}
-                      className="text-xs text-rose-500 hover:text-rose-600 font-bold px-2 py-1 rounded transition-colors cursor-pointer"
-                      title="Clear all questions"
-                    >
-                      Clear All
-                    </button>
-                  )}
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Subject</span>
+                  </button>
                 </div>
 
+                {/* Search + Topic/Set + Difficulty Pills + Round + View Mode */}
+                <div className={`pt-2.5 border-t flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <div className="flex flex-wrap items-center gap-2 flex-1">
+                    <div className="relative w-full sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={questionSearch}
+                        onChange={(e) => setQuestionSearch(e.target.value)}
+                        placeholder="Search statement, topic, ID..."
+                        className={`w-full pl-8 pr-7 py-1.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                      />
+                      {questionSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setQuestionSearch('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      value={questionSetFilter}
+                      onChange={(e) => setQuestionSetFilter(e.target.value)}
+                      className={`px-2.5 py-1.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                      title="Filter by Quiz Set / Topic / Date"
+                    >
+                      <option value="All">All Sets / Topics ({availableSetsForSubject.length})</option>
+                      {availableSetsForSubject.map((st) => (
+                        <option key={st.name} value={st.name}>
+                          {st.name} ({st.count})
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className={`inline-flex items-center p-0.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
+                      {[
+                        { key: 'All', label: 'All', count: difficultyCounts.all, activeCls: 'bg-slate-700 text-white' },
+                        { key: 'Easy', label: 'Easy', count: difficultyCounts.easy, activeCls: 'bg-emerald-600 text-white' },
+                        { key: 'Moderate', label: 'Moderate', count: difficultyCounts.moderate, activeCls: 'bg-sky-600 text-white' },
+                        { key: 'Advance', label: 'Advance', count: difficultyCounts.advance, activeCls: 'bg-rose-600 text-white' },
+                      ].map((lvl) => {
+                        const isSelected = questionDifficultyFilter === lvl.key;
+                        return (
+                          <button
+                            key={lvl.key}
+                            type="button"
+                            onClick={() => setQuestionDifficultyFilter(lvl.key)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-heading font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                              isSelected ? lvl.activeCls : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <span>{lvl.label}</span>
+                            <span className={`font-mono text-[10px] ${isSelected ? 'opacity-90' : 'opacity-65'}`}>({lvl.count})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <select
+                      value={questionRoundFilter}
+                      onChange={(e) => setQuestionRoundFilter(e.target.value)}
+                      className={`px-2.5 py-1.5 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                    >
+                      <option value="All">All Rounds</option>
+                      <option value="Round 1">Round 1 (MCQs)</option>
+                      <option value="Round 2">Round 2 (Core Concepts)</option>
+                      <option value="Round 3">Round 3 (Rapid Fire)</option>
+                      <option value="Round 4">Round 4 (Buzzer Round)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className={`inline-flex items-center p-0.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
+                      <button
+                        type="button"
+                        onClick={() => setQuestionViewMode('compact')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          questionViewMode === 'compact' ? 'bg-blue-600 text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        Compact
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuestionViewMode('detailed')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          questionViewMode === 'detailed' ? 'bg-blue-600 text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        Detailed
+                      </button>
+                    </div>
+
+                    {selectedQuestionIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteSelectedQuestions}
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete ({selectedQuestionIds.length})</span>
+                      </button>
+                    )}
+
+                    {questions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteAllQuestions}
+                        className="text-[11px] text-rose-500 hover:text-rose-400 font-bold px-2 py-1 rounded hover:bg-rose-500/10 transition-colors cursor-pointer"
+                        title="Clear all questions from Question Bank"
+                      >
+                        Clear All ({questions.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* Questions List */}
+              {/* Questions List / Empty State */}
               {filteredQuestions.length === 0 ? (
-                <div className={`p-12 text-center rounded-2xl border space-y-4 ${cardTheme}`}>
-                  <FileSpreadsheet className="w-12 h-12 mx-auto text-blue-500 opacity-40" />
+                <div className={`p-10 text-center rounded-2xl border space-y-3 ${cardTheme}`}>
+                  <FileSpreadsheet className="w-11 h-11 mx-auto text-blue-500 opacity-40" />
                   <div>
                     <h3 className={`text-base font-heading font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
                       No questions found matching your filter
                     </h3>
                     <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      Excel template download karein aur questions import karein, ya naya question add karein.
+                      {questionSubjectFilter !== 'All'
+                        ? `Add Easy, Moderate, or Advance questions to "${questionSubjectFilter}" manually or import via Excel.`
+                        : 'Download the Excel template, import questions, or add a new subject and question manually.'}
                     </p>
                   </div>
-                  <div className="flex items-center justify-center gap-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                     <button
-                      onClick={() => handleDownloadQuestionsTemplate('')}
+                      type="button"
+                      onClick={() => openAddQuestion(questionSubjectFilter === 'All' ? '' : questionSubjectFilter, questionDifficultyFilter === 'All' ? 'Moderate' : questionDifficultyFilter)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-white bg-indigo-600 hover:bg-indigo-500 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add Question</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadQuestionsTemplate(questionSubjectFilter === 'All' ? '' : questionSubjectFilter)}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-blue-600 bg-blue-500/10 border border-blue-500/30 hover:bg-blue-500/20 cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Download Excel Template</span>
+                      <span>Download Template</span>
                     </button>
-
                     <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-heading font-bold text-white bg-blue-600 hover:bg-blue-500 cursor-pointer">
                       <Upload className="w-4 h-4" />
-                      <span>Import Excel Sheet</span>
-                      <input type="file" accept=".xlsx,.xls,.csv" onChange={handleQuestionsImport} className="hidden" />
+                      <span>Import Excel / CSV</span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={(e) => handleQuestionsImport(e, questionSubjectFilter === 'All' ? '' : questionSubjectFilter)}
+                        className="hidden"
+                      />
                     </label>
                   </div>
                 </div>
               ) : (
-                <div className="space-y-4">
-                  {filteredQuestions.map((q, idx) => {
+                <div className="space-y-2">
+                  {/* List Sub-header: Select Page + Pagination Summary */}
+                  <div className={`px-3.5 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${cardTheme}`}>
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={paginatedQuestions.length > 0 && paginatedQuestions.every((q) => selectedQuestionIds.includes(q.id))}
+                        onChange={(e) => {
+                          const pageIds = paginatedQuestions.map((q) => q.id).filter(Boolean);
+                          if (e.target.checked) {
+                            setSelectedQuestionIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+                          } else {
+                            setSelectedQuestionIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+                          }
+                        }}
+                        className="w-3.5 h-3.5 accent-blue-600"
+                      />
+                      <span>
+                        Showing {(safeQuestionPage - 1) * questionPageSize + 1}–{Math.min(safeQuestionPage * questionPageSize, filteredQuestions.length)} of <strong>{filteredQuestions.length}</strong>
+                      </span>
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={questionPageSize}
+                        onChange={(e) => setQuestionPageSize(Number(e.target.value))}
+                        className={`px-2 py-1 rounded-lg border text-[11px] focus:outline-none ${inputTheme}`}
+                      >
+                        <option value={25}>25 / page</option>
+                        <option value={50}>50 / page</option>
+                        <option value={100}>100 / page</option>
+                      </select>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safeQuestionPage <= 1}
+                          onClick={() => setQuestionPage((p) => Math.max(1, p - 1))}
+                          className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="font-mono text-[11px] px-1.5">
+                          {safeQuestionPage} / {totalQuestionPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeQuestionPage >= totalQuestionPages}
+                          onClick={() => setQuestionPage((p) => Math.min(totalQuestionPages, p + 1))}
+                          className="p-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Question Cards (Compact or Detailed) */}
+                  {paginatedQuestions.map((q, idx) => {
+                    const globalIdx = (safeQuestionPage - 1) * questionPageSize + idx + 1;
                     const optA = q.optionA || (q.options && q.options[0]) || '';
                     const optB = q.optionB || (q.options && q.options[1]) || '';
                     const optC = q.optionC || (q.options && q.options[2]) || '';
                     const optD = q.optionD || (q.options && q.options[3]) || '';
                     const correctLetter = q.correctOption || (typeof q.correct === 'number' ? ['A', 'B', 'C', 'D'][q.correct] : 'A');
+                    const displaySubject = q.subject || q.subjectName || 'Unassigned';
+                    const displaySet = q.questionSet || q.topic || '';
+                    const displayRound = q.round || `Round ${q.roundNumber || 1}`;
+                    const displayDiff = q.difficulty || 'Moderate';
+                    const isChecked = selectedQuestionIds.includes(q.id);
+
+                    const diffBadgeCls = matchesDifficultyFilter(displayDiff, 'Advance')
+                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                      : matchesDifficultyFilter(displayDiff, 'Easy')
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30';
 
                     return (
-                      <div 
-                        key={q.id || idx} 
-                        className={`p-5 rounded-2xl border transition-all hover:border-blue-500/40 space-y-4 ${cardTheme}`}
+                      <div
+                        key={q.id || globalIdx}
+                        className={`rounded-xl border transition-all hover:border-blue-500/40 ${
+                          questionViewMode === 'compact' ? 'p-3 sm:px-4 sm:py-2.5 space-y-2' : 'p-4 sm:p-5 space-y-3'
+                        } ${cardTheme}`}
                       >
-                        {/* Header Badges & Actions */}
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800/80">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 border border-blue-500/20">
-                              {q.id || `Q-${idx + 1}`}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (!q.id) return;
+                                setSelectedQuestionIds((prev) =>
+                                  e.target.checked ? [...prev, q.id] : prev.filter((x) => x !== q.id)
+                                );
+                              }}
+                              className="w-3.5 h-3.5 accent-blue-600 mr-0.5"
+                            />
+                            <span className="font-mono text-[11px] font-bold text-slate-400">#{globalIdx}</span>
+                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                              {q.id || `Q-${globalIdx}`}
                             </span>
-
-                            <span className="text-xs font-heading font-bold px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-                              {q.subject}
+                            <span className="text-[11px] font-heading font-bold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25">
+                              {displaySubject}
                             </span>
-
-                            <span className="text-xs font-heading font-medium px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                              {q.round}
-                            </span>
-
-                            {q.difficulty && (
-                              <span className={`text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded ${
-                                q.difficulty === 'Hard' 
-                                  ? 'bg-rose-500/10 text-rose-600 border border-rose-500/20' 
-                                  : q.difficulty === 'Easy' 
-                                    ? 'bg-emerald-500/10 text-emerald-600 border border-emerald-500/20'
-                                    : 'bg-blue-500/10 text-blue-600 border border-blue-500/20'
-                              }`}>
-                                {q.difficulty}
+                            {displaySet && (
+                              <span className="text-[11px] font-heading font-bold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-600 dark:text-purple-300 border border-purple-500/25">
+                                {displaySet}
                               </span>
                             )}
+                            <span className="text-[11px] font-heading font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/25">
+                              {displayRound}
+                            </span>
+                            <span className={`text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded border ${diffBadgeCls}`}>
+                              {displayDiff}
+                            </span>
                           </div>
 
-                          {/* Edit & Delete Buttons */}
-                          <div className="flex items-center gap-2 self-end sm:self-auto">
+                          <div className="flex items-center gap-1.5">
                             <button
+                              type="button"
                               onClick={() => openEditQuestion(q)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-heading font-semibold text-blue-600 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/20 transition-all cursor-pointer"
-                              title="Edit this question"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-heading font-semibold text-blue-600 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/20 transition-all cursor-pointer"
+                              title="Edit question"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              <Pencil className="w-3 h-3" />
                               <span>Edit</span>
                             </button>
-
                             <button
+                              type="button"
                               onClick={() => handleDeleteQuestion(q.id)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-heading font-semibold text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-all cursor-pointer"
+                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 transition-all cursor-pointer"
                               title="Delete question"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -3641,13 +4305,15 @@ export default function AdminPanel({
                           </div>
                         </div>
 
-                        {/* Question Text */}
-                        <div className="text-sm sm:text-base font-heading font-bold text-slate-900 dark:text-white leading-relaxed">
+                        <div className={`font-heading font-bold text-slate-900 dark:text-white ${
+                          questionViewMode === 'compact' ? 'text-xs sm:text-sm leading-snug' : 'text-sm sm:text-base leading-relaxed'
+                        }`}>
                           {q.question}
                         </div>
 
-                        {/* 4 Options Grid with Correct Answer Highlighted */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div className={`grid gap-1.5 ${
+                          questionViewMode === 'compact' ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4' : 'grid-cols-1 sm:grid-cols-2 gap-2.5'
+                        }`}>
                           {[
                             { letter: 'A', text: optA },
                             { letter: 'B', text: optB },
@@ -3658,56 +4324,78 @@ export default function AdminPanel({
                             return (
                               <div
                                 key={opt.letter}
-                                className={`p-3 rounded-xl border flex items-center justify-between text-xs transition-colors ${
-                                  isCorrect 
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200 font-bold shadow-sm' 
-                                    : isDark 
-                                      ? 'bg-slate-950/50 border-slate-800 text-slate-300' 
+                                className={`rounded-lg border flex items-center justify-between gap-1.5 text-[11px] ${
+                                  questionViewMode === 'compact' ? 'px-2.5 py-1.5' : 'p-2.5 text-xs'
+                                } ${
+                                  isCorrect
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400/60 dark:border-emerald-500/50 text-emerald-900 dark:text-emerald-200 font-bold'
+                                    : isDark
+                                      ? 'bg-slate-950/50 border-slate-800 text-slate-300'
                                       : 'bg-slate-50 border-slate-200 text-slate-700'
                                 }`}
                               >
-                                <div className="flex items-center gap-2.5">
-                                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-mono font-bold ${
-                                    isCorrect 
-                                      ? 'bg-emerald-600 text-white' 
-                                      : isDark 
-                                        ? 'bg-slate-800 text-slate-400' 
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-mono font-bold shrink-0 ${
+                                    isCorrect
+                                      ? 'bg-emerald-600 text-white'
+                                      : isDark
+                                        ? 'bg-slate-800 text-slate-400'
                                         : 'bg-slate-200 text-slate-700'
                                   }`}>
                                     {opt.letter}
                                   </span>
-                                  <span>{opt.text}</span>
-                                </div>
-
-                                {isCorrect && (
-                                  <span className="text-[10px] font-mono uppercase bg-emerald-600/20 text-emerald-600 px-2 py-0.5 rounded font-bold border border-emerald-500/30 flex items-center gap-1">
-                                    <Check className="w-3 h-3" />
-                                    <span>Correct</span>
+                                  <span className={questionViewMode === 'compact' ? 'truncate' : ''} title={opt.text}>
+                                    {opt.text}
                                   </span>
-                                )}
+                                </div>
+                                {isCorrect && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
                               </div>
                             );
                           })}
                         </div>
 
-                        {/* Explanation Box */}
                         {q.explanation && (
-                          <div className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
-                            isDark 
-                              ? 'bg-slate-950/60 border-slate-800 text-slate-400' 
-                              : 'bg-slate-50 border-slate-200 text-slate-600'
+                          <div className={`text-[11px] flex items-start gap-1.5 ${
+                            questionViewMode === 'compact'
+                              ? 'text-slate-500 dark:text-slate-400 pt-0.5'
+                              : `p-2.5 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800 text-slate-400' : 'bg-slate-50 border-slate-200 text-slate-600'}`
                           }`}>
-                            <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                            <div>
-                              <strong className="text-slate-800 dark:text-slate-200 font-bold">Explanation: </strong>
-                              <span>{q.explanation}</span>
-                            </div>
+                            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                            <span>
+                              <strong className="text-slate-700 dark:text-slate-200">Explanation: </strong>
+                              {q.explanation}
+                            </span>
                           </div>
                         )}
-
                       </div>
                     );
                   })}
+
+                  {totalQuestionPages > 1 && (
+                    <div className={`px-4 py-2.5 rounded-xl border flex items-center justify-between text-xs ${cardTheme}`}>
+                      <span className="text-slate-500">
+                        Page {safeQuestionPage} of {totalQuestionPages} ({filteredQuestions.length} filtered questions)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeQuestionPage <= 1}
+                          onClick={() => setQuestionPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer font-semibold"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeQuestionPage >= totalQuestionPages}
+                          onClick={() => setQuestionPage((p) => Math.min(totalQuestionPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer font-semibold"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -4356,18 +5044,31 @@ export default function AdminPanel({
             <form onSubmit={handleSaveQuestion} className="space-y-4">
               
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Subject Selector */}
+                {/* Subject Selector with quick New Subject button */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 mb-1">Subject Discipline</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-500">Subject</label>
+                    <button
+                      type="button"
+                      onClick={openAddSubjectModal}
+                      className="text-[11px] font-bold text-indigo-500 hover:text-indigo-400 cursor-pointer"
+                    >
+                      + New Subject
+                    </button>
+                  </div>
                   <select
                     value={editingQuestion.subject}
                     onChange={(e) => setEditingQuestion({ ...editingQuestion, subject: e.target.value })}
                     className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                     required
                   >
+                    <option value="">-- Select Subject --</option>
                     {subjects.map((s, idx) => (
                       <option key={s.id || idx} value={s.name}>{s.name}</option>
                     ))}
+                    {editingQuestion.subject && !subjects.some((s) => s.name === editingQuestion.subject) && (
+                      <option value={editingQuestion.subject}>{editingQuestion.subject}</option>
+                    )}
                   </select>
                 </div>
 
@@ -4380,7 +5081,10 @@ export default function AdminPanel({
                     className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                     required
                   >
-                    <option value="Round 1 (MCQs)">Combined Championship Quiz (All 7 CS Subjects)</option>
+                    <option value="Round 1 (MCQs)">Round 1 (MCQs)</option>
+                    <option value="Round 2 (Core Concepts)">Round 2 (Core Concepts)</option>
+                    <option value="Round 3 (Rapid Fire)">Round 3 (Rapid Fire)</option>
+                    <option value="Round 4 (Buzzer Round)">Round 4 (Buzzer Round)</option>
                   </select>
                 </div>
 
@@ -4394,9 +5098,42 @@ export default function AdminPanel({
                   >
                     <option value="Easy">Easy</option>
                     <option value="Moderate">Moderate</option>
-                    <option value="Hard">Hard</option>
+                    <option value="Advance">Advance</option>
+                    {editingQuestion.difficulty === 'Hard' && <option value="Hard">Hard (Advance)</option>}
                   </select>
                 </div>
+              </div>
+
+              {/* Topic / Quiz Set / Date Tag */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-slate-500">
+                    Quiz Set / Topic / Date Tag (Optional — lets you create Set-wise or Date-wise quizzes)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const today = new Date().toISOString().slice(0, 10);
+                      setEditingQuestion({ ...editingQuestion, questionSet: today, topic: today });
+                    }}
+                    className="text-[11px] font-bold text-purple-500 hover:text-purple-400 cursor-pointer shrink-0"
+                  >
+                    + Today ({new Date().toISOString().slice(0, 10)})
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  list="subject-set-suggestions"
+                  value={editingQuestion.questionSet || editingQuestion.topic || ''}
+                  onChange={(e) => setEditingQuestion({ ...editingQuestion, questionSet: e.target.value, topic: e.target.value })}
+                  placeholder="e.g. 2026-12-01, Quiz Set 1, XSS & CSRF, Lecture 3..."
+                  className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                />
+                <datalist id="subject-set-suggestions">
+                  {availableSetsForSubject.map((st) => (
+                    <option key={st.name} value={st.name} />
+                  ))}
+                </datalist>
               </div>
 
               {/* Question Statement */}
@@ -4517,7 +5254,7 @@ export default function AdminPanel({
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={closeQuestionModal}
@@ -4525,6 +5262,15 @@ export default function AdminPanel({
                 >
                   Cancel
                 </button>
+                {!editingQuestion.id && (
+                  <button
+                    type="button"
+                    onClick={() => saveQuestionRecord({ keepOpenForNext: true })}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-heading font-bold text-xs shadow-sm cursor-pointer"
+                  >
+                    + Save & Add Another
+                  </button>
+                )}
                 <button
                   type="submit"
                   className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-heading font-bold text-xs shadow-md shadow-blue-600/30 cursor-pointer"
@@ -4535,6 +5281,111 @@ export default function AdminPanel({
 
             </form>
 
+          </div>
+        </div>
+      )}
+
+      {/* ADD NEW SUBJECT MODAL */}
+      {showAddSubjectModal && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+          <div className={`w-full max-w-md rounded-2xl border p-5 shadow-2xl space-y-4 ${cardTheme}`}>
+            <div className={`flex items-center justify-between pb-3 border-b ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-indigo-600/15 text-indigo-500 border border-indigo-500/30 flex items-center justify-center">
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className={`text-sm font-heading font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                    Add New Subject
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Create a subject to organize Easy, Moderate & Advance questions</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddSubjectModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSubject} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">Subject Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={newSubjectForm.name}
+                  onChange={(e) => setNewSubjectForm({ ...newSubjectForm, name: e.target.value })}
+                  placeholder="e.g. Advanced Web Development, Website Security"
+                  className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">Course Code (Optional)</label>
+                  <input
+                    type="text"
+                    value={newSubjectForm.code}
+                    onChange={(e) => setNewSubjectForm({ ...newSubjectForm, code: e.target.value })}
+                    placeholder="e.g. WEB-401"
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1">Default Level</label>
+                  <select
+                    value={newSubjectForm.difficulty}
+                    onChange={(e) => setNewSubjectForm({ ...newSubjectForm, difficulty: e.target.value })}
+                    className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                  >
+                    <option value="Easy">Easy</option>
+                    <option value="Moderate">Moderate</option>
+                    <option value="Advance">Advance</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">Overview / Description (Optional)</label>
+                <input
+                  type="text"
+                  value={newSubjectForm.description}
+                  onChange={(e) => setNewSubjectForm({ ...newSubjectForm, description: e.target.value })}
+                  placeholder="Brief syllabus description..."
+                  className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1">Topics (Comma separated, Optional)</label>
+                <input
+                  type="text"
+                  value={newSubjectForm.topicsText}
+                  onChange={(e) => setNewSubjectForm({ ...newSubjectForm, topicsText: e.target.value })}
+                  placeholder="e.g. XSS, CSRF, SSR, Caching"
+                  className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubjectModal(false)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-heading font-bold text-xs shadow-md cursor-pointer"
+                >
+                  Create & Save Subject
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

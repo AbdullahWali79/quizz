@@ -1287,8 +1287,8 @@ export async function apiDeleteAllParticipants() {
   }
 }
 
-export async function apiSaveQuestions(questions) {
-  return await apiImportQuestions(questions);
+export async function apiSaveQuestions(questions, { replaceAll = false } = {}) {
+  return await apiImportQuestions(questions, { replaceAll });
 }
 
 // ==========================================
@@ -1305,8 +1305,39 @@ export async function apiGetQuestions(params = {}) {
     const res = await fetch(`${API_BASE}/questions?${query}`, { headers });
     if (res && res.ok) {
       const data = await safeJson(res);
-      if (Array.isArray(data) && data.length > 0) return data;
-      if (data && Array.isArray(data.questions) && data.questions.length > 0) return data.questions;
+      const list = Array.isArray(data) ? data : (data && Array.isArray(data.questions) ? data.questions : null);
+      if (Array.isArray(list)) {
+        const roundLabels = {
+          1: 'Round 1 (MCQs)',
+          2: 'Round 2 (Core Concepts)',
+          3: 'Round 3 (Rapid Fire)',
+          4: 'Round 4 (Buzzer Round)',
+        };
+        const normalized = list.map((q) => {
+          const rNum = Number(q.roundNumber) || 1;
+          const opts = Array.isArray(q.options) && q.options.length > 0
+            ? q.options
+            : [q.optionA, q.optionB, q.optionC, q.optionD].filter(Boolean);
+          const subj = String(q.subject || q.subjectName || 'General Computer Science').trim();
+          const qSet = String(q.questionSet || q.topic || q.set || '').trim();
+          return {
+            ...q,
+            subject: subj,
+            subjectName: subj,
+            topic: qSet,
+            questionSet: qSet,
+            roundNumber: rNum,
+            round: q.round || roundLabels[rNum] || `Round ${rNum}`,
+            options: opts,
+            optionA: q.optionA || opts[0] || '',
+            optionB: q.optionB || opts[1] || '',
+            optionC: q.optionC || opts[2] || '',
+            optionD: q.optionD || opts[3] || '',
+            correctOption: q.correctOption || (typeof q.correct === 'number' ? ['A', 'B', 'C', 'D'][q.correct] : 'A'),
+          };
+        });
+        return normalized;
+      }
     }
   } catch {}
   return getStoredQuestions() || [];
@@ -1360,7 +1391,22 @@ export async function apiDeleteQuestion(id) {
   }
 }
 
-export async function apiImportQuestions(questions) {
+export async function apiDeleteQuestions({ subject } = {}) {
+  try {
+    const qs = subject && subject !== 'All' ? `?subject=${encodeURIComponent(subject)}` : '';
+    const res = await fetch(`${API_BASE}/questions${qs}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
+    });
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data?.error || 'Failed to delete questions.');
+    return { success: true, ...data };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function apiImportQuestions(questions, { replaceAll = false } = {}) {
   try {
     const res = await fetch(`${API_BASE}/questions/import`, {
       method: 'POST',
@@ -1368,7 +1414,7 @@ export async function apiImportQuestions(questions) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`,
       },
-      body: JSON.stringify({ questions }),
+      body: JSON.stringify({ questions, replaceAll }),
     });
     const data = await safeJson(res);
     if (!res.ok) throw new Error(data.error || 'Bulk import failed.');

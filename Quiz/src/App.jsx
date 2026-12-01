@@ -116,7 +116,7 @@ export default function App() {
         if (candidates && Array.isArray(candidates)) {
           setParticipants(candidates);
         }
-        if (serverQuestions && Array.isArray(serverQuestions) && serverQuestions.length > 0) {
+        if (Array.isArray(serverQuestions)) {
           saveStoredQuestions(serverQuestions);
         }
       } catch {}

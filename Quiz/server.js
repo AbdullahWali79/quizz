@@ -514,10 +514,11 @@ function parseQuizDate(value) {
 function getCompetitionAccessStatus(db) {
   const schedule = db.schedule || DEFAULT_SCHEDULE;
 
-  // Auto-populate published questions if missing so quiz is always ready
-  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length < 7) {
-    db.publishedQuestions = (db.questions && db.questions.length > 0 ? db.questions : SEED_QUESTIONS).slice(0, 14);
-    schedule.isPublished = true;
+  // Auto-populate published questions if missing (do not resurrect defaults if intentionally cleared)
+  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length === 0) {
+    const srcQuestions = Array.isArray(db.questions) ? db.questions : SEED_QUESTIONS;
+    db.publishedQuestions = srcQuestions.slice(0, 14);
+    schedule.isPublished = db.publishedQuestions.length > 0;
     schedule.publishedQuestionCount = db.publishedQuestions.length;
   }
 
@@ -563,10 +564,24 @@ function getCompetitionAccessStatus(db) {
   };
 }
 
-function questionMatchesSubject(q, sId) {
-  const qSid = (q?.subjectId || '').toLowerCase().trim();
-  const qSName = (q?.subjectName || q?.subject || '').toLowerCase().trim();
-  if (qSid === sId) return true;
+function questionMatchesSubject(q, targetSubject) {
+  if (!q) return false;
+  const targetObj = typeof targetSubject === 'string'
+    ? { id: targetSubject, name: targetSubject }
+    : (targetSubject || {});
+  const sId = String(targetObj.id || '').toLowerCase().trim();
+  const sName = String(targetObj.name || '').toLowerCase().trim();
+  const sCode = String(targetObj.code || '').toLowerCase().trim();
+
+  const qSid = String(q.subjectId || '').toLowerCase().trim();
+  const qSName = String(q.subjectName || q.subject || '').toLowerCase().trim();
+
+  if (sId && qSid && qSid === sId) return true;
+  if (sName && qSName && qSName === sName) return true;
+  if (sCode && qSid && qSid === sCode) return true;
+  if (sName && qSName && (qSName.includes(sName) || sName.includes(qSName)) && sName.length >= 4) return true;
+
+  // Legacy fuzzy matching for default 7 CS subjects
   switch (sId) {
     case 'pf':
       return !qSName.includes('object') && !qSName.includes('oop') &&
@@ -590,43 +605,69 @@ function questionMatchesSubject(q, sId) {
 
 function calculateSubjectDistribution(totalCount, subjects, availableQuestions) {
   const count = Number(totalCount);
-  if (!count || count < 7) {
+
+  let activeSubjects = Array.isArray(subjects)
+    ? subjects.filter((s) => s && s.isActive !== false && (s.name || s.id))
+    : [];
+
+  // Fallback: derive unique subjects directly from available questions if subjects catalog is empty
+  if (activeSubjects.length === 0 && Array.isArray(availableQuestions) && availableQuestions.length > 0) {
+    const seen = new Set();
+    for (const q of availableQuestions) {
+      const name = String(q?.subjectName || q?.subject || '').trim();
+      const key = name.toLowerCase();
+      if (name && !seen.has(key)) {
+        seen.add(key);
+        activeSubjects.push({
+          id: q.subjectId || key.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `subj_${seen.size}`,
+          name,
+        });
+      }
+    }
+  }
+
+  if (activeSubjects.length === 0) {
     return {
       isValid: false,
-      error: "Every subject must have at least one question. Minimum 7 questions required."
+      error: 'No active subjects or questions found. Please add at least one subject and questions first.',
+      subjectBreakdown: {},
+      targetDistribution: {},
     };
   }
 
-  const subjectIds = ['pf', 'oop', 'dsa', 'dbms', 'cn', 'se', 'os'];
-  const subjectNames = {
-    pf: "Programming Fundamentals",
-    oop: "Object Oriented Programming",
-    dsa: "Data Structures & Algorithms",
-    dbms: "Database Systems",
-    cn: "Computer Networks",
-    se: "Software Engineering",
-    os: "Operating Systems"
-  };
+  // Only include configured subjects that have questions if any subset has questions? No—if admin explicitly configured subjects,
+  // check every configured subject when count >= activeSubjects.length, or use configured subjects cleanly.
+  const subjectCount = activeSubjects.length;
+  if (!count || count < subjectCount) {
+    return {
+      isValid: false,
+      error: `Every subject must have at least one question. Minimum ${subjectCount} question${subjectCount > 1 ? 's' : ''} required.`,
+      subjectBreakdown: {},
+      targetDistribution: {},
+    };
+  }
 
-  const baseCount = Math.floor(count / 7);
-  const remainder = count % 7;
+  const baseCount = Math.floor(count / subjectCount);
+  const remainder = count % subjectCount;
 
   const targetDistribution = {};
   const actualSelection = [];
   const subjectBreakdown = {};
   const usedIds = new Set();
 
-  for (let i = 0; i < subjectIds.length; i++) {
-    const sId = subjectIds[i];
+  for (let i = 0; i < subjectCount; i++) {
+    const subj = activeSubjects[i];
+    const sId = subj.id || String(subj.name || `subj_${i}`).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const sName = subj.name || sId;
     const needed = baseCount + (i < remainder ? 1 : 0);
     targetDistribution[sId] = needed;
 
     const subjectQuestions = (availableQuestions || []).filter(
-      (q) => q && q.id && !usedIds.has(q.id) && questionMatchesSubject(q, sId)
+      (q) => q && q.id && !usedIds.has(q.id) && questionMatchesSubject(q, subj)
     );
 
     subjectBreakdown[sId] = {
-      name: subjectNames[sId],
+      name: sName,
       required: needed,
       available: subjectQuestions.length,
       hasEnough: subjectQuestions.length >= needed
@@ -635,7 +676,7 @@ function calculateSubjectDistribution(totalCount, subjects, availableQuestions) 
     if (subjectQuestions.length < needed) {
       return {
         isValid: false,
-        error: `Subject "${subjectNames[sId]}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions. Please upload or add more questions to this subject.`,
+        error: `Subject "${sName}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions. Please upload or add more questions to this subject.`,
         subjectBreakdown,
         targetDistribution
       };
@@ -1105,6 +1146,23 @@ function withDBLock(fn) {
   return next;
 }
 
+const ROUND_LABELS = {
+  1: 'Round 1 (MCQs)',
+  2: 'Round 2 (Core Concepts)',
+  3: 'Round 3 (Rapid Fire)',
+  4: 'Round 4 (Buzzer Round)',
+};
+
+function normalizeDifficultyLabel(diff) {
+  const raw = String(diff || 'Moderate').trim();
+  const low = raw.toLowerCase();
+  if (low === 'easy') return 'Easy';
+  if (low === 'moderate' || low === 'medium' || low === 'intermediate') return 'Moderate';
+  if (low === 'advance' || low === 'advanced') return 'Advance';
+  if (low === 'hard') return 'Hard';
+  return raw || 'Moderate';
+}
+
 function normalizeQuestion(q, fallbackIdx = 0) {
   if (!q) return null;
   const options = Array.isArray(q.options) && q.options.length >= 2
@@ -1130,15 +1188,29 @@ function normalizeQuestion(q, fallbackIdx = 0) {
   }
   if (!roundNum) roundNum = 1;
 
+  const subjectLabel = String(q.subjectName || q.subject || 'General Computer Science').trim();
+  const roundLabel = String(q.round || ROUND_LABELS[roundNum] || `Round ${roundNum}`).trim();
+  const qSet = String(q.questionSet || q.topic || q.set || '').trim();
+  const safeOpts = options.length >= 2 ? options : ['Option A', 'Option B'];
+
   return {
     id: q.id || `Q-NORM-${fallbackIdx}-${Date.now()}`,
-    subjectId: q.subjectId || 'pf',
-    subjectName: q.subjectName || q.subject || 'Programming Fundamentals',
+    subjectId: q.subjectId || subjectLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
+    subjectName: subjectLabel,
+    subject: subjectLabel,
+    topic: qSet,
+    questionSet: qSet,
     roundNumber: roundNum,
-    difficulty: q.difficulty || 'Moderate',
+    round: roundLabel,
+    difficulty: normalizeDifficultyLabel(q.difficulty),
     question: q.question || '',
-    options: options.length >= 2 ? options : ['Option A', 'Option B'],
+    options: safeOpts,
+    optionA: q.optionA || safeOpts[0] || '',
+    optionB: q.optionB || safeOpts[1] || '',
+    optionC: q.optionC || safeOpts[2] || '',
+    optionD: q.optionD || safeOpts[3] || '',
     correct: correctIndex,
+    correctOption: ['A', 'B', 'C', 'D'][correctIndex] || 'A',
     explanation: q.explanation || '',
     isTieBreaker: Boolean(q.isTieBreaker),
     version: q.version || 1,
@@ -1226,7 +1298,9 @@ function loadDBFromDisk() {
 
 // Ensure all required collections exist and questions are normalized
 function normalizeDB(parsed) {
-    parsed.questions = (parsed.questions && parsed.questions.length > 0 ? parsed.questions : SEED_QUESTIONS).map(normalizeQuestion).filter(Boolean);
+    const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : SEED_QUESTIONS;
+    parsed.questions = rawQuestions.map(normalizeQuestion).filter(Boolean);
+    if (!Array.isArray(parsed.subjects)) parsed.subjects = DEFAULT_SUBJECTS;
     if (!parsed.attempts) parsed.attempts = [];
     if (!parsed.scoringEvents) parsed.scoringEvents = [];
     if (!parsed.buzzerEvents) parsed.buzzerEvents = [];
@@ -2770,18 +2844,18 @@ app.get('/api/competition', (req, res) => {
   });
 });
 
-app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'), (req, res) => {
+app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'), async (req, res) => {
   const { details, subjects, rounds, rules } = req.body;
   const db = readDB();
 
   if (details) db.details = { ...db.details, ...details };
-  if (subjects) db.subjects = subjects;
+  if (Array.isArray(subjects)) db.subjects = subjects;
   if (rounds) db.rounds = rounds;
   if (rules) db.rules = rules;
 
-  writeDB(db);
+  await persistDB(db);
   addAuditLog(req.user.username, 'COMPETITION_CONFIG_UPDATED', 'settings', 'global');
-  res.json({ success: true, message: 'Competition configuration saved successfully.' });
+  res.json({ success: true, message: 'Competition configuration saved successfully.', subjects: db.subjects || [] });
 });
 
 // ====================================================================
@@ -3227,8 +3301,8 @@ app.get('/api/questions', (req, res) => {
 });
 
 // Create Question (Admin)
-app.post('/api/questions', requirePermission('manage_quiz'), (req, res) => {
-  const { subjectId, subjectName, roundNumber, difficulty, question, options, correct, explanation, isTieBreaker } = req.body;
+app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) => {
+  const { subjectId, subjectName, subject, questionSet, topic, roundNumber, round, difficulty, question, options, correct, explanation, isTieBreaker } = req.body;
 
   if (!question || !options || !Array.isArray(options) || options.length < 2) {
     return res.status(400).json({ error: 'Question text and at least 2 options are required.' });
@@ -3239,12 +3313,18 @@ app.post('/api/questions', requirePermission('manage_quiz'), (req, res) => {
   }
 
   const db = readDB();
-  const newQ = {
+  const sName = String(subjectName || subject || 'General Computer Science').trim();
+  const rNum = Number(roundNumber) || (typeof round === 'string' && round.includes('2') ? 2 : typeof round === 'string' && round.includes('3') ? 3 : typeof round === 'string' && round.includes('4') ? 4 : 1);
+  const newQ = normalizeQuestion({
     id: `Q-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    subjectId: subjectId || 'pf',
-    subjectName: subjectName || 'Programming Fundamentals',
-    roundNumber: Number(roundNumber) || 1,
-    difficulty: difficulty || 'Moderate',
+    subjectId: subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
+    subjectName: sName,
+    subject: sName,
+    topic: String(questionSet || topic || '').trim(),
+    questionSet: String(questionSet || topic || '').trim(),
+    roundNumber: rNum,
+    round: round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
+    difficulty: normalizeDifficultyLabel(difficulty),
     question: question.trim(),
     options: options.map((o) => String(o).trim()),
     correct: Number(correct),
@@ -3253,17 +3333,17 @@ app.post('/api/questions', requirePermission('manage_quiz'), (req, res) => {
     version: 1,
     isActive: true,
     createdAt: new Date().toISOString(),
-  };
+  });
 
   db.questions = [newQ, ...(db.questions || [])];
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTION_CREATED', 'question', newQ.id, { question: newQ.question });
   res.status(201).json({ success: true, question: newQ });
 });
 
 // Update Question (Admin - Preserves Version History)
-app.put('/api/questions/:id', requirePermission('manage_quiz'), (req, res) => {
+app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res) => {
   const { id } = req.params;
   const changes = req.body;
   const db = readDB();
@@ -3291,35 +3371,67 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), (req, res) => {
 
   db.questionVersions = [versionSnapshot, ...(db.questionVersions || [])];
 
-  questions[index] = {
+  const merged = normalizeQuestion({
     ...oldQuestion,
     ...changes,
+    id: oldQuestion.id,
     version: (oldQuestion.version || 1) + 1,
-    updatedAt: new Date().toISOString(),
-  };
+  });
+  merged.updatedAt = new Date().toISOString();
 
+  questions[index] = merged;
   db.questions = questions;
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTION_UPDATED', 'question', id, { newVersion: questions[index].version });
   res.json({ success: true, question: questions[index] });
 });
 
-// Delete / Archive Question (Admin)
-app.delete('/api/questions/:id', requirePermission('manage_quiz'), (req, res) => {
+// Delete ALL Questions or Filter-By-Subject Questions (Admin)
+app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) => {
+  const { subject } = req.query || {};
+  const db = readDB();
+  const before = (db.questions || []).length;
+
+  if (subject && String(subject).trim() && String(subject).trim().toLowerCase() !== 'all') {
+    const target = String(subject).trim().toLowerCase();
+    db.questions = (db.questions || []).filter((q) => {
+      const qName = String(q.subjectName || q.subject || '').trim().toLowerCase();
+      const qId = String(q.subjectId || '').trim().toLowerCase();
+      return qName !== target && qId !== target;
+    });
+    const removed = before - db.questions.length;
+    await persistDB(db);
+    addAuditLog(req.user.username, 'QUESTIONS_SUBJECT_CLEARED', 'question_bank', subject, { removed });
+    return res.json({ success: true, removed, remaining: db.questions.length, message: `Removed ${removed} questions for "${subject}".` });
+  }
+
+  db.questions = [];
+  db.publishedQuestions = [];
+  await persistDB(db);
+
+  addAuditLog(req.user.username, 'QUESTIONS_CLEARED_ALL', 'question_bank', 'all', { removed: before });
+  res.json({ success: true, removed: before, remaining: 0, message: 'All questions removed from bank.' });
+});
+
+// Delete / Archive Single Question (Admin)
+app.delete('/api/questions/:id', requirePermission('manage_quiz'), async (req, res) => {
   const { id } = req.params;
   const db = readDB();
   db.questions = (db.questions || []).filter((q) => q.id !== id);
-  writeDB(db);
+  await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTION_DELETED', 'question', id);
   res.json({ success: true, message: `Question ${id} removed from bank.` });
 });
 
 // Bulk Import Questions (Admin)
-app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) => {
-  const { questions } = req.body;
-  if (!Array.isArray(questions) || questions.length === 0) {
+app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, res) => {
+  const { questions, replaceAll } = req.body;
+  if (!Array.isArray(questions)) {
+    return res.status(400).json({ error: 'Valid array of questions required for import.' });
+  }
+  if (questions.length === 0 && !replaceAll) {
     return res.status(400).json({ error: 'Valid array of questions required for import.' });
   }
 
@@ -3334,12 +3446,17 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) =
 
     if (q.question && opts.length >= 2) {
       const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
-      imported.push({
+      const sName = String(q.subjectName || q.subject || 'General Computer Science').trim();
+      imported.push(normalizeQuestion({
         id: q.id || `Q-${Date.now()}-${qIdx}-${Math.floor(Math.random() * 10000)}`,
-        subjectId: q.subjectId || 'cs',
-        subjectName: q.subjectName || q.subject || 'General Computer Science',
+        subjectId: q.subjectId || sName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cs',
+        subjectName: sName,
+        subject: sName,
+        topic: String(q.questionSet || q.topic || q.set || '').trim(),
+        questionSet: String(q.questionSet || q.topic || q.set || '').trim(),
         roundNumber: rNum,
-        difficulty: q.difficulty || 'Moderate',
+        round: q.round || ROUND_LABELS[rNum] || 'Round 1 (MCQs)',
+        difficulty: normalizeDifficultyLabel(q.difficulty),
         question: q.question.trim(),
         options: opts.map(String),
         correct: Number(q.correct) || 0,
@@ -3347,14 +3464,18 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), (req, res) =
         version: 1,
         isActive: true,
         createdAt: new Date().toISOString(),
-      });
+      }, qIdx));
     }
   }
 
-  // Update existing questions and append new ones without duplicate collisions
-  const existingFiltered = (db.questions || []).filter(item => !imported.some(imp => imp.id === item.id));
-  db.questions = [...imported, ...existingFiltered];
-  writeDB(db);
+  if (replaceAll) {
+    db.questions = imported;
+  } else {
+    // Update existing questions and append new ones without duplicate collisions
+    const existingFiltered = (db.questions || []).filter(item => !imported.some(imp => imp.id === item.id));
+    db.questions = [...imported, ...existingFiltered];
+  }
+  await persistDB(db);
 
   addAuditLog(req.user.username, 'QUESTIONS_BULK_IMPORTED', 'question_bank', `${imported.length} items`);
   res.json({ success: true, count: imported.length, message: `Successfully imported ${imported.length} questions.` });
@@ -3453,9 +3574,10 @@ app.post('/api/schedule/activate', requirePermission('manage_quiz'), async (req,
   db.schedule.activatedAt = new Date().toISOString();
   db.schedule.lastUpdated = new Date().toISOString();
 
-  // Auto-populate and publish questions so students can start immediately
-  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length < 7) {
-    db.publishedQuestions = (db.questions && db.questions.length > 0 ? db.questions : SEED_QUESTIONS).slice(0, 14);
+  // Auto-populate and publish questions so students can start immediately (respect intentionally cleared bank)
+  if (!Array.isArray(db.publishedQuestions) || db.publishedQuestions.length === 0) {
+    const srcQuestions = Array.isArray(db.questions) ? db.questions : SEED_QUESTIONS;
+    db.publishedQuestions = srcQuestions.slice(0, 14);
   }
   db.schedule.isPublished = true;
   db.schedule.publishedQuestionCount = db.publishedQuestions.length;
@@ -3497,9 +3619,9 @@ app.post('/api/quiz/publish-bank', requirePermission('manage_quiz'), async (req,
   const { totalQuestionsCount } = req.body;
   const count = Number(totalQuestionsCount);
 
-  if (!count || count < 7) {
+  if (!count || count < 1) {
     return res.status(400).json({
-      error: 'Every subject must have at least one question. Minimum 7 questions required.',
+      error: 'Please enter a valid number of questions (minimum 1).',
       validationError: true
     });
   }
@@ -3630,14 +3752,14 @@ app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes',
   res.json({ success: true, quizzes: sortQuizzesForDisplay(quizzes), serverTime: now });
 });
 
-// --- Admin: create a quiz (questions are picked evenly across the 7 subjects)
+// --- Admin: create a quiz (supports All Subjects OR Subject-wise / Set-wise / Topic-wise / Date-wise / Level-wise)
 app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res) => {
-  const { title, questionCount, startAt, endAt, timePerQuestionSeconds } = req.body || {};
+  const { title, questionCount, startAt, endAt, timePerQuestionSeconds, subject, questionSet, topic, difficulty } = req.body || {};
   const cleanTitle = String(title || '').trim().slice(0, 150);
   const count = Number(questionCount);
   if (!cleanTitle) return res.status(400).json({ error: 'Quiz title is required.' });
-  if (!count || count < 7) {
-    return res.status(400).json({ error: 'Every subject needs at least one question: minimum 7 questions.', validationError: true });
+  if (!count || count < 1) {
+    return res.status(400).json({ error: 'Please specify at least 1 question.', validationError: true });
   }
   const start = parseQuizDate(startAt);
   const end = parseQuizDate(endAt);
@@ -3648,24 +3770,84 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   const perQ = Math.min(300, Math.max(5, Number(timePerQuestionSeconds) || DEFAULT_SECONDS_PER_QUESTION));
 
   const db = readDB();
-  const available = (db.questions || []).filter((q) => q.isActive !== false);
-  const dist = calculateSubjectDistribution(count, db.subjects || DEFAULT_SUBJECTS, available);
-  if (!dist.isValid) {
-    return res.status(400).json({
-      error: dist.error,
-      subjectBreakdown: dist.subjectBreakdown,
-      targetDistribution: dist.targetDistribution,
+  let available = (db.questions || []).filter((q) => q.isActive !== false);
+
+  const cleanSubj = String(subject || '').trim();
+  const cleanSet = String(questionSet || topic || '').trim();
+  const cleanDiff = String(difficulty || '').trim();
+
+  if (cleanSet && cleanSet.toLowerCase() !== 'all') {
+    available = available.filter(
+      (q) => String(q.questionSet || q.topic || '').trim().toLowerCase() === cleanSet.toLowerCase()
+    );
+  }
+
+  if (cleanDiff && cleanDiff.toLowerCase() !== 'all') {
+    const dTarget = cleanDiff.toLowerCase();
+    available = available.filter((q) => {
+      const qd = String(q.difficulty || 'Moderate').trim().toLowerCase();
+      if (dTarget === 'advance' || dTarget === 'advanced' || dTarget === 'hard') {
+        return qd === 'advance' || qd === 'advanced' || qd === 'hard';
+      }
+      if (dTarget === 'moderate' || dTarget === 'medium') {
+        return qd === 'moderate' || qd === 'medium' || qd === 'intermediate';
+      }
+      return qd === dTarget;
     });
+  }
+
+  let selectedQuestions = [];
+  let targetDistribution = {};
+  let subjectBreakdown = {};
+
+  if (cleanSubj && cleanSubj.toLowerCase() !== 'all') {
+    const matchedSubjObj = (db.subjects || []).find(
+      (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
+    ) || { id: cleanSubj.toLowerCase().replace(/[^a-z0-9]+/g, '_'), name: cleanSubj };
+
+    const subjPool = available.filter((q) => questionMatchesSubject(q, matchedSubjObj));
+    const setDesc = cleanSet && cleanSet.toLowerCase() !== 'all' ? ` (Set/Topic: "${cleanSet}")` : '';
+    const diffDesc = cleanDiff && cleanDiff.toLowerCase() !== 'all' ? ` [${cleanDiff}]` : '';
+
+    if (subjPool.length < count) {
+      return res.status(400).json({
+        error: `Found only ${subjPool.length} active question(s) in "${matchedSubjObj.name}"${setDesc}${diffDesc}, but ${count} requested.`,
+        subjectBreakdown: {
+          [matchedSubjObj.name]: { required: count, available: subjPool.length, hasEnough: false },
+        },
+      });
+    }
+
+    selectedQuestions = subjPool.slice(0, count);
+    targetDistribution = { [matchedSubjObj.id || matchedSubjObj.name]: selectedQuestions.length };
+    subjectBreakdown = {
+      [matchedSubjObj.name]: { required: count, available: subjPool.length, hasEnough: true },
+    };
+  } else {
+    const dist = calculateSubjectDistribution(count, db.subjects || DEFAULT_SUBJECTS, available);
+    if (!dist.isValid) {
+      return res.status(400).json({
+        error: dist.error,
+        subjectBreakdown: dist.subjectBreakdown,
+        targetDistribution: dist.targetDistribution,
+      });
+    }
+    selectedQuestions = dist.selectedQuestions;
+    targetDistribution = dist.targetDistribution;
+    subjectBreakdown = dist.subjectBreakdown;
   }
 
   const nowIso = new Date().toISOString();
   const quiz = {
     id: `QUIZ-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
     title: cleanTitle,
-    questionIds: dist.selectedQuestions.map((q) => q.id),
-    questions: dist.selectedQuestions,
-    questionCount: dist.selectedQuestions.length,
-    subjectDistribution: dist.targetDistribution,
+    questionIds: selectedQuestions.map((q) => q.id),
+    questions: selectedQuestions,
+    questionCount: selectedQuestions.length,
+    subjectFilter: cleanSubj && cleanSubj.toLowerCase() !== 'all' ? cleanSubj : 'All Subjects',
+    questionSet: cleanSet && cleanSet.toLowerCase() !== 'all' ? cleanSet : '',
+    difficultyFilter: cleanDiff && cleanDiff.toLowerCase() !== 'all' ? cleanDiff : 'All Levels',
+    subjectDistribution: targetDistribution,
     startAt: start,
     endAt: end,
     status: 'scheduled',
@@ -3679,10 +3861,13 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   addAuditLog(req.user?.username || 'ADMIN', 'QUIZ_CREATED', 'quiz_engine', quiz.id, {
     title: quiz.title,
     questionCount: quiz.questionCount,
+    subjectFilter: quiz.subjectFilter,
+    questionSet: quiz.questionSet,
+    difficultyFilter: quiz.difficultyFilter,
     startAt: quiz.startAt,
     endAt: quiz.endAt,
   });
-  res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown: dist.subjectBreakdown });
+  res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown });
 });
 
 // --- Admin: edit title / times

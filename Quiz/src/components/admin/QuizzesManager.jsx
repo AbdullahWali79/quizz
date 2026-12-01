@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   PlusCircle,
@@ -22,6 +22,8 @@ import {
   apiAdminStartQuiz,
   apiAdminStopQuiz,
   apiAdminDeleteQuiz,
+  apiGetCompetition,
+  apiGetQuestions,
 } from '../../utils/api';
 
 // <input type="datetime-local"> works in the browser's local time (PKT for the admins)
@@ -44,12 +46,17 @@ const STATE_STYLES = {
 
 export default function QuizzesManager({ isDark = true }) {
   const [quizzes, setQuizzes] = useState([]);
+  const [subjectsCatalog, setSubjectsCatalog] = useState([]);
+  const [questionBank, setQuestionBank] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [message, setMessage] = useState({ text: '', isError: false });
 
   const [form, setForm] = useState({
     title: '',
+    subject: 'all',
+    questionSet: 'all',
+    difficulty: 'All',
     questionCount: 14,
     startNow: false,
     startAt: '',
@@ -74,9 +81,15 @@ export default function QuizzesManager({ isDark = true }) {
 
   const load = async (quiet = false) => {
     if (!quiet) setLoading(true);
-    const res = await apiAdminListQuizzes();
+    const [res, comp, qList] = await Promise.all([
+      apiAdminListQuizzes(),
+      apiGetCompetition().catch(() => null),
+      apiGetQuestions().catch(() => []),
+    ]);
     if (res.success) setQuizzes(res.quizzes || []);
     else if (!quiet) flash(res.error || 'Could not load quizzes.', true);
+    if (comp && Array.isArray(comp.subjects)) setSubjectsCatalog(comp.subjects);
+    if (Array.isArray(qList)) setQuestionBank(qList);
     setLoading(false);
   };
 
@@ -85,6 +98,50 @@ export default function QuizzesManager({ isDark = true }) {
     const timer = setInterval(() => load(true), 15000);
     return () => clearInterval(timer);
   }, []);
+
+  const subjectOptions = useMemo(() => {
+    const map = new Map();
+    (subjectsCatalog || []).forEach((s) => {
+      if (s?.name) map.set(s.name.trim().toLowerCase(), s.name.trim());
+    });
+    (questionBank || []).forEach((q) => {
+      const name = String(q?.subjectName || q?.subject || '').trim();
+      if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), name);
+    });
+    return Array.from(map.values());
+  }, [subjectsCatalog, questionBank]);
+
+  const setTopicOptions = useMemo(() => {
+    const sets = new Set();
+    (questionBank || []).forEach((q) => {
+      const qSubj = String(q?.subjectName || q?.subject || '').trim();
+      if (form.subject !== 'all' && qSubj.toLowerCase() !== form.subject.toLowerCase()) return;
+      const tag = String(q?.questionSet || q?.topic || '').trim();
+      if (tag) sets.add(tag);
+    });
+    return Array.from(sets);
+  }, [questionBank, form.subject]);
+
+  const matchingQuestionsCount = useMemo(() => {
+    return (questionBank || []).filter((q) => {
+      if (!q || q.isActive === false) return false;
+      const qSubj = String(q.subjectName || q.subject || '').trim();
+      const qSet = String(q.questionSet || q.topic || '').trim();
+      const qDiff = String(q.difficulty || 'Moderate').trim().toLowerCase();
+      if (form.subject !== 'all' && qSubj.toLowerCase() !== form.subject.toLowerCase()) return false;
+      if (form.questionSet !== 'all' && qSet.toLowerCase() !== form.questionSet.toLowerCase()) return false;
+      if (form.difficulty !== 'All') {
+        if (form.difficulty === 'Advance') {
+          if (qDiff !== 'advance' && qDiff !== 'advanced' && qDiff !== 'hard') return false;
+        } else if (form.difficulty === 'Moderate') {
+          if (qDiff !== 'moderate' && qDiff !== 'medium' && qDiff !== 'intermediate') return false;
+        } else if (qDiff !== form.difficulty.toLowerCase()) {
+          return false;
+        }
+      }
+      return true;
+    }).length;
+  }, [questionBank, form.subject, form.questionSet, form.difficulty]);
 
   const handleCreate = async (e) => {
     e.preventDefault();
@@ -97,6 +154,9 @@ export default function QuizzesManager({ isDark = true }) {
     const startIso = form.startNow ? new Date().toISOString() : fromLocalInput(form.startAt);
     const res = await apiAdminCreateQuiz({
       title: form.title,
+      subject: form.subject,
+      questionSet: form.questionSet,
+      difficulty: form.difficulty,
       questionCount: Number(form.questionCount),
       startAt: startIso,
       endAt: fromLocalInput(form.endAt),
@@ -190,17 +250,17 @@ export default function QuizzesManager({ isDark = true }) {
               type="text"
               required
               maxLength={150}
-              placeholder="e.g. Weekly Quiz 3"
+              placeholder="e.g. Web Security - Set 1 (2026-12-01)"
               value={form.title}
               onChange={(e) => setForm({ ...form, title: e.target.value })}
               className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
             />
           </label>
           <label className="space-y-1">
-            <span className={`text-[11px] font-bold uppercase ${muted}`}>Questions (min 7)</span>
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>Questions (Avail: {matchingQuestionsCount})</span>
             <input
               type="number"
-              min={7}
+              min={1}
               max={200}
               required
               value={form.questionCount}
@@ -218,6 +278,45 @@ export default function QuizzesManager({ isDark = true }) {
               onChange={(e) => setForm({ ...form, timePerQuestionSeconds: e.target.value })}
               className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
             />
+          </label>
+          <label className="space-y-1">
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>Subject Scope</span>
+            <select
+              value={form.subject}
+              onChange={(e) => setForm({ ...form, subject: e.target.value, questionSet: 'all' })}
+              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
+            >
+              <option value="all">All Active Subjects (Balanced)</option>
+              {subjectOptions.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>Set / Topic / Date</span>
+            <select
+              value={form.questionSet}
+              onChange={(e) => setForm({ ...form, questionSet: e.target.value })}
+              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
+            >
+              <option value="all">All Sets / Topics</option>
+              {setTopicOptions.map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className={`text-[11px] font-bold uppercase ${muted}`}>Difficulty Level</span>
+            <select
+              value={form.difficulty}
+              onChange={(e) => setForm({ ...form, difficulty: e.target.value })}
+              className={`w-full px-3 py-2.5 rounded-xl border text-sm ${input}`}
+            >
+              <option value="All">All Levels (Mixed)</option>
+              <option value="Easy">Easy Only</option>
+              <option value="Moderate">Moderate Only</option>
+              <option value="Advance">Advance / Hard Only</option>
+            </select>
           </label>
           <label className="space-y-1">
             <span className={`text-[11px] font-bold uppercase ${muted}`}>Starts at</span>
@@ -249,7 +348,7 @@ export default function QuizzesManager({ isDark = true }) {
           </label>
         </div>
         <p className={`text-[11px] ${muted}`}>
-          Questions are picked from the question bank, spread evenly across the 7 subjects. Without an end time the quiz stays live until you stop it.
+          Questions are picked from the question bank, spread evenly across your active subjects. Without an end time the quiz stays live until you stop it.
         </p>
         {breakdown && (
           <div className={`p-3 rounded-xl border text-xs ${isDark ? 'border-rose-500/30 bg-rose-500/5' : 'border-rose-200 bg-rose-50'}`}>
@@ -304,6 +403,21 @@ export default function QuizzesManager({ isDark = true }) {
                         <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black ${STATE_STYLES[quiz.state] || ''}`}>
                           {quiz.state}
                         </span>
+                        {quiz.subjectFilter && quiz.subjectFilter !== 'All Subjects' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+                            {quiz.subjectFilter}
+                          </span>
+                        )}
+                        {quiz.questionSet && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-400 border border-purple-500/30">
+                            {quiz.questionSet}
+                          </span>
+                        )}
+                        {quiz.difficultyFilter && quiz.difficultyFilter !== 'All Levels' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                            {quiz.difficultyFilter}
+                          </span>
+                        )}
                         {quiz.stats?.pendingRetakeRequests > 0 && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-500/15 text-blue-500 border border-blue-500/40">
                             {quiz.stats.pendingRetakeRequests} retake request(s)

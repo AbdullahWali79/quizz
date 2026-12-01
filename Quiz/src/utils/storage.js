@@ -448,30 +448,60 @@ export const getCompetitionAccessStatusLocal = (customSchedule) => {
   };
 };
 
-export const calculateSubjectDistributionLocal = (totalCount, availableQuestions) => {
+export const calculateSubjectDistributionLocal = (totalCount, availableQuestions, subjectsList = null) => {
   const count = Number(totalCount);
-  if (!count || count < 7) {
+
+  let activeSubjects = Array.isArray(subjectsList)
+    ? subjectsList.filter((s) => s && s.isActive !== false && (s.name || s.id))
+    : getStoredSubjects().filter((s) => s && s.isActive !== false && (s.name || s.id));
+
+  if (activeSubjects.length === 0 && Array.isArray(availableQuestions) && availableQuestions.length > 0) {
+    const seen = new Set();
+    activeSubjects = [];
+    for (const q of availableQuestions) {
+      const name = String(q?.subjectName || q?.subject || '').trim();
+      const key = name.toLowerCase();
+      if (name && !seen.has(key)) {
+        seen.add(key);
+        activeSubjects.push({
+          id: q.subjectId || key.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `subj_${seen.size}`,
+          name,
+        });
+      }
+    }
+  }
+
+  const subjectCount = activeSubjects.length;
+  if (subjectCount === 0) {
     return {
       isValid: false,
-      error: "Every subject must have at least one question. Minimum 7 questions required."
+      error: 'No subjects or questions available. Please add at least one subject and questions first.',
+      subjectBreakdown: {},
+      targetDistribution: {},
     };
   }
 
-  const subjectIds = ['pf', 'oop', 'dsa', 'dbms', 'cn', 'se', 'os'];
-  const subjectNames = {
-    pf: "Programming Fundamentals",
-    oop: "Object Oriented Programming",
-    dsa: "Data Structures & Algorithms",
-    dbms: "Database Systems",
-    cn: "Computer Networks",
-    se: "Software Engineering",
-    os: "Operating Systems"
-  };
+  if (!count || count < subjectCount) {
+    return {
+      isValid: false,
+      error: `Every subject must have at least one question. Minimum ${subjectCount} question${subjectCount > 1 ? 's' : ''} required.`,
+      subjectBreakdown: {},
+      targetDistribution: {},
+    };
+  }
 
-  const matchesSubject = (q, sId) => {
-    const qSid = (q?.subjectId || '').toLowerCase().trim();
-    const qSName = (q?.subjectName || q?.subject || '').toLowerCase().trim();
-    if (qSid === sId) return true;
+  const matchesSubject = (q, subj) => {
+    const sId = String(subj?.id || '').toLowerCase().trim();
+    const sName = String(subj?.name || '').toLowerCase().trim();
+    const sCode = String(subj?.code || '').toLowerCase().trim();
+    const qSid = String(q?.subjectId || '').toLowerCase().trim();
+    const qSName = String(q?.subjectName || q?.subject || '').toLowerCase().trim();
+
+    if (sId && qSid && qSid === sId) return true;
+    if (sName && qSName && qSName === sName) return true;
+    if (sCode && qSid && qSid === sCode) return true;
+    if (sName && qSName && (qSName.includes(sName) || sName.includes(qSName)) && sName.length >= 4) return true;
+
     switch (sId) {
       case 'pf':
         return !qSName.includes('object') && !qSName.includes('oop') &&
@@ -493,25 +523,27 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
     }
   };
 
-  const baseCount = Math.floor(count / 7);
-  const remainder = count % 7;
+  const baseCount = Math.floor(count / subjectCount);
+  const remainder = count % subjectCount;
 
   const targetDistribution = {};
   const actualSelection = [];
   const subjectBreakdown = {};
   const usedIds = new Set();
 
-  for (let i = 0; i < subjectIds.length; i++) {
-    const sId = subjectIds[i];
+  for (let i = 0; i < subjectCount; i++) {
+    const subj = activeSubjects[i];
+    const sId = subj.id || String(subj.name || `subj_${i}`).toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const sName = subj.name || sId;
     const needed = baseCount + (i < remainder ? 1 : 0);
     targetDistribution[sId] = needed;
 
     const subjectQuestions = (availableQuestions || []).filter(
-      (q) => q && !usedIds.has(q.id) && matchesSubject(q, sId)
+      (q) => q && !usedIds.has(q.id) && matchesSubject(q, subj)
     );
 
     subjectBreakdown[sId] = {
-      name: subjectNames[sId],
+      name: sName,
       required: needed,
       available: subjectQuestions.length,
       hasEnough: subjectQuestions.length >= needed
@@ -520,7 +552,7 @@ export const calculateSubjectDistributionLocal = (totalCount, availableQuestions
     if (subjectQuestions.length < needed) {
       return {
         isValid: false,
-        error: `Subject "${subjectNames[sId]}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions.`,
+        error: `Subject "${sName}" has only ${subjectQuestions.length} questions in the bank, but ${needed} are required for an even distribution of ${count} questions.`,
         subjectBreakdown,
         targetDistribution
       };
@@ -720,22 +752,58 @@ export const DEFAULT_QUESTIONS = [
   }
 ];
 
+const STORAGE_ROUND_LABELS = {
+  1: 'Round 1 (MCQs)',
+  2: 'Round 2 (Core Concepts)',
+  3: 'Round 3 (Rapid Fire)',
+  4: 'Round 4 (Buzzer Round)',
+};
+
+export const normalizeQuestionRecord = (q = {}) => {
+  const opts = (q.options && Array.isArray(q.options) && q.options.length > 0)
+    ? q.options
+    : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D'];
+  const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
+  const subjectLabel = String(q.subjectName || q.subject || 'General Computer Science').trim();
+  const roundLabel = String(q.round || STORAGE_ROUND_LABELS[rNum] || `Round ${rNum}`).trim();
+  const questionSet = String(q.questionSet || q.topic || q.set || '').trim();
+  const rawDiff = String(q.difficulty || 'Moderate').trim();
+  const diffLow = rawDiff.toLowerCase();
+  const difficulty = diffLow === 'easy' ? 'Easy' : (diffLow === 'advance' || diffLow === 'advanced') ? 'Advance' : diffLow === 'hard' ? 'Hard' : diffLow === 'moderate' || diffLow === 'medium' ? 'Moderate' : (rawDiff || 'Moderate');
+  const correctIdx = typeof q.correct === 'number' ? q.correct : ({ A: 0, B: 1, C: 2, D: 3 }[String(q.correctOption || 'A').toUpperCase()] ?? 0);
+
+  return {
+    ...q,
+    subject: subjectLabel,
+    subjectName: subjectLabel,
+    round: roundLabel,
+    roundNumber: rNum,
+    topic: questionSet,
+    questionSet,
+    difficulty,
+    options: opts,
+    optionA: q.optionA || opts[0] || '',
+    optionB: q.optionB || opts[1] || '',
+    optionC: q.optionC || opts[2] || '',
+    optionD: q.optionD || opts[3] || '',
+    correct: correctIdx,
+    correctOption: q.correctOption || ['A', 'B', 'C', 'D'][correctIdx] || 'A',
+  };
+};
+
 export const getStoredQuestions = () => {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.QUESTIONS);
-    let list = raw ? JSON.parse(raw) : DEFAULT_QUESTIONS;
-    if (!Array.isArray(list) || list.length === 0) list = DEFAULT_QUESTIONS;
-    return list.map((q) => ({
-      ...q,
-      options: (q.options && Array.isArray(q.options) && q.options.length > 0)
-        ? q.options
-        : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D']
-    }));
+    let list;
+    if (raw === null) {
+      list = DEFAULT_QUESTIONS;
+    } else {
+      const parsed = JSON.parse(raw);
+      list = Array.isArray(parsed) ? parsed : DEFAULT_QUESTIONS;
+    }
+    return list.map(normalizeQuestionRecord);
   } catch {
-    return DEFAULT_QUESTIONS.map((q) => ({
-      ...q,
-      options: [q.optionA, q.optionB, q.optionC, q.optionD]
-    }));
+    return DEFAULT_QUESTIONS.map(normalizeQuestionRecord);
   }
 };
 
@@ -758,6 +826,7 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
     templateRows = [
       {
         'Subject': sName,
+        'Topic_Set': 'Set 1 (Fundamentals)',
         'Round': 'Round 1 (MCQs)',
         'Question': `What is a primary concept or fundamental principle of ${sName}?`,
         'Option_A': 'Primary fundamental definition',
@@ -770,6 +839,7 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
       },
       {
         'Subject': sName,
+        'Topic_Set': 'Set 1 (Fundamentals)',
         'Round': 'Round 2 (Core Concepts)',
         'Question': `Which mechanism or methodology is most effective when working with ${sName}?`,
         'Option_A': 'Brute force approach',
@@ -782,6 +852,7 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
       },
       {
         'Subject': sName,
+        'Topic_Set': 'Set 2 (Core)',
         'Round': 'Round 3 (Rapid Fire)',
         'Question': `Quick check: Which property is guaranteed under standard conditions in ${sName}?`,
         'Option_A': 'Non-deterministic outcome',
@@ -794,6 +865,7 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
       },
       {
         'Subject': sName,
+        'Topic_Set': 'Set 3 (Advance)',
         'Round': 'Round 4 (Buzzer Round)',
         'Question': `High-stakes Buzzer: In advanced ${sName}, what is the critical bottleneck during scaling?`,
         'Option_A': 'Memory overhead and cache misses',
@@ -802,70 +874,49 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
         'Option_D': 'Static type definitions',
         'Correct_Option': 'A',
         'Explanation': 'Cache misses and memory access latency represent the primary hardware bottleneck.',
-        'Difficulty': 'Hard'
+        'Difficulty': 'Advance'
       }
     ];
   } else {
     templateRows = [
       {
-        'Subject': 'Data Structures & Algorithms',
+        'Subject': 'Web Development',
+        'Topic_Set': 'HTTP & REST Basics',
         'Round': 'Round 1 (MCQs)',
-        'Question': 'What is the time complexity of inserting an element at the end of a dynamic array (amortized)?',
-        'Option_A': 'O(1)',
-        'Option_B': 'O(n)',
-        'Option_C': 'O(log n)',
-        'Option_D': 'O(n^2)',
-        'Correct_Option': 'A',
-        'Explanation': 'Dynamic arrays double in capacity periodically, giving an amortized O(1) insertion time.',
-        'Difficulty': 'Moderate'
-      },
-      {
-        'Subject': 'Object-Oriented Programming',
-        'Round': 'Round 1 (MCQs)',
-        'Question': 'Which OOP principle bundles data and functions operating on that data into a single unit?',
-        'Option_A': 'Polymorphism',
-        'Option_B': 'Inheritance',
-        'Option_C': 'Encapsulation',
-        'Option_D': 'Abstraction',
-        'Correct_Option': 'C',
-        'Explanation': 'Encapsulation restricts direct access to an object components and bundles data with methods.',
+        'Question': 'Which HTTP status code indicates that a new resource has been created on the server?',
+        'Option_A': '200 OK',
+        'Option_B': '201 Created',
+        'Option_C': '204 No Content',
+        'Option_D': '400 Bad Request',
+        'Correct_Option': 'B',
+        'Explanation': 'HTTP 201 Created indicates a successful request that created one or more new resources.',
         'Difficulty': 'Easy'
       },
       {
-        'Subject': 'Database Systems',
+        'Subject': 'Web Development',
+        'Topic_Set': 'Caching & Performance',
         'Round': 'Round 2 (Core Concepts)',
-        'Question': 'Which SQL clause is used to filter records resulting from an aggregate function like COUNT or AVG?',
-        'Option_A': 'WHERE',
-        'Option_B': 'HAVING',
-        'Option_C': 'GROUP BY',
-        'Option_D': 'ORDER BY',
+        'Question': 'Which HTTP header specifies how caches should key responses based on request headers such as Accept-Encoding?',
+        'Option_A': 'ETag',
+        'Option_B': 'Vary',
+        'Option_C': 'Pragma',
+        'Option_D': 'Host',
         'Correct_Option': 'B',
-        'Explanation': 'HAVING filters aggregate groups, whereas WHERE filters individual rows before grouping.',
+        'Explanation': 'The Vary header instructs caches which request headers affect response selection.',
         'Difficulty': 'Moderate'
       },
       {
-        'Subject': 'Computer Networks',
-        'Round': 'Round 3 (Rapid Fire)',
-        'Question': 'What is the standard port number for DNS (Domain Name System)?',
-        'Option_A': '21',
-        'Option_B': '53',
-        'Option_C': '80',
-        'Option_D': '443',
-        'Correct_Option': 'B',
-        'Explanation': 'DNS queries and responses primarily communicate using UDP and TCP port 53.',
-        'Difficulty': 'Moderate'
-      },
-      {
-        'Subject': 'Artificial Intelligence',
+        'Subject': 'Website Security',
+        'Topic_Set': 'Browser Security Headers',
         'Round': 'Round 4 (Buzzer Round)',
-        'Question': 'In machine learning, which term describes when a model learns training data noise too closely and fails to generalize?',
-        'Option_A': 'Underfitting',
-        'Option_B': 'Overfitting',
-        'Option_C': 'Convergence',
-        'Option_D': 'Gradient Descent',
-        'Correct_Option': 'B',
-        'Explanation': 'Overfitting happens when a model learns patterns and noise specific to training dataset.',
-        'Difficulty': 'Moderate'
+        'Question': 'Which HTTP response header defends against clickjacking by controlling whether a page can be framed?',
+        'Option_A': 'Content-Security-Policy frame-ancestors / X-Frame-Options',
+        'Option_B': 'X-Powered-By',
+        'Option_C': 'Accept-Ranges',
+        'Option_D': 'Keep-Alive',
+        'Correct_Option': 'A',
+        'Explanation': 'CSP frame-ancestors (and X-Frame-Options) restrict which origins may embed the document in frames.',
+        'Difficulty': 'Advance'
       }
     ];
   }
@@ -874,16 +925,17 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
   
   // Set column widths for friendly viewing in Microsoft Excel
   worksheet['!cols'] = [
-    { wch: 30 }, // Subject
-    { wch: 24 }, // Round
-    { wch: 60 }, // Question
+    { wch: 28 }, // Subject
+    { wch: 24 }, // Topic_Set
+    { wch: 22 }, // Round
+    { wch: 58 }, // Question
     { wch: 22 }, // Option_A
     { wch: 22 }, // Option_B
     { wch: 22 }, // Option_C
     { wch: 22 }, // Option_D
-    { wch: 16 }, // Correct_Option
-    { wch: 50 }, // Explanation
-    { wch: 15 }, // Difficulty
+    { wch: 15 }, // Correct_Option
+    { wch: 48 }, // Explanation
+    { wch: 14 }, // Difficulty
   ];
 
   const safeSubjectName = cleanSubject ? cleanSubject.replace(/[^a-zA-Z0-9]/g, '_') : 'General';
@@ -900,7 +952,8 @@ export const downloadQuestionsTemplate = (targetSubject = '') => {
 export const exportQuestionsToExcel = (questions) => {
   const exportRows = questions.map((q) => ({
     'ID': q.id,
-    'Subject': q.subject,
+    'Subject': q.subject || q.subjectName || '',
+    'Topic_Set': q.questionSet || q.topic || '',
     'Round': q.round,
     'Question': q.question,
     'Option_A': q.optionA || (q.options && q.options[0]) || '',
@@ -916,6 +969,7 @@ export const exportQuestionsToExcel = (questions) => {
   worksheet['!cols'] = [
     { wch: 10 },
     { wch: 28 },
+    { wch: 24 },
     { wch: 22 },
     { wch: 55 },
     { wch: 22 },
@@ -933,7 +987,7 @@ export const exportQuestionsToExcel = (questions) => {
 };
 
 // 3. Parse Uploaded Excel (.xlsx / .xls) or CSV File
-export const parseQuestionsFile = async (file, defaultSubject = '') => {
+export const parseQuestionsFile = async (file, defaultSubject = '', defaultSet = '') => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -961,6 +1015,8 @@ export const parseQuestionsFile = async (file, defaultSubject = '') => {
 
           const detectedSubject = getVal(['Subject', 'subject', 'Category', 'category', 'Course']);
           const subject = detectedSubject || defaultSubject || 'General Computer Science';
+          const detectedSet = getVal(['Topic_Set', 'Topic Set', 'topic_set', 'Topic', 'topic', 'Set', 'set', 'Quiz_Set', 'Date_Set', 'Module']);
+          const questionSet = detectedSet || defaultSet || '';
           const round = getVal(['Round', 'round', 'Stage', 'stage']) || 'Round 1 (MCQs)';
           const questionText = getVal(['Question', 'question', 'Question Text', 'QuestionText', 'Statement']);
           const optA = getVal(['Option_A', 'Option A', 'optionA', 'option_a', 'A', 'a', 'OptA']);
@@ -1001,6 +1057,8 @@ export const parseQuestionsFile = async (file, defaultSubject = '') => {
             round,
             roundNumber: typeof round === 'string' && round.includes('2') ? 2 : typeof round === 'string' && round.includes('3') ? 3 : typeof round === 'string' && round.includes('4') ? 4 : 1,
             subjectName: subject,
+            topic: questionSet,
+            questionSet,
             isActive: true,
             question: questionText,
             optionA: optionsList[0],

@@ -138,14 +138,22 @@ export default function Subjects({ subjects: propSubjects }) {
             <span>Curriculum & Domains</span>
           </div>
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-heading font-black text-slate-900 dark:text-white mb-4">
-            Seven Core <span className="text-[#3b82f6]">Competition Subjects</span>
+            {subjectsList.length === 7 ? 'Seven Core' : subjectsList.length > 0 ? `${subjectsList.length} Core` : 'Active'}{' '}
+            <span className="text-[#3b82f6]">Competition Subjects</span>
           </h2>
           <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed">
-            Every question across all four rounds is authoritatively drafted across these seven foundational computer science fields.
+            {subjectsList.length > 0
+              ? `Every question is curated across ${subjectsList.length === 7 ? 'these seven foundational' : 'these configured'} competition subjects with Easy, Moderate, and Advance difficulty levels.`
+              : 'Subjects are currently being updated by the administrator. Check back soon!'}
           </p>
         </div>
 
-        {/* 7 Subject Cards Grid */}
+        {subjectsList.length === 0 ? (
+          <div className="p-10 rounded-2xl border border-slate-800 bg-slate-900/50 text-center text-slate-400 text-sm">
+            No subjects configured right now. Administrators can add subjects in the Admin Console.
+          </div>
+        ) : (
+        /* Subject Cards Grid */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
           {subjectsList.map((subject, index) => {
             const meta = getSubjectMeta(subject);
@@ -220,6 +228,7 @@ export default function Subjects({ subjects: propSubjects }) {
             );
           })}
         </div>
+        )}
 
       </div>
 
