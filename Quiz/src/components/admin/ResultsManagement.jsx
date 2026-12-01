@@ -1,42 +1,58 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  Trophy, 
-  Award, 
-  CheckCircle2, 
-  AlertCircle, 
-  Eye, 
-  EyeOff, 
-  RefreshCw, 
-  Users, 
-  Search, 
-  Filter, 
-  Download, 
+import {
+  Trophy,
+  Award,
+  CheckCircle2,
+  AlertCircle,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  Users,
+  Search,
+  Download,
   Printer,
-  Sparkles,
   Clock,
-  CheckCircle,
-  XCircle,
-  HelpCircle,
-  FileSpreadsheet,
   X,
-  Medal,
-  ChevronRight
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  FileText,
+  RotateCcw,
+  BookOpen,
+  GraduationCap,
 } from 'lucide-react';
-import { 
-  apiGetLeaderboard, 
-  apiPublishResults 
+import {
+  apiGetLeaderboard,
+  apiPublishResults,
 } from '../../utils/api';
 import { getStoredParticipants } from '../../utils/storage';
+import { COMPETITION_SUBJECTS } from '../../data/competitionData';
+import { downloadCompactResultsPdf } from '../../utils/resultsPdfReport';
+
+const SORT_LABELS = {
+  score_desc: 'Marks: Top to Bottom (Highest First)',
+  score_asc: 'Marks: Bottom to Top (Lowest First)',
+  name_asc: 'Student Name (A → Z)',
+};
 
 export default function ResultsManagement({ isDark = true }) {
-  const [leaderboardData, setLeaderboardData] = useState({ leaderboard: [], stats: null, totalCompetitors: 0 });
+  const [leaderboardData, setLeaderboardData] = useState({
+    leaderboard: [],
+    stats: null,
+    subjectsCatalog: [],
+    totalCompetitors: 0,
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'COMPLETED' | 'IN_PROGRESS' | 'PENDING'
+  const [subjectFilter, setSubjectFilter] = useState('ALL'); // 'ALL' | subjectId
+  const [classFilter, setClassFilter] = useState('ALL'); // 'ALL' | degreeProgram
+  const [semesterFilter, setSemesterFilter] = useState('ALL'); // 'ALL' | semester
+  const [studentFilter, setStudentFilter] = useState('ALL'); // 'ALL' | studentId
+  const [sortOrder, setSortOrder] = useState('score_desc'); // 'score_desc' | 'score_asc' | 'name_asc'
   const [isPublished, setIsPublished] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMessage, setStatusMessage] = useState({ text: '', isError: false });
   const [selectedStudentDetail, setSelectedStudentDetail] = useState(null);
-  // Standings are per quiz; null = server picks the latest quiz with results
   const [selectedQuizId, setSelectedQuizId] = useState(null);
 
   const fetchResults = async () => {
@@ -46,12 +62,10 @@ export default function ResultsManagement({ isDark = true }) {
       if (lb && Array.isArray(lb.leaderboard) && lb.leaderboard.length > 0) {
         setLeaderboardData(lb);
       } else {
-        // Fallback: build from local storage participants & history
         const localParticipants = getStoredParticipants() || [];
         const built = localParticipants.map((p, idx) => {
           let score = 0;
           let completed = false;
-          let inProg = false;
           let answers = [];
           try {
             const hist = localStorage.getItem(`bob_student_history_${p.studentId}`);
@@ -71,35 +85,38 @@ export default function ResultsManagement({ isDark = true }) {
             studentId: p.studentId,
             fullName: p.fullName,
             email: p.email,
-            department: p.degreeProgram || p.department || 'Computer Science',
+            department: p.department || p.degreeProgram || 'Computer Science',
+            degreeProgram: p.degreeProgram || p.department || 'BS Computer Science',
             campus: p.campus || 'Main Campus',
             semester: p.semester || '4th Semester',
             status: completed ? 'Completed' : 'Pending',
             isCompleted: completed,
-            isInProgress: inProg,
+            isInProgress: false,
             score,
             totalQuestions: 14,
             percentage: Math.round((score / 14) * 100),
             attemptCount: completed ? 1 : 0,
             completedAt: null,
             answers,
+            subjectBreakdown: {},
             isChampion: idx === 0 && score > 0,
           };
         });
 
         setLeaderboardData({
           leaderboard: built,
+          subjectsCatalog: COMPETITION_SUBJECTS.map((s) => ({ id: s.id, code: s.code, name: s.name })),
           stats: {
             totalStudents: built.length,
-            completedCount: built.filter(b => b.isCompleted).length,
+            completedCount: built.filter((b) => b.isCompleted).length,
             inProgressCount: 0,
-            pendingCount: built.filter(b => !b.isCompleted).length,
-            topScore: built.length > 0 ? Math.max(...built.map(b => b.score)) : 0,
-            averageScore: built.filter(b => b.isCompleted).length > 0
-              ? Number((built.filter(b => b.isCompleted).reduce((s, b) => s + b.score, 0) / built.filter(b => b.isCompleted).length).toFixed(1))
-              : 0
+            pendingCount: built.filter((b) => !b.isCompleted).length,
+            topScore: built.length > 0 ? Math.max(...built.map((b) => b.score)) : 0,
+            averageScore: built.filter((b) => b.isCompleted).length > 0
+              ? Number((built.filter((b) => b.isCompleted).reduce((s, b) => s + b.score, 0) / built.filter((b) => b.isCompleted).length).toFixed(1))
+              : 0,
           },
-          totalCompetitors: built.length
+          totalCompetitors: built.length,
         });
       }
     } catch (err) {
@@ -126,69 +143,268 @@ export default function ResultsManagement({ isDark = true }) {
     }
   };
 
-  const exportCSV = () => {
-    const list = leaderboardData.leaderboard;
-    if (!list || list.length === 0) return;
+  // Build dropdown options from live data
+  const subjectOptions = useMemo(() => {
+    const map = new Map();
+    const catalog = (leaderboardData.subjectsCatalog && leaderboardData.subjectsCatalog.length > 0)
+      ? leaderboardData.subjectsCatalog
+      : COMPETITION_SUBJECTS;
+    catalog.forEach((s) => {
+      if (s && s.id) {
+        map.set(String(s.id).toLowerCase(), {
+          id: String(s.id).toLowerCase(),
+          code: s.code || '',
+          name: s.name,
+        });
+      }
+    });
+    (leaderboardData.leaderboard || []).forEach((item) => {
+      const bd = item.subjectBreakdown || {};
+      Object.values(bd).forEach((entry) => {
+        if (entry && entry.subjectId && !map.has(entry.subjectId)) {
+          map.set(entry.subjectId, {
+            id: entry.subjectId,
+            code: '',
+            name: entry.subjectName || entry.subjectId.toUpperCase(),
+          });
+        }
+      });
+    });
+    return Array.from(map.values());
+  }, [leaderboardData.subjectsCatalog, leaderboardData.leaderboard]);
 
-    const headers = ["Rank", "Student ID", "Full Name", "Email", "Department", "Campus", "Status", "Score", "Total MCQs", "Accuracy %", "Attempts", "Completed At"];
-    const rows = list.map((item, idx) => [
-      `"${item.rank || idx + 1}"`,
+  const classOptions = useMemo(() => {
+    const set = new Set();
+    (leaderboardData.leaderboard || []).forEach((item) => {
+      const cls = String(item.degreeProgram || item.department || '').trim();
+      if (cls) set.add(cls);
+    });
+    return Array.from(set).sort();
+  }, [leaderboardData.leaderboard]);
+
+  const semesterOptions = useMemo(() => {
+    const set = new Set();
+    (leaderboardData.leaderboard || []).forEach((item) => {
+      const sem = String(item.semester || '').trim();
+      if (sem) set.add(sem);
+    });
+    return Array.from(set).sort();
+  }, [leaderboardData.leaderboard]);
+
+  const studentOptions = useMemo(() => {
+    return [...(leaderboardData.leaderboard || [])]
+      .sort((a, b) => String(a.fullName || '').localeCompare(String(b.fullName || '')))
+      .map((s) => ({
+        studentId: s.studentId,
+        label: `${s.fullName} (${s.studentId})`,
+      }));
+  }, [leaderboardData.leaderboard]);
+
+  const activeSubjectInfo = useMemo(() => {
+    if (subjectFilter === 'ALL') return null;
+    return subjectOptions.find((s) => s.id === subjectFilter) || { id: subjectFilter, name: subjectFilter.toUpperCase() };
+  }, [subjectFilter, subjectOptions]);
+
+  // Base filtered by Subject, Class, Semester, Student, Search (before status tabs so tab counts stay accurate)
+  const preStatusStudents = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return (leaderboardData.leaderboard || [])
+      .map((item) => {
+        const subEntry = subjectFilter !== 'ALL' ? item.subjectBreakdown?.[subjectFilter] : null;
+        const effectiveScore = subjectFilter !== 'ALL' ? Number(subEntry?.score || 0) : Number(item.score || 0);
+        const effectiveTotal = subjectFilter !== 'ALL' ? Number(subEntry?.total || 0) : Number(item.totalQuestions || 14);
+        const effectiveCorrect = subjectFilter !== 'ALL' ? Number(subEntry?.correct || 0) : Number(item.correctCount ?? item.score ?? 0);
+        const effectivePercentage = subjectFilter !== 'ALL'
+          ? Number(subEntry?.percentage || 0)
+          : Number(item.percentage || 0);
+
+        return {
+          ...item,
+          effectiveScore,
+          effectiveTotal,
+          effectiveCorrect,
+          effectivePercentage,
+          hasSubjectData: subjectFilter === 'ALL' ? true : Boolean(subEntry && subEntry.total > 0),
+        };
+      })
+      .filter((item) => {
+        if (classFilter !== 'ALL') {
+          const itemClass = String(item.degreeProgram || item.department || '').trim();
+          if (itemClass !== classFilter) return false;
+        }
+        if (semesterFilter !== 'ALL') {
+          if (String(item.semester || '').trim() !== semesterFilter) return false;
+        }
+        if (studentFilter !== 'ALL') {
+          if (item.studentId !== studentFilter) return false;
+        }
+        if (q) {
+          const matchQuery =
+            (item.studentId || '').toLowerCase().includes(q) ||
+            (item.fullName || '').toLowerCase().includes(q) ||
+            (item.email || '').toLowerCase().includes(q) ||
+            (item.degreeProgram || '').toLowerCase().includes(q) ||
+            (item.department || '').toLowerCase().includes(q) ||
+            (item.semester || '').toLowerCase().includes(q) ||
+            (item.campus || '').toLowerCase().includes(q);
+          if (!matchQuery) return false;
+        }
+        return true;
+      });
+  }, [leaderboardData.leaderboard, subjectFilter, classFilter, semesterFilter, studentFilter, searchQuery]);
+
+  // Status filter + Dynamic Ascending / Descending Sorting
+  const filteredStudents = useMemo(() => {
+    const list = preStatusStudents.filter((item) => {
+      if (statusFilter === 'ALL') return true;
+      if (statusFilter === 'COMPLETED') return item.isCompleted || item.status === 'Completed';
+      if (statusFilter === 'IN_PROGRESS') return item.isInProgress || item.status === 'In Progress';
+      if (statusFilter === 'PENDING') return !item.isCompleted && !item.isInProgress && item.status !== 'Completed';
+      return true;
+    });
+
+    const sorted = [...list].sort((a, b) => {
+      if (sortOrder === 'score_asc') {
+        if (a.effectiveScore !== b.effectiveScore) return a.effectiveScore - b.effectiveScore;
+        return String(a.fullName || '').localeCompare(String(b.fullName || ''));
+      }
+      if (sortOrder === 'name_asc') {
+        return String(a.fullName || '').localeCompare(String(b.fullName || ''));
+      }
+      // Default: 'score_desc' (Top to Bottom)
+      if (b.effectiveScore !== a.effectiveScore) return b.effectiveScore - a.effectiveScore;
+      if (a.isCompleted && !b.isCompleted) return -1;
+      if (!a.isCompleted && b.isCompleted) return 1;
+      if (a.completedAt && b.completedAt) return new Date(a.completedAt) - new Date(b.completedAt);
+      return String(a.studentId || '').localeCompare(String(b.studentId || ''));
+    });
+
+    return sorted.map((item, idx) => ({
+      ...item,
+      displayRank: idx + 1,
+    }));
+  }, [preStatusStudents, statusFilter, sortOrder]);
+
+  const tabCounts = useMemo(() => ({
+    all: preStatusStudents.length,
+    completed: preStatusStudents.filter((l) => l.isCompleted || l.status === 'Completed').length,
+    inProgress: preStatusStudents.filter((l) => l.isInProgress || l.status === 'In Progress').length,
+    pending: preStatusStudents.filter((l) => !l.isCompleted && !l.isInProgress && l.status !== 'Completed').length,
+  }), [preStatusStudents]);
+
+  const viewStats = useMemo(() => {
+    const completedRows = filteredStudents.filter((l) => l.isCompleted || l.status === 'Completed');
+    const scores = filteredStudents.map((l) => l.effectiveScore);
+    const completedScores = completedRows.map((l) => l.effectiveScore);
+    return {
+      totalStudents: filteredStudents.length,
+      completedCount: completedRows.length,
+      inProgressCount: filteredStudents.filter((l) => l.isInProgress || l.status === 'In Progress').length,
+      pendingCount: filteredStudents.filter((l) => !l.isCompleted && !l.isInProgress && l.status !== 'Completed').length,
+      topScore: scores.length > 0 ? Math.max(...scores) : 0,
+      lowestScore: completedScores.length > 0 ? Math.min(...completedScores) : (scores.length > 0 ? Math.min(...scores) : 0),
+      averageScore: completedScores.length > 0
+        ? Number((completedScores.reduce((s, n) => s + n, 0) / completedScores.length).toFixed(1))
+        : 0,
+    };
+  }, [filteredStudents]);
+
+  const hasActiveFilters =
+    subjectFilter !== 'ALL' ||
+    classFilter !== 'ALL' ||
+    semesterFilter !== 'ALL' ||
+    studentFilter !== 'ALL' ||
+    statusFilter !== 'ALL' ||
+    searchQuery.trim() !== '' ||
+    sortOrder !== 'score_desc';
+
+  const resetFilters = () => {
+    setSubjectFilter('ALL');
+    setClassFilter('ALL');
+    setSemesterFilter('ALL');
+    setStudentFilter('ALL');
+    setStatusFilter('ALL');
+    setSearchQuery('');
+    setSortOrder('score_desc');
+  };
+
+  const exportCSV = () => {
+    if (!filteredStudents || filteredStudents.length === 0) return;
+    const subjectCol = activeSubjectInfo ? `${activeSubjectInfo.name} Score` : 'Total Score';
+    const headers = [
+      '#',
+      'Student ID',
+      'Full Name',
+      'Email',
+      'Class / Program',
+      'Semester',
+      'Campus',
+      'Status',
+      subjectCol,
+      'Out Of',
+      'Accuracy %',
+      'Attempts',
+      'Completed At',
+    ];
+    const rows = filteredStudents.map((item, idx) => [
+      `"${item.displayRank || idx + 1}"`,
       `"${item.studentId}"`,
       `"${item.fullName}"`,
       `"${item.email || ''}"`,
-      `"${item.department || 'Computer Science'}"`,
+      `"${item.degreeProgram || item.department || 'BS Computer Science'}"`,
+      `"${item.semester || '4th Semester'}"`,
       `"${item.campus || 'Main Campus'}"`,
       `"${item.status || (item.isCompleted ? 'Completed' : 'Pending')}"`,
-      `"${item.score || 0}"`,
-      `"${item.totalQuestions || 14}"`,
-      `"${item.percentage || 0}%"`,
-      `"${item.attemptCount || 1}"`,
-      `"${item.completedAt ? new Date(item.completedAt).toLocaleString() : 'N/A'}"`
+      `"${item.effectiveScore}"`,
+      `"${item.effectiveTotal}"`,
+      `"${item.effectivePercentage}%"`,
+      `"${item.attemptCount || 0}"`,
+      `"${item.completedAt ? new Date(item.completedAt).toLocaleString() : 'N/A'}"`,
     ]);
 
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Battle_of_Brains_Student_Results_${new Date().toISOString().slice(0, 10)}.csv`);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `COMSATS_Quiz_Results_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // Filtered leaderboard
-  const filteredStudents = useMemo(() => {
-    return (leaderboardData.leaderboard || []).filter((item) => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchQuery = !q || 
-        (item.studentId || '').toLowerCase().includes(q) ||
-        (item.fullName || '').toLowerCase().includes(q) ||
-        (item.department || '').toLowerCase().includes(q) ||
-        (item.campus || '').toLowerCase().includes(q);
-
-      const matchStatus = 
-        statusFilter === 'ALL' ||
-        (statusFilter === 'COMPLETED' && (item.isCompleted || item.status === 'Completed')) ||
-        (statusFilter === 'IN_PROGRESS' && (item.isInProgress || item.status === 'In Progress')) ||
-        (statusFilter === 'PENDING' && (!item.isCompleted && !item.isInProgress && item.status !== 'Completed'));
-
-      return matchQuery && matchStatus;
-    });
-  }, [leaderboardData.leaderboard, searchQuery, statusFilter]);
-
-  const stats = leaderboardData.stats || {
-    totalStudents: leaderboardData.leaderboard.length,
-    completedCount: leaderboardData.leaderboard.filter(l => l.isCompleted || l.status === 'Completed').length,
-    inProgressCount: leaderboardData.leaderboard.filter(l => l.isInProgress || l.status === 'In Progress').length,
-    pendingCount: leaderboardData.leaderboard.filter(l => !l.isCompleted && l.status !== 'Completed').length,
-    topScore: leaderboardData.leaderboard.length > 0 ? Math.max(...leaderboardData.leaderboard.map(l => l.score || 0)) : 0,
-    averageScore: 0
+  const handleDownloadPdf = async () => {
+    if (!filteredStudents || filteredStudents.length === 0) {
+      setStatusMessage({ text: 'No records to export in current filter.', isError: true });
+      return;
+    }
+    setExportingPdf(true);
+    try {
+      await downloadCompactResultsPdf({
+        rows: filteredStudents,
+        quizTitle: leaderboardData.quizTitle || 'Battle of Brains 2026',
+        subjectLabel: activeSubjectInfo ? `${activeSubjectInfo.code ? `${activeSubjectInfo.code} ` : ''}${activeSubjectInfo.name}` : 'All Subjects (Overall)',
+        classLabel: classFilter === 'ALL' ? 'All Classes' : classFilter,
+        semesterLabel: semesterFilter === 'ALL' ? 'All Semesters' : semesterFilter,
+        statusLabel: statusFilter === 'ALL' ? 'All Statuses' : statusFilter,
+        sortLabel: SORT_LABELS[sortOrder] || SORT_LABELS.score_desc,
+        searchQuery: studentFilter !== 'ALL' ? studentFilter : searchQuery.trim(),
+        stats: viewStats,
+      });
+      setStatusMessage({ text: 'Compact COMSATS PDF report downloaded!', isError: false });
+    } catch (err) {
+      setStatusMessage({ text: `PDF export failed: ${err.message}`, isError: true });
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   // Theme Helpers
   const cardTheme = isDark
     ? 'bg-slate-900/90 border-slate-800 text-slate-100 shadow-xl'
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const inputTheme = isDark
+    ? 'bg-slate-950 border-slate-700 text-white placeholder-slate-500 focus:border-blue-500'
+    : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-blue-600 focus:bg-white';
 
   const headingColor = isDark ? 'text-white' : 'text-slate-900';
   const subtextColor = isDark ? 'text-slate-400' : 'text-slate-600';
@@ -196,72 +412,85 @@ export default function ResultsManagement({ isDark = true }) {
   const tableRowHover = isDark ? 'hover:bg-slate-800/40 border-slate-800/70' : 'hover:bg-blue-50/40 border-slate-200';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Top Header Card */}
-      <div className={`p-6 sm:p-7 rounded-2xl border ${cardTheme} relative overflow-hidden`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3">
-              <span className={`p-3 rounded-2xl border ${
-                isDark 
-                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' 
-                  : 'bg-emerald-50 text-emerald-600 border-emerald-200 shadow-sm'
-              }`}>
-                <Award className="w-6 h-6" />
-              </span>
-              <div>
-                <h1 className={`text-2xl sm:text-3xl font-heading font-black tracking-tight ${headingColor}`}>
-                  Student Results & Official Standings
-                </h1>
-                <p className={`text-xs sm:text-sm mt-0.5 font-medium ${subtextColor}`}>
-                  Standings for one quiz at a time • All Registered Students & Live Scores
-                </p>
-                {Array.isArray(leaderboardData.quizzes) && leaderboardData.quizzes.length > 0 && (
-                  <select
-                    value={selectedQuizId || leaderboardData.quizId || ''}
-                    onChange={(e) => setSelectedQuizId(e.target.value || null)}
-                    className={`mt-2 px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'}`}
-                  >
-                    {leaderboardData.quizzes.map((q) => (
-                      <option key={q.id} value={q.id}>{q.title} ({q.state.toLowerCase()})</option>
-                    ))}
-                  </select>
-                )}
-              </div>
+      <div className={`p-5 sm:p-6 rounded-2xl border ${cardTheme}`}>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <img
+              src="/images/comsats-logo.jpg"
+              alt="COMSATS University Islamabad Logo"
+              className="w-11 h-11 rounded-full object-cover bg-white p-0.5 border border-slate-200 shadow-sm shrink-0"
+            />
+            <div>
+              <h1 className={`text-xl sm:text-2xl font-heading font-black tracking-tight ${headingColor}`}>
+                Quiz Results & Official Reporting
+              </h1>
+              <p className={`text-xs sm:text-sm mt-0.5 font-medium ${subtextColor}`}>
+                Filter by Subject, Class, Semester, or Student • Sort Top↔Bottom • Export Compact COMSATS PDF
+              </p>
+              {Array.isArray(leaderboardData.quizzes) && leaderboardData.quizzes.length > 0 && (
+                <select
+                  value={selectedQuizId || leaderboardData.quizId || ''}
+                  onChange={(e) => setSelectedQuizId(e.target.value || null)}
+                  className={`mt-2.5 px-3 py-1.5 rounded-lg border text-xs font-bold ${inputTheme}`}
+                >
+                  {leaderboardData.quizzes.map((q) => (
+                    <option key={q.id} value={q.id}>{q.title} ({q.state.toLowerCase()})</option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
           {/* Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={exportCSV}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-heading font-bold text-xs shadow-md shadow-emerald-500/20 transition-all cursor-pointer"
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={exportingPdf || filteredStudents.length === 0}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-blue-600 disabled:opacity-50 text-white font-heading font-bold text-xs shadow-md transition-all cursor-pointer"
+              title="Download current filtered & sorted results as a compact PDF with COMSATS logo"
             >
-              <Download className="w-4 h-4" />
-              <span>Export CSV / Excel</span>
+              <FileText className="w-4 h-4" />
+              <span>{exportingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
             </button>
 
             <button
+              type="button"
+              onClick={exportCSV}
+              disabled={filteredStudents.length === 0}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-heading font-bold text-xs shadow-md transition-all cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>CSV / Excel</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleTogglePublish}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-heading font-bold transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-heading font-bold transition-all cursor-pointer ${
                 isPublished
-                  ? 'bg-blue-600 hover:bg-blue-500 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                  ? isDark
+                    ? 'bg-slate-800 hover:bg-slate-700 text-emerald-400 border-emerald-500/30'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
                   : isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
               }`}
             >
               {isPublished ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-              <span>{isPublished ? 'Public: Published' : 'Public: Hidden'}</span>
+              <span>{isPublished ? 'Published' : 'Hidden'}</span>
             </button>
 
             <button
+              type="button"
               onClick={fetchResults}
               disabled={loading}
               className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
                 isDark
                   ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300 shadow-sm'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
               }`}
               title="Refresh results"
             >
@@ -273,114 +502,260 @@ export default function ResultsManagement({ isDark = true }) {
 
       {/* Notifications */}
       {statusMessage.text && (
-        <div className={`p-4 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+        <div className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
           statusMessage.isError
-            ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+            ? 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
         }`}>
           <span>{statusMessage.text}</span>
-          <button onClick={() => setStatusMessage({ text: '', isError: false })}>
+          <button type="button" onClick={() => setStatusMessage({ text: '', isError: false })} className="cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* 4 Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {/* Total Students */}
-        <div className={`p-5 rounded-2xl border ${cardTheme}`}>
+      {/* 4 Summary Metric Cards (Reflect Current Filter) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div className={`p-4 rounded-2xl border ${cardTheme}`}>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Enrolled</span>
-            <Users className="w-5 h-5 text-blue-500" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {hasActiveFilters ? 'Filtered Students' : 'Total Enrolled'}
+            </span>
+            <Users className="w-4 h-4 text-blue-500" />
           </div>
-          <div className={`text-2xl sm:text-3xl font-heading font-black mt-2 ${headingColor}`}>
-            {stats.totalStudents}
+          <div className={`text-2xl font-heading font-black mt-1.5 ${headingColor}`}>
+            {viewStats.totalStudents}
           </div>
-          <span className="text-[11px] text-blue-500 font-medium">Registered Candidates</span>
+          <span className="text-[11px] text-blue-500 font-medium">
+            {activeSubjectInfo ? activeSubjectInfo.name : 'All Registered Candidates'}
+          </span>
         </div>
 
-        {/* Completed Attempts */}
-        <div className={`p-5 rounded-2xl border ${cardTheme}`}>
+        <div className={`p-4 rounded-2xl border ${cardTheme}`}>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Completed Quizzes</span>
-            <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Completed</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
-          <div className={`text-2xl sm:text-3xl font-heading font-black mt-2 ${headingColor}`}>
-            {stats.completedCount}
+          <div className={`text-2xl font-heading font-black mt-1.5 ${headingColor}`}>
+            {viewStats.completedCount}
           </div>
-          <span className="text-[11px] text-emerald-500 font-medium">Submitted & Graded</span>
+          <span className="text-[11px] text-emerald-500 font-medium">
+            {viewStats.pendingCount} Pending
+          </span>
         </div>
 
-        {/* Pending / In Progress */}
-        <div className={`p-5 rounded-2xl border ${cardTheme}`}>
+        <div className={`p-4 rounded-2xl border ${cardTheme}`}>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Pending / Waiting</span>
-            <Clock className="w-5 h-5 text-amber-500" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Highest Marks</span>
+            <Trophy className="w-4 h-4 text-amber-500" />
           </div>
-          <div className={`text-2xl sm:text-3xl font-heading font-black mt-2 ${headingColor}`}>
-            {stats.pendingCount}
+          <div className="text-2xl font-heading font-black mt-1.5 text-amber-500">
+            {viewStats.topScore} <span className="text-xs font-normal text-slate-400">pts</span>
           </div>
-          <span className="text-[11px] text-amber-500 font-medium">Awaiting Attempt</span>
+          <span className="text-[11px] text-slate-400 font-medium">
+            Lowest: {viewStats.lowestScore} pts
+          </span>
         </div>
 
-        {/* Top Score */}
-        <div className={`p-5 rounded-2xl border ${cardTheme}`}>
+        <div className={`p-4 rounded-2xl border ${cardTheme}`}>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Tournament Leader</span>
-            <Trophy className="w-5 h-5 text-yellow-500" />
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Average Marks</span>
+            <Award className="w-4 h-4 text-indigo-500" />
           </div>
-          <div className={`text-2xl sm:text-3xl font-heading font-black mt-2 text-amber-400`}>
-            {stats.topScore} <span className="text-xs font-normal text-slate-400">pts</span>
+          <div className={`text-2xl font-heading font-black mt-1.5 ${headingColor}`}>
+            {viewStats.averageScore} <span className="text-xs font-normal text-slate-400">pts</span>
           </div>
-          <span className="text-[11px] text-slate-400 font-medium">Highest Achieved</span>
+          <span className="text-[11px] text-slate-400 font-medium">Across Completed</span>
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className={`p-4 rounded-2xl border ${cardTheme} flex flex-col md:flex-row items-center justify-between gap-3`}>
-        {/* Search */}
-        <div className="relative w-full md:w-80">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by ID, Name, Department..."
-            className={`w-full pl-9 pr-4 py-2 rounded-xl border text-xs font-medium focus:outline-none ${
-              isDark 
-                ? 'bg-slate-950 border-slate-700 text-white placeholder-slate-500 focus:border-blue-500' 
-                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-blue-600 focus:bg-white'
-            }`}
-          />
+      {/* Multi-Dimensional Reporting Filters + Asc/Desc Sort Bar */}
+      <div className={`p-4 rounded-2xl border ${cardTheme} space-y-3.5`}>
+        {/* Row 1: Subject-wise, Class-wise, Semester, Student-wise, Search */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          {/* Subject-wise */}
+          <div>
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+              <BookOpen className="w-3 h-3 text-blue-500" />
+              <span>Subject-Wise</span>
+            </label>
+            <select
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value)}
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
+            >
+              <option value="ALL">All Subjects (Total Score)</option>
+              {subjectOptions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.code ? `${s.code} — ${s.name}` : s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Class-wise */}
+          <div>
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+              <GraduationCap className="w-3 h-3 text-indigo-500" />
+              <span>Class-Wise</span>
+            </label>
+            <select
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
+            >
+              <option value="ALL">All Classes / Programs</option>
+              {classOptions.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* Semester */}
+          <div>
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1 block">
+              Semester
+            </label>
+            <select
+              value={semesterFilter}
+              onChange={(e) => setSemesterFilter(e.target.value)}
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
+            >
+              <option value="ALL">All Semesters</option>
+              {semesterOptions.map((sem) => (
+                <option key={sem} value={sem}>{sem}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* Student-wise picker */}
+          <div>
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1 block">
+              Student-Wise
+            </label>
+            <select
+              value={studentFilter}
+              onChange={(e) => setStudentFilter(e.target.value)}
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
+            >
+              <option value="ALL">All Students ({studentOptions.length})</option>
+              {studentOptions.map((st) => (
+                <option key={st.studentId} value={st.studentId}>{st.label}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* Search */}
+          <div>
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1 block">
+              Quick Search
+            </label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ID, Name, Email, Campus..."
+                className={`w-full pl-8 pr-3 py-2 rounded-xl border text-xs font-medium focus:outline-none ${inputTheme}`}
+              />
+            </div>
+          </div>
         </div>
 
-        {/* Status Filter Tabs */}
-        <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
-          {[
-            { id: 'ALL', label: 'All Students', count: leaderboardData.leaderboard.length },
-            { id: 'COMPLETED', label: 'Completed', count: stats.completedCount },
-            { id: 'IN_PROGRESS', label: 'In Progress', count: stats.inProgressCount },
-            { id: 'PENDING', label: 'Pending', count: stats.pendingCount },
-          ].map((tab) => (
+        {/* Row 2: Status Tabs + Ascending / Descending Marks Sort + Reset */}
+        <div className={`pt-3 border-t flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          {/* Status Filter Tabs */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: 'ALL', label: 'All', count: tabCounts.all },
+              { id: 'COMPLETED', label: 'Completed', count: tabCounts.completed },
+              { id: 'IN_PROGRESS', label: 'In Progress', count: tabCounts.inProgress },
+              { id: 'PENDING', label: 'Pending', count: tabCounts.pending },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  statusFilter === tab.id
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : isDark
+                      ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                  statusFilter === tab.id ? 'bg-white/20 text-white' : isDark ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-700'
+                }`}>
+                  {tab.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {/* Ascending / Descending Sort Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-400 mr-1">Sort Marks:</span>
             <button
-              key={tab.id}
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-                statusFilter === tab.id
-                  ? 'bg-blue-600 text-white shadow-sm'
+              type="button"
+              onClick={() => setSortOrder('score_desc')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                sortOrder === 'score_desc'
+                  ? 'bg-indigo-600 text-white shadow-sm'
                   : isDark
-                  ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+              title="Highest marks on top (Descending)"
+            >
+              <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+              <span>Top → Bottom (Desc)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSortOrder('score_asc')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                sortOrder === 'score_asc'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : isDark
+                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+              title="Lowest marks on top (Ascending)"
+            >
+              <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+              <span>Bottom → Top (Asc)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSortOrder('name_asc')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                sortOrder === 'name_asc'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : isDark
+                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <span>{tab.label}</span>
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                statusFilter === tab.id ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-              }`}>
-                {tab.count}
-              </span>
+              A → Z
             </button>
-          ))}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-500 hover:bg-rose-500/10 border border-rose-500/30 inline-flex items-center gap-1 cursor-pointer ml-1"
+                title="Reset all filters"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -390,15 +765,17 @@ export default function ResultsManagement({ isDark = true }) {
           <table className="w-full text-left text-xs">
             <thead className={`border-b text-[11px] font-heading font-black uppercase tracking-wider ${tableHeaderBg}`}>
               <tr>
-                <th className="p-4 w-14 text-center">Rank</th>
-                <th className="p-4">Candidate Information</th>
-                <th className="p-4">Department & Campus</th>
-                <th className="p-4 text-center">Status</th>
-                <th className="p-4 text-center">Score / Out of</th>
-                <th className="p-4 text-center">Accuracy %</th>
-                <th className="p-4 text-center">Attempt</th>
-                <th className="p-4 text-center">Completion Time</th>
-                <th className="p-4 text-right">Actions</th>
+                <th className="p-3.5 w-14 text-center">#</th>
+                <th className="p-3.5">Candidate Information</th>
+                <th className="p-3.5">Class & Semester</th>
+                <th className="p-3.5 text-center">Status</th>
+                <th className="p-3.5 text-center">
+                  {activeSubjectInfo ? `${activeSubjectInfo.name} Marks` : 'Score / Out of'}
+                </th>
+                <th className="p-3.5 text-center">Accuracy %</th>
+                <th className="p-3.5 text-center">Attempt</th>
+                <th className="p-3.5 text-center">Completed At</th>
+                <th className="p-3.5 text-right">Actions</th>
               </tr>
             </thead>
 
@@ -408,28 +785,28 @@ export default function ResultsManagement({ isDark = true }) {
                   <td colSpan="9" className="p-10 text-center text-slate-400">
                     <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-50" />
                     <p className="font-heading font-bold text-sm">No student records matching your filter</p>
-                    <p className="text-xs mt-1">Try adjusting the search query or status filter above.</p>
+                    <p className="text-xs mt-1">Try adjusting Subject, Class, Semester, or Search filters above.</p>
                   </td>
                 </tr>
               ) : (
                 filteredStudents.map((item, idx) => {
                   const isCompleted = item.isCompleted || item.status === 'Completed';
                   const isInProg = item.isInProgress || item.status === 'In Progress';
-                  const rank = item.rank || idx + 1;
+                  const rank = item.displayRank || idx + 1;
 
                   return (
                     <tr key={item.studentId} className={`transition-colors ${tableRowHover}`}>
-                      {/* Rank */}
-                      <td className="p-4 text-center">
-                        {isCompleted && rank === 1 ? (
+                      {/* Rank / Row Order */}
+                      <td className="p-3.5 text-center">
+                        {sortOrder === 'score_desc' && isCompleted && rank === 1 ? (
                           <span className="w-7 h-7 rounded-full bg-amber-400/20 text-amber-500 font-black text-xs inline-flex items-center justify-center border border-amber-400/40">
                             🥇
                           </span>
-                        ) : isCompleted && rank === 2 ? (
+                        ) : sortOrder === 'score_desc' && isCompleted && rank === 2 ? (
                           <span className="w-7 h-7 rounded-full bg-slate-300/20 text-slate-400 font-black text-xs inline-flex items-center justify-center border border-slate-400/40">
                             🥈
                           </span>
-                        ) : isCompleted && rank === 3 ? (
+                        ) : sortOrder === 'score_desc' && isCompleted && rank === 3 ? (
                           <span className="w-7 h-7 rounded-full bg-amber-700/20 text-amber-600 font-black text-xs inline-flex items-center justify-center border border-amber-700/40">
                             🥉
                           </span>
@@ -441,87 +818,96 @@ export default function ResultsManagement({ isDark = true }) {
                       </td>
 
                       {/* Candidate Information */}
-                      <td className="p-4">
+                      <td className="p-3.5">
                         <div className="flex items-center gap-2.5">
-                          <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 font-mono font-bold text-xs select-all">
+                          <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 font-mono font-bold text-xs select-all shrink-0">
                             {item.studentId}
                           </span>
-                          <div>
-                            <strong className={`font-heading font-black block text-sm ${headingColor}`}>
+                          <div className="min-w-0">
+                            <strong className={`font-heading font-black block text-sm truncate ${headingColor}`}>
                               {item.fullName}
                             </strong>
-                            <span className="text-[11px] text-slate-400">{item.email}</span>
+                            <span className="text-[11px] text-slate-400 truncate block">{item.email}</span>
                           </div>
                         </div>
                       </td>
 
-                      {/* Department & Campus */}
-                      <td className="p-4">
-                        <div className={`font-medium ${headingColor}`}>{item.department || 'Computer Science'}</div>
-                        <span className="text-[11px] text-slate-400">{item.campus || 'Main Campus'} • {item.semester || '4th Semester'}</span>
+                      {/* Class & Semester */}
+                      <td className="p-3.5">
+                        <div className={`font-semibold ${headingColor}`}>
+                          {item.degreeProgram || item.department || 'BS Computer Science'}
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          {item.semester || '4th Semester'} • {item.campus || 'Main Campus'}
+                        </span>
                       </td>
 
                       {/* Status */}
-                      <td className="p-4 text-center">
+                      <td className="p-3.5 text-center">
                         {isCompleted ? (
-                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 whitespace-nowrap">
                             ✓ Completed
                           </span>
                         ) : isInProg ? (
-                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 animate-pulse">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 animate-pulse whitespace-nowrap">
                             ⏳ In Progress
                           </span>
                         ) : (
-                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-300 dark:border-slate-700">
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-300 dark:border-slate-700 whitespace-nowrap">
                             Pending
                           </span>
                         )}
                       </td>
 
                       {/* Score */}
-                      <td className="p-4 text-center">
+                      <td className="p-3.5 text-center">
                         <span className={`text-base font-heading font-black font-mono ${
                           isCompleted ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
                         }`}>
-                          {item.score || 0}
+                          {item.effectiveScore}
                         </span>
-                        <span className="text-[11px] text-slate-400 font-mono"> / {item.totalQuestions || 14}</span>
+                        <span className="text-[11px] text-slate-400 font-mono"> / {item.effectiveTotal}</span>
+                        {subjectFilter !== 'ALL' && (
+                          <div className="text-[10px] text-slate-400">
+                            Overall: {item.score} / {item.totalQuestions}
+                          </div>
+                        )}
                       </td>
 
                       {/* Accuracy */}
-                      <td className="p-4 text-center">
+                      <td className="p-3.5 text-center">
                         <div className="flex flex-col items-center">
                           <span className={`font-mono font-bold ${
-                            item.percentage >= 80 ? 'text-emerald-500' : item.percentage >= 50 ? 'text-blue-500' : 'text-slate-400'
+                            item.effectivePercentage >= 80 ? 'text-emerald-500' : item.effectivePercentage >= 50 ? 'text-blue-500' : 'text-slate-400'
                           }`}>
-                            {item.percentage || 0}%
+                            {item.effectivePercentage}%
                           </span>
                           <div className="w-16 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1">
-                            <div 
+                            <div
                               className={`h-full ${
-                                item.percentage >= 80 ? 'bg-emerald-500' : item.percentage >= 50 ? 'bg-blue-500' : 'bg-slate-400'
-                              }`} 
-                              style={{ width: `${item.percentage || 0}%` }}
+                                item.effectivePercentage >= 80 ? 'bg-emerald-500' : item.effectivePercentage >= 50 ? 'bg-blue-500' : 'bg-slate-400'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(0, item.effectivePercentage || 0))}%` }}
                             />
                           </div>
                         </div>
                       </td>
 
                       {/* Attempt Count */}
-                      <td className="p-4 text-center font-mono font-medium">
+                      <td className="p-3.5 text-center font-mono font-medium">
                         {item.attemptCount > 1 ? (
                           <span className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 text-[10px] font-bold">
-                            Attempt #{item.attemptCount} (Retake)
+                            #{item.attemptCount} (Retake)
                           </span>
                         ) : (
                           <span className="text-slate-500 text-[11px]">
-                            Attempt #{item.attemptCount || 1}
+                            #{item.attemptCount || 0}
                           </span>
                         )}
                       </td>
 
                       {/* Completion Time */}
-                      <td className="p-4 text-center font-mono text-[11px] text-slate-400">
+                      <td className="p-3.5 text-center font-mono text-[11px] text-slate-400">
                         {item.completedAt ? (
                           <span>{new Date(item.completedAt).toLocaleString()}</span>
                         ) : (
@@ -530,33 +916,47 @@ export default function ResultsManagement({ isDark = true }) {
                       </td>
 
                       {/* Actions */}
-                      <td className="p-4 text-right">
+                      <td className="p-3.5 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
+                            type="button"
                             onClick={() => setSelectedStudentDetail(item)}
                             className={`p-2 rounded-lg border transition-all cursor-pointer ${
                               isDark
                                 ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200 shadow-sm'
                             }`}
-                            title="View student breakdown & answers"
+                            title="View student breakdown & subject scores"
                           >
                             <Eye className="w-3.5 h-3.5 text-blue-500" />
                           </button>
 
                           <button
-                            onClick={() => {
-                              setSelectedStudentDetail(item);
-                              setTimeout(() => window.print(), 300);
-                            }}
+                            type="button"
+                            onClick={() => downloadCompactResultsPdf({
+                              rows: [item],
+                              quizTitle: leaderboardData.quizTitle || 'Battle of Brains 2026',
+                              subjectLabel: activeSubjectInfo ? activeSubjectInfo.name : 'All Subjects (Overall)',
+                              classLabel: item.degreeProgram || item.department || 'All',
+                              semesterLabel: item.semester || 'All',
+                              statusLabel: item.status,
+                              sortLabel: 'Individual Student Report',
+                              searchQuery: `${item.fullName} (${item.studentId})`,
+                              stats: {
+                                totalStudents: 1,
+                                completedCount: isCompleted ? 1 : 0,
+                                topScore: item.effectiveScore,
+                                averageScore: item.effectiveScore,
+                              },
+                            })}
                             className={`p-2 rounded-lg border transition-all cursor-pointer ${
                               isDark
                                 ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200 shadow-sm'
                             }`}
-                            title="Print / Save Official Result Card"
+                            title="Download Individual Compact COMSATS PDF"
                           >
-                            <Printer className="w-3.5 h-3.5 text-emerald-500" />
+                            <FileText className="w-3.5 h-3.5 text-emerald-500" />
                           </button>
                         </div>
                       </td>
@@ -569,33 +969,40 @@ export default function ResultsManagement({ isDark = true }) {
         </div>
       </div>
 
-      {/* Detailed Student Answer Breakdown Modal */}
+      {/* Detailed Student Answer & Subject Breakdown Modal */}
       {selectedStudentDetail && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn">
           <div className={`w-full max-w-3xl rounded-3xl border ${cardTheme} shadow-2xl p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto`}>
-            {/* Modal Header */}
             <div className="flex items-start justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
-              <div>
-                <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-blue-500/10 text-blue-500 border border-blue-500/20">
-                  Candidate Result Transcript
-                </span>
-                <h3 className={`text-xl font-heading font-black mt-2 ${headingColor}`}>
-                  {selectedStudentDetail.fullName} ({selectedStudentDetail.studentId})
-                </h3>
-                <p className={`text-xs mt-0.5 ${subtextColor}`}>
-                  {selectedStudentDetail.department} • {selectedStudentDetail.campus}
-                </p>
+              <div className="flex items-center gap-3">
+                <img
+                  src="/images/comsats-logo.jpg"
+                  alt="COMSATS"
+                  className="w-10 h-10 rounded-full object-cover bg-white p-0.5 border border-slate-200 shrink-0"
+                />
+                <div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-blue-500/10 text-blue-500 border border-blue-500/20">
+                    Candidate Result Transcript
+                  </span>
+                  <h3 className={`text-xl font-heading font-black mt-1 ${headingColor}`}>
+                    {selectedStudentDetail.fullName} ({selectedStudentDetail.studentId})
+                  </h3>
+                  <p className={`text-xs mt-0.5 ${subtextColor}`}>
+                    {selectedStudentDetail.degreeProgram || selectedStudentDetail.department} • {selectedStudentDetail.semester} • {selectedStudentDetail.campus}
+                  </p>
+                </div>
               </div>
 
               <button
+                type="button"
                 onClick={() => setSelectedStudentDetail(null)}
-                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-600 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Scorecard Summary Pill Grid */}
+            {/* Scorecard Summary */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-slate-800/60 border border-blue-200 dark:border-slate-700 text-center">
                 <span className="text-[10px] font-bold uppercase text-slate-400">Total Score</span>
@@ -626,33 +1033,63 @@ export default function ResultsManagement({ isDark = true }) {
               </div>
             </div>
 
-            {/* Recorded Questions & Selected Options */}
+            {/* Subject-Wise Breakdown */}
+            {selectedStudentDetail.subjectBreakdown && Object.keys(selectedStudentDetail.subjectBreakdown).length > 0 && (
+              <div className="space-y-2.5">
+                <h4 className={`text-xs font-heading font-black uppercase tracking-wider ${headingColor}`}>
+                  Subject-Wise Performance Breakdown
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {Object.values(selectedStudentDetail.subjectBreakdown).map((sb) => (
+                    <div
+                      key={sb.subjectId}
+                      className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
+                        isDark ? 'bg-slate-800/40 border-slate-700' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div>
+                        <div className={`font-bold ${headingColor}`}>{sb.subjectName}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {sb.correct} correct • {sb.wrong} wrong
+                        </div>
+                      </div>
+                      <div className="text-right font-mono">
+                        <div className="font-black text-blue-500">{sb.score} / {sb.total}</div>
+                        <div className="text-[10px] text-slate-400">{sb.percentage}%</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Question-by-Question Log */}
             <div className="space-y-3">
-              <h4 className={`text-sm font-heading font-black uppercase tracking-wider ${headingColor}`}>
+              <h4 className={`text-xs font-heading font-black uppercase tracking-wider ${headingColor}`}>
                 Question-by-Question Evaluation Breakdown
               </h4>
 
               {selectedStudentDetail.allocatedQuestions && selectedStudentDetail.allocatedQuestions.length > 0 ? (
                 <div className="space-y-3">
                   {selectedStudentDetail.allocatedQuestions.map((q, qIdx) => {
-                    const ans = (selectedStudentDetail.answers || []).find(a => a.questionId === q.id);
+                    const ans = (selectedStudentDetail.answers || []).find((a) => a.questionId === q.id);
                     const isCorrect = ans ? ans.isCorrect : false;
                     const hasAnswered = ans && ans.selectedOptionIndex !== undefined;
 
                     return (
-                      <div 
-                        key={q.id || qIdx} 
+                      <div
+                        key={q.id || qIdx}
                         className={`p-4 rounded-xl border text-xs space-y-2 ${
                           isCorrect
                             ? 'bg-emerald-500/5 border-emerald-500/30'
                             : hasAnswered
-                            ? 'bg-rose-500/5 border-rose-500/30'
-                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700'
+                              ? 'bg-rose-500/5 border-rose-500/30'
+                              : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700'
                         }`}
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-slate-400 font-mono">
-                            Question #{qIdx + 1} • {q.subject || 'Computer Science'}
+                            Question #{qIdx + 1} • {q.subjectName || q.subject || 'Computer Science'}
                           </span>
                           {isCorrect ? (
                             <span className="px-2 py-0.5 rounded-md font-mono font-bold text-[10px] bg-emerald-500/20 text-emerald-500 border border-emerald-500/30">
@@ -680,8 +1117,8 @@ export default function ResultsManagement({ isDark = true }) {
                                 className={`p-2 rounded-lg border text-[11px] font-medium flex items-center justify-between ${
                                   isSelected
                                     ? isCorrect
-                                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400 font-bold'
-                                      : 'bg-rose-500/20 border-rose-500/40 text-rose-400 font-bold'
+                                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-500 font-bold'
+                                      : 'bg-rose-500/20 border-rose-500/40 text-rose-500 font-bold'
                                     : 'bg-slate-100/50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                                 }`}
                               >
@@ -705,17 +1142,18 @@ export default function ResultsManagement({ isDark = true }) {
               )}
             </div>
 
-            {/* Modal Footer */}
             <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
               <button
+                type="button"
                 onClick={() => window.print()}
                 className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer shadow-md"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Official Result Card</span>
+                <span>Print Transcript</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setSelectedStudentDetail(null)}
                 className="py-2.5 px-5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold text-xs cursor-pointer"
               >

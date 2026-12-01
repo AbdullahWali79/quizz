@@ -3,6 +3,7 @@ import {
   saveParticipant,
   generateParticipantId,
   getAdminPassword,
+  setAdminPassword,
   getStoredDetails,
   getStoredSubjects,
   getStoredRounds,
@@ -323,8 +324,12 @@ export async function apiAdminLogin(username, passcode) {
       return { success: true, data };
     }
 
-    // Offline / static host or master fallback
-    if (cleanPass === storedPass || cleanPass === 'admin123') {
+    if (res && data && data.error) {
+      return { success: false, error: data.error };
+    }
+
+    // Offline / static host fallback ONLY when server was unreachable
+    if (!res && (cleanPass === storedPass || cleanPass === 'admin123')) {
       const mockToken = 'local_admin_jwt_' + Date.now();
       setAdminAuthToken(mockToken);
       setAdminAuth(true);
@@ -336,10 +341,6 @@ export async function apiAdminLogin(username, passcode) {
           user: { username: username || 'admin@comsats.edu.pk', role: 'admin', fullName: 'Tournament Director' } 
         } 
       };
-    }
-
-    if (res && data && data.error) {
-      return { success: false, error: data.error };
     }
 
     return { success: false, error: 'Invalid administrator credentials. Passcode does not match.' };
@@ -484,6 +485,24 @@ async function adminRequest(path, { method = 'GET', body } = {}) {
 export async function apiGetAdminMe() {
   const res = await adminRequest('/admin/me');
   if (res.success && res.user) setAdminProfile(res.user);
+  return res;
+}
+
+export async function apiUpdateMyAdminAccount({ currentPassword, newEmail, newPassword, fullName }) {
+  const res = await adminRequest('/admin/my-account', {
+    method: 'PUT',
+    body: { currentPassword, newEmail, newPassword, fullName },
+  });
+  if (res.success) {
+    if (res.token) setAdminAuthToken(res.token);
+    if (res.user) setAdminProfile(res.user);
+    if (res.adminEmail && (!res.user || res.user.adminLevel !== 'sub')) {
+      setAdminEmail(res.adminEmail);
+    }
+    if (newPassword && (!res.user || res.user.adminLevel !== 'sub')) {
+      setAdminPassword(newPassword);
+    }
+  }
   return res;
 }
 

@@ -19,6 +19,8 @@ import {
   getScheduleFromSupabase,
   syncSubAdminsToSupabase,
   getSubAdminsFromSupabase,
+  syncAdminCredentialsToSupabase,
+  getAdminCredentialsFromSupabase,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -82,6 +84,7 @@ app.use((req, res, next) => {
 // pull newer data from Supabase (throttled), so every instance sees the same participants and state.
 let lastLocalWriteAt = 0;      // when this instance last wrote its snapshot (ms)
 let lastSubAdminWriteAt = 0;   // when this instance last wrote subAdmins (ms)
+let lastAdminCredsWriteAt = 0; // when this instance last wrote super admin credentials (ms)
 let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
@@ -134,19 +137,24 @@ function mergeParticipantsFromCloud(localList, cloudList) {
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) return;
   try {
-    const [remoteAt, cloudParticipants, cloudSubAdmins] = await Promise.all([
+    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds] = await Promise.all([
       getSnapshotUpdatedAt(),
       loadParticipantsFromSupabase(),
       getSubAdminsFromSupabase(),
+      getAdminCredentialsFromSupabase(),
     ]);
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase();
       if (snapshot && typeof snapshot === 'object') {
         const preservedSubAdmins = Date.now() - lastSubAdminWriteAt < 5000 ? cachedDB?.subAdmins : null;
+        const preservedEmail = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminEmail : null;
+        const preservedHash = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminPasswordHash : null;
         cachedDB = normalizeDB(snapshot);
         if (Array.isArray(preservedSubAdmins)) {
           cachedDB.subAdmins = preservedSubAdmins;
         }
+        if (preservedEmail) cachedDB.adminEmail = preservedEmail;
+        if (preservedHash) cachedDB.adminPasswordHash = preservedHash;
         lastSnapshotSeenAt = remoteAt;
       }
     }
@@ -156,6 +164,10 @@ async function doRefreshFromSupabase() {
     }
     if (Array.isArray(cloudSubAdmins) && Date.now() - lastSubAdminWriteAt >= 2000) {
       db.subAdmins = cloudSubAdmins;
+    }
+    if (cloudAdminCreds && Date.now() - lastAdminCredsWriteAt >= 2000) {
+      if (cloudAdminCreds.adminEmail) db.adminEmail = cloudAdminCreds.adminEmail;
+      if (cloudAdminCreds.adminPasswordHash) db.adminPasswordHash = cloudAdminCreds.adminPasswordHash;
     }
   } catch (err) {
     console.warn('⚠️ Supabase refresh error:', err.message);
@@ -1487,10 +1499,17 @@ async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankU
   const loginName = String(username || '').trim().toLowerCase();
   const cleanPass = String(passcode || '');
 
-  if (loginName && getSupabaseServerClient()) {
-    const cloudSubs = await getSubAdminsFromSupabase();
+  if (getSupabaseServerClient()) {
+    const [cloudSubs, cloudAdminCreds] = await Promise.all([
+      loginName ? getSubAdminsFromSupabase() : Promise.resolve(null),
+      getAdminCredentialsFromSupabase(),
+    ]);
     if (Array.isArray(cloudSubs)) {
       db.subAdmins = cloudSubs;
+    }
+    if (cloudAdminCreds) {
+      if (cloudAdminCreds.adminEmail) db.adminEmail = cloudAdminCreds.adminEmail;
+      if (cloudAdminCreds.adminPasswordHash) db.adminPasswordHash = cloudAdminCreds.adminPasswordHash;
     }
   }
 
@@ -1537,7 +1556,9 @@ async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankU
     return { matched: false };
   }
 
-  const isMatch = cleanPass === 'admin123' || (db.adminPasswordHash ? bcrypt.compareSync(cleanPass, db.adminPasswordHash) : false);
+  const isMatch = db.adminPasswordHash
+    ? bcrypt.compareSync(cleanPass, db.adminPasswordHash)
+    : cleanPass === 'admin123';
   if (!isMatch) {
     return { matched: true, status: 401, body: { error: 'Invalid administrative passcode.' } };
   }
@@ -1759,9 +1780,151 @@ app.delete('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
   });
 });
 
-// Get Admin Profile (GET /api/admin/profile)
-app.get('/api/admin/profile', requireSuperAdmin, (req, res) => {
+// Update Current Logged-In Admin or Sub-Admin Email / Name / Password (PUT /api/admin/my-account)
+app.put('/api/admin/my-account', requireAdmin, async (req, res) => {
+  const { currentPassword, newEmail, newPassword, fullName } = req.body || {};
+  const cleanCurrent = String(currentPassword || '');
+  const cleanEmail = newEmail !== undefined ? String(newEmail).trim().toLowerCase() : undefined;
+  const cleanNewPass = newPassword !== undefined ? String(newPassword) : '';
+
+  if (!cleanCurrent) {
+    return res.status(400).json({ error: 'Current password is required to save account changes.' });
+  }
+
+  if (cleanEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
   const db = readDB();
+  if (getSupabaseServerClient()) {
+    const [cloudSubs, cloudCreds] = await Promise.all([
+      getSubAdminsFromSupabase(),
+      getAdminCredentialsFromSupabase(),
+    ]);
+    if (Array.isArray(cloudSubs)) db.subAdmins = cloudSubs;
+    if (cloudCreds) {
+      if (cloudCreds.adminEmail) db.adminEmail = cloudCreds.adminEmail;
+      if (cloudCreds.adminPasswordHash) db.adminPasswordHash = cloudCreds.adminPasswordHash;
+    }
+  }
+
+  // Super Admin self-update
+  if (isSuperAdmin(req.user)) {
+    const isMatch = db.adminPasswordHash
+      ? bcrypt.compareSync(cleanCurrent, db.adminPasswordHash)
+      : cleanCurrent === 'admin123';
+    if (!isMatch) {
+      return res.status(400).json({ error: 'Current password does not match.' });
+    }
+    if (cleanNewPass && cleanNewPass.length < 4) {
+      return res.status(400).json({ error: 'New password must be at least 4 characters long.' });
+    }
+    if (cleanEmail && (db.subAdmins || []).some((s) => (s.email || '').toLowerCase() === cleanEmail)) {
+      return res.status(409).json({ error: 'This email is already assigned to a sub-admin.' });
+    }
+
+    if (cleanEmail) db.adminEmail = cleanEmail;
+    if (cleanNewPass) db.adminPasswordHash = bcrypt.hashSync(cleanNewPass, 10);
+
+    const updatedEmail = db.adminEmail || 'admin@comsats.edu.pk';
+    lastAdminCredsWriteAt = Date.now();
+    addAuditLog(updatedEmail, 'ADMIN_CREDENTIALS_UPDATED', 'security', 'admin', {
+      adminEmail: updatedEmail,
+      passwordUpdated: Boolean(cleanNewPass),
+    }, { persist: false });
+
+    await Promise.all([
+      syncAdminCredentialsToSupabase({
+        adminEmail: updatedEmail,
+        adminPasswordHash: db.adminPasswordHash,
+      }),
+      persistDB(db),
+    ]);
+
+    const updatedUser = {
+      role: 'admin',
+      adminLevel: 'super',
+      username: updatedEmail,
+      email: updatedEmail,
+      fullName: 'System Administrator',
+      permissions: ALL_ADMIN_PERMISSIONS,
+    };
+    const token = jwt.sign(updatedUser, JWT_SECRET, { expiresIn: '7d' });
+
+    return res.json({
+      success: true,
+      message: 'Admin email and password updated successfully.',
+      token,
+      user: updatedUser,
+      adminEmail: updatedEmail,
+    });
+  }
+
+  // Sub-Admin self-update
+  const sub = (db.subAdmins || []).find((x) => x.id === req.user.subAdminId);
+  if (!sub) return res.status(404).json({ error: 'Sub-admin account not found.' });
+
+  if (!sub.passwordHash || !bcrypt.compareSync(cleanCurrent, sub.passwordHash)) {
+    return res.status(400).json({ error: 'Current password does not match.' });
+  }
+  if (cleanNewPass && cleanNewPass.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+  }
+  if (fullName !== undefined && !String(fullName).trim()) {
+    return res.status(400).json({ error: 'Full name cannot be empty.' });
+  }
+  if (cleanEmail) {
+    const superEmail = (db.adminEmail || 'admin@comsats.edu.pk').toLowerCase();
+    if (cleanEmail === superEmail || cleanEmail === 'admin') {
+      return res.status(409).json({ error: 'This email belongs to the super admin.' });
+    }
+    if ((db.subAdmins || []).some((x) => x.id !== sub.id && (x.email || '').toLowerCase() === cleanEmail)) {
+      return res.status(409).json({ error: 'Another sub-admin already uses this email.' });
+    }
+    sub.email = cleanEmail;
+  }
+  if (fullName !== undefined) sub.fullName = String(fullName).trim();
+  if (cleanNewPass) sub.passwordHash = bcrypt.hashSync(cleanNewPass, 10);
+  sub.updatedAt = new Date().toISOString();
+
+  lastSubAdminWriteAt = Date.now();
+  addAuditLog(sub.email, 'SUBADMIN_SELF_UPDATED', 'security', sub.id, {
+    email: sub.email,
+    passwordUpdated: Boolean(cleanNewPass),
+  }, { persist: false });
+
+  await Promise.all([
+    syncSubAdminsToSupabase(db.subAdmins),
+    persistDB(db),
+  ]);
+
+  const updatedSubUser = {
+    role: 'admin',
+    adminLevel: 'sub',
+    subAdminId: sub.id,
+    username: sub.email,
+    email: sub.email,
+    fullName: sub.fullName,
+    permissions: sanitizePermissions(sub.permissions),
+  };
+  const token = jwt.sign(updatedSubUser, JWT_SECRET, { expiresIn: '7d' });
+
+  return res.json({
+    success: true,
+    message: 'Your sub-admin account has been updated.',
+    token,
+    user: updatedSubUser,
+    adminEmail: sub.email,
+  });
+});
+
+// Get Admin Profile (GET /api/admin/profile)
+app.get('/api/admin/profile', requireSuperAdmin, async (req, res) => {
+  const db = readDB();
+  if (getSupabaseServerClient()) {
+    const cloudCreds = await getAdminCredentialsFromSupabase();
+    if (cloudCreds?.adminEmail) db.adminEmail = cloudCreds.adminEmail;
+  }
   res.json({
     success: true,
     adminEmail: db.adminEmail || 'admin@comsats.edu.pk',
@@ -1769,33 +1932,43 @@ app.get('/api/admin/profile', requireSuperAdmin, (req, res) => {
 });
 
 // Update Admin Profile: Set Custom Email and/or Password (POST /api/admin/profile)
-app.post('/api/admin/profile', requireSuperAdmin, (req, res) => {
+app.post('/api/admin/profile', requireSuperAdmin, async (req, res) => {
   const { adminEmail, newPasscode, currentPasscode } = req.body;
   const db = readDB();
 
   if (currentPasscode) {
-    const isMatch = (db.adminPasswordHash ? bcrypt.compareSync(currentPasscode, db.adminPasswordHash) : false) || currentPasscode === 'admin123';
+    const isMatch = db.adminPasswordHash
+      ? bcrypt.compareSync(currentPasscode, db.adminPasswordHash)
+      : currentPasscode === 'admin123';
     if (!isMatch) {
       return res.status(400).json({ error: 'Current passcode does not match.' });
     }
   }
 
   if (adminEmail && adminEmail.trim()) {
-    db.adminEmail = adminEmail.trim();
+    db.adminEmail = adminEmail.trim().toLowerCase();
   }
 
   if (newPasscode) {
     if (newPasscode.length < 4) {
       return res.status(400).json({ error: 'New password must be at least 4 characters long.' });
     }
-    db.adminPasswordHash = bcrypt.hashSync(newPasscode, 8);
+    db.adminPasswordHash = bcrypt.hashSync(newPasscode, 10);
   }
 
-  writeDB(db);
+  lastAdminCredsWriteAt = Date.now();
   addAuditLog(req.user.username, 'ADMIN_PROFILE_UPDATED', 'security', 'admin', {
     adminEmail: db.adminEmail,
     passwordUpdated: !!newPasscode
-  });
+  }, { persist: false });
+
+  await Promise.all([
+    syncAdminCredentialsToSupabase({
+      adminEmail: db.adminEmail || 'admin@comsats.edu.pk',
+      adminPasswordHash: db.adminPasswordHash,
+    }),
+    persistDB(db),
+  ]);
 
   res.json({
     success: true,
@@ -1805,29 +1978,40 @@ app.post('/api/admin/profile', requireSuperAdmin, (req, res) => {
 });
 
 // Change Admin Password (POST /api/auth/change-password)
-app.post('/api/auth/change-password', requireSuperAdmin, (req, res) => {
+app.post('/api/auth/change-password', requireSuperAdmin, async (req, res) => {
   const { currentPasscode, newPasscode, adminEmail } = req.body;
   const db = readDB();
 
-  const isMatch = currentPasscode === 'admin123' || (db.adminPasswordHash ? bcrypt.compareSync(currentPasscode, db.adminPasswordHash) : false);
+  const isMatch = db.adminPasswordHash
+    ? bcrypt.compareSync(currentPasscode, db.adminPasswordHash)
+    : currentPasscode === 'admin123';
 
   if (!isMatch) {
     return res.status(400).json({ error: 'Current passcode does not match.' });
   }
 
   if (adminEmail && adminEmail.trim()) {
-    db.adminEmail = adminEmail.trim();
+    db.adminEmail = adminEmail.trim().toLowerCase();
   }
 
   if (newPasscode) {
     if (newPasscode.length < 4) {
       return res.status(400).json({ error: 'New passcode must be at least 4 characters long.' });
     }
-    db.adminPasswordHash = bcrypt.hashSync(newPasscode, 8);
+    db.adminPasswordHash = bcrypt.hashSync(newPasscode, 10);
   }
 
-  writeDB(db);
-  addAuditLog(req.user.username, 'ADMIN_PASSWORD_CHANGED', 'security', 'admin');
+  lastAdminCredsWriteAt = Date.now();
+  addAuditLog(req.user.username, 'ADMIN_PASSWORD_CHANGED', 'security', 'admin', {}, { persist: false });
+
+  await Promise.all([
+    syncAdminCredentialsToSupabase({
+      adminEmail: db.adminEmail || 'admin@comsats.edu.pk',
+      adminPasswordHash: db.adminPasswordHash,
+    }),
+    persistDB(db),
+  ]);
+
   res.json({ 
     success: true, 
     message: 'Administrator credentials updated successfully!',
@@ -6548,6 +6732,57 @@ app.get('/api/results/leaderboard', (req, res) => {
   const participants = db.participants || [];
   const attempts = (db.attempts || []).filter((a) => isSameQuiz(a, currentQuizId));
   const publishedCount = db.schedule?.publishedQuestionCount || (db.publishedQuestions?.length) || 14;
+  const subjectsCatalog = (db.subjects && db.subjects.length > 0 ? db.subjects : DEFAULT_SUBJECTS).map((s) => ({
+    id: s.id,
+    code: s.code,
+    name: s.name,
+  }));
+
+  const questionLookup = new Map();
+  for (const q of [...(db.questions || []), ...(db.publishedQuestions || [])]) {
+    if (q && q.id) questionLookup.set(q.id, q);
+  }
+
+  const buildSubjectBreakdown = (attempt) => {
+    const breakdown = {};
+    if (!attempt) return breakdown;
+    const answers = attempt.answers || [];
+    const allocList =
+      Array.isArray(attempt.allocatedQuestions) && attempt.allocatedQuestions.length > 0
+        ? attempt.allocatedQuestions
+        : (attempt.allocatedQuestionIds || []).map((qid) => questionLookup.get(qid)).filter(Boolean);
+
+    const ansByQid = new Map();
+    for (const a of answers) {
+      if (a && a.questionId) ansByQid.set(a.questionId, a);
+    }
+
+    for (const q of allocList) {
+      const qMeta = questionLookup.get(q.id) || q;
+      const sid = String(qMeta.subjectId || 'general').toLowerCase();
+      const sName = qMeta.subjectName || qMeta.subject || 'General';
+      if (!breakdown[sid]) {
+        breakdown[sid] = { subjectId: sid, subjectName: sName, score: 0, correct: 0, wrong: 0, total: 0, percentage: 0 };
+      }
+      breakdown[sid].total += 1;
+      const ans = ansByQid.get(q.id);
+      if (ans) {
+        if (ans.isCorrect) {
+          breakdown[sid].correct += 1;
+          breakdown[sid].score += Number(ans.pointsAwarded !== undefined ? ans.pointsAwarded : 1);
+        } else if (ans.selectedOptionIndex !== undefined) {
+          breakdown[sid].wrong += 1;
+          breakdown[sid].score += Number(ans.pointsAwarded || 0);
+        }
+      }
+    }
+
+    Object.values(breakdown).forEach((b) => {
+      b.score = Number(b.score.toFixed(2));
+      b.percentage = b.total > 0 ? Math.round((b.correct / b.total) * 100) : 0;
+    });
+    return breakdown;
+  };
 
   const studentMap = {};
 
@@ -6569,12 +6804,14 @@ app.get('/api/results/leaderboard', (req, res) => {
     const correctCount = answers.filter((a) => a.isCorrect).length;
     const wrongCount = answers.filter((a) => !a.isCorrect && a.selectedOptionIndex !== undefined).length;
     const percentage = totalQ > 0 ? Math.round((score / totalQ) * 100) : 0;
+    const subjectBreakdown = buildSubjectBreakdown(latestAttempt);
 
     studentMap[p.studentId] = {
       studentId: p.studentId,
       fullName: p.fullName,
       email: p.email,
-      department: p.degreeProgram || p.department || 'Computer Science',
+      department: p.department || p.degreeProgram || 'Computer Science',
+      degreeProgram: p.degreeProgram || p.department || 'BS Computer Science',
       campus: p.campus || 'Main Campus',
       semester: p.semester || '4th Semester',
       registrationRef: p.id,
@@ -6591,6 +6828,7 @@ app.get('/api/results/leaderboard', (req, res) => {
       startedAt: latestAttempt?.startedAt || null,
       answers: answers,
       allocatedQuestions: latestAttempt?.allocatedQuestions || [],
+      subjectBreakdown,
       roundNumber: 1,
       totalScore: Number(score.toFixed(2)),
       isChampion: false,
@@ -6605,12 +6843,14 @@ app.get('/api/results/leaderboard', (req, res) => {
       const score = Number(a.score || 0);
       const isCompleted = a.status === 'completed' || a.status === 'timed_out' || a.status === 'terminated';
       const isInProgress = a.status === 'in_progress';
+      const subjectBreakdown = buildSubjectBreakdown(a);
 
       studentMap[a.studentId] = {
         studentId: a.studentId,
         fullName: a.studentName || a.studentId,
         email: `${a.studentId.toLowerCase()}@student.comsats.edu.pk`,
         department: 'Computer Science',
+        degreeProgram: 'BS Computer Science',
         campus: 'Main Campus',
         semester: '4th Semester',
         registrationRef: a.id,
@@ -6627,6 +6867,7 @@ app.get('/api/results/leaderboard', (req, res) => {
         startedAt: a.startedAt || null,
         answers: answers,
         allocatedQuestions: a.allocatedQuestions || [],
+        subjectBreakdown,
         roundNumber: 1,
         totalScore: Number(score.toFixed(2)),
         isChampion: false,
@@ -6664,6 +6905,7 @@ app.get('/api/results/leaderboard', (req, res) => {
   res.json({
     leaderboard,
     stats,
+    subjectsCatalog,
     totalCompetitors: leaderboard.length,
     lastUpdated: new Date().toISOString(),
     quizId: currentQuizId,

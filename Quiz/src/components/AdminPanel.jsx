@@ -92,6 +92,7 @@ import {
   apiAdminLogin,
   apiGetAdminProfile,
   apiGetAdminMe,
+  apiUpdateMyAdminAccount,
   getAdminProfile,
   setAdminProfile,
   isSuperAdminProfile,
@@ -164,7 +165,7 @@ export default function AdminPanel({
     teams: ['manage_teams'],
     registrations: ['manage_students', 'approve_registrations'],
     participants: ['manage_students'],
-    results: ['manage_results'],
+    results: null,
     retake: ['manage_retakes'],
     announcements: ['manage_announcements'],
     encryptedVault: ['manage_documents'],
@@ -887,12 +888,86 @@ export default function AdminPanel({
     onClose && onClose();
   };
 
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [acctEmail, setAcctEmail] = useState('');
+  const [acctFullName, setAcctFullName] = useState('');
+  const [acctCurrentPass, setAcctCurrentPass] = useState('');
+  const [acctNewPass, setAcctNewPass] = useState('');
+  const [acctConfirmPass, setAcctConfirmPass] = useState('');
+  const [acctSaving, setAcctSaving] = useState(false);
+  const [acctMessage, setAcctMessage] = useState({ text: '', isError: false });
+
+  const openAccountModal = () => {
+    const currentEmail = adminProfile?.email || adminProfile?.username || adminUsername || 'admin@comsats.edu.pk';
+    const currentName = adminProfile?.fullName || (isSuperAdmin ? 'System Administrator' : 'Sub-Admin');
+    setAcctEmail(currentEmail);
+    setAcctFullName(currentName);
+    setAcctCurrentPass('');
+    setAcctNewPass('');
+    setAcctConfirmPass('');
+    setAcctMessage({ text: '', isError: false });
+    setShowAccountModal(true);
+  };
+
+  const handleUpdateMyAccount = async (e) => {
+    e.preventDefault();
+    setAcctMessage({ text: '', isError: false });
+    const cleanEmail = acctEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setAcctMessage({ text: 'Please enter a valid email address.', isError: true });
+      return;
+    }
+    if (!acctCurrentPass) {
+      setAcctMessage({ text: 'Please enter your current password to confirm changes.', isError: true });
+      return;
+    }
+    if (acctNewPass || acctConfirmPass) {
+      const minLen = isSuperAdmin ? 4 : 6;
+      if (acctNewPass.length < minLen) {
+        setAcctMessage({ text: `New password must be at least ${minLen} characters.`, isError: true });
+        return;
+      }
+      if (acctNewPass !== acctConfirmPass) {
+        setAcctMessage({ text: 'New passwords do not match.', isError: true });
+        return;
+      }
+    }
+
+    setAcctSaving(true);
+    const res = await apiUpdateMyAdminAccount({
+      currentPassword: acctCurrentPass,
+      newEmail: cleanEmail,
+      ...(acctNewPass ? { newPassword: acctNewPass } : {}),
+      ...(!isSuperAdmin && acctFullName.trim() ? { fullName: acctFullName.trim() } : {}),
+    });
+    setAcctSaving(false);
+
+    if (res && res.success) {
+      setAdminProfileState(getAdminProfile());
+      if (res.adminEmail && isSuperAdmin) {
+        setAdminUsername(res.adminEmail);
+        setAdminEmailInput(res.adminEmail);
+      }
+      setAcctCurrentPass('');
+      setAcctNewPass('');
+      setAcctConfirmPass('');
+      setAcctMessage({
+        text: 'Account updated! Use your new email & password next time you log in.',
+        isError: false,
+      });
+    } else {
+      setAcctMessage({
+        text: (res && res.error) || 'Could not update account credentials.',
+        isError: true,
+      });
+    }
+  };
+
   const handlePasswordChange = async (e) => {
     e.preventDefault();
-    const currentStored = getAdminPassword();
 
-    if (currentPassInput !== currentStored) {
-      setPassChangeMessage({ text: 'Current passcode does not match.', isError: true });
+    if (!currentPassInput) {
+      setPassChangeMessage({ text: 'Current passcode is required.', isError: true });
       return;
     }
 
@@ -906,19 +981,28 @@ export default function AdminPanel({
       return;
     }
 
-    try {
-      await apiChangePassword(currentPassInput, newPassInput);
-    } catch {}
+    const res = await apiUpdateMyAdminAccount({
+      currentPassword: currentPassInput,
+      newEmail: adminEmailInput?.trim() || adminProfile?.email || adminUsername || 'admin@comsats.edu.pk',
+      newPassword: newPassInput,
+    });
 
-    setAdminPassword(newPassInput);
-    setPassChangeMessage({ text: 'Administrator passcode changed successfully!', isError: false });
-    setCurrentPassInput('');
-    setNewPassInput('');
-    setConfirmPassInput('');
-
-    setTimeout(() => {
-      setPassChangeMessage({ text: '', isError: false });
-    }, 4000);
+    if (res && res.success) {
+      setAdminProfileState(getAdminProfile());
+      if (res.adminEmail) {
+        setAdminUsername(res.adminEmail);
+        setAdminEmailInput(res.adminEmail);
+      }
+      setPassChangeMessage({ text: 'Admin email and password updated successfully!', isError: false });
+      setCurrentPassInput('');
+      setNewPassInput('');
+      setConfirmPassInput('');
+      setTimeout(() => {
+        setPassChangeMessage({ text: '', isError: false });
+      }, 4000);
+    } else {
+      setPassChangeMessage({ text: (res && res.error) || 'Failed to update credentials.', isError: true });
+    }
   };
 
   // Save all changes to local storage & trigger parent re-render
@@ -1374,7 +1458,7 @@ export default function AdminPanel({
       badge: effectivePendingCount > 0 ? `${effectivePendingCount}` : `${uniqueParticipants.length}`,
       badgeAlert: effectivePendingCount > 0,
     },
-    { id: 'results', group: 'Participants', label: 'Results & Standings', icon: Award, badge: null },
+    { id: 'results', group: 'Participants', label: 'Quiz Results', icon: Award, badge: null },
     { id: 'retake', group: 'Participants', label: 'Retake Access', icon: KeyRound, badge: null },
     { id: 'announcements', group: 'Participants', label: 'Announcements', icon: Sparkles, badge: null },
     { id: 'encryptedVault', group: 'Security & Settings', label: 'Encrypted Vault', icon: Lock, badge: null },
@@ -1811,18 +1895,33 @@ export default function AdminPanel({
             {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {/* User Profile Pill */}
-          <div className={`hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs shadow-sm ${
-            isDark ? 'bg-slate-900/80 border-slate-800' : 'bg-slate-100 border-slate-200'
-          }`}>
-            <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-[10px]">
-              AU
+          {/* Clickable User Profile Pill (Opens Email & Password Settings) */}
+          <button
+            type="button"
+            onClick={openAccountModal}
+            title="Update your login email & password"
+            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs shadow-sm transition-colors cursor-pointer ${
+              isDark
+                ? 'bg-slate-900/80 hover:bg-slate-800 border-slate-800'
+                : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200'
+            }`}
+          >
+            <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-[10px] shrink-0">
+              {((adminProfile?.fullName || (isSuperAdmin ? 'SA' : 'AD'))
+                .split(/\s+/)
+                .map((w) => w[0])
+                .join('')
+                .slice(0, 2) || 'AD').toUpperCase()}
             </div>
-            <div className="text-left max-w-[100px] truncate">
-              <div className={`font-bold leading-tight truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>Admin</div>
-              <div className="text-[10px] text-slate-500 leading-tight truncate">Faculty</div>
+            <div className="hidden md:block text-left max-w-[140px] truncate">
+              <div className={`font-bold leading-tight truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                {isSuperAdmin ? 'Super Admin' : (adminProfile?.fullName || 'Sub-Admin')}
+              </div>
+              <div className="text-[10px] text-slate-500 leading-tight truncate">
+                {adminProfile?.email || adminProfile?.username || adminUsername || 'admin@comsats.edu.pk'}
+              </div>
             </div>
-          </div>
+          </button>
 
           {/* Logout Button */}
           <button
@@ -4118,6 +4217,20 @@ export default function AdminPanel({
                 <form onSubmit={handlePasswordChange} className="space-y-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-500 mb-1.5">
+                      Admin Login Email
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="admin@comsats.edu.pk"
+                      value={adminEmailInput}
+                      onChange={(e) => setAdminEmailInput(e.target.value)}
+                      className={`w-full px-4 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 mb-1.5">
                       Current Administrator Passcode
                     </label>
                     <input
@@ -4189,7 +4302,9 @@ export default function AdminPanel({
                   </div>
                   <div className="flex items-center justify-between">
                     <span>Authorized Account</span>
-                    <span className={`font-mono ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>admin@comsats.edu.pk</span>
+                    <span className={`font-mono ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                      {adminProfile?.email || adminProfile?.username || adminUsername || 'admin@comsats.edu.pk'}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span>Local Key Encryption</span>
@@ -4744,6 +4859,138 @@ export default function AdminPanel({
               </div>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* ACCOUNT SETTINGS MODAL (Update Email & Password after Login) */}
+      {showAccountModal && (
+        <div className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-fadeIn">
+          <div className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${cardTheme}`}>
+            <div className={`px-6 py-4 border-b flex items-center justify-between ${isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-200 bg-slate-50'}`}>
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className={`font-heading font-black text-sm ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                    My Account Settings
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isSuperAdmin ? 'Super Admin Credentials' : 'Sub-Admin Credentials'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateMyAccount} className="p-6 space-y-4">
+              {!isSuperAdmin && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1.5">Full Name</label>
+                  <input
+                    type="text"
+                    value={acctFullName}
+                    onChange={(e) => setAcctFullName(e.target.value)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
+                    required
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1.5">Login Email</label>
+                <input
+                  type="email"
+                  value={acctEmail}
+                  onChange={(e) => setAcctEmail(e.target.value)}
+                  placeholder="your.email@gmail.com"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-500 mb-1.5">
+                  Current Password <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="password"
+                  value={acctCurrentPass}
+                  onChange={(e) => setAcctCurrentPass(e.target.value)}
+                  placeholder="Enter current password to verify"
+                  autoComplete="current-password"
+                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1.5">New Password (Optional)</label>
+                  <input
+                    type="password"
+                    value={acctNewPass}
+                    onChange={(e) => setAcctNewPass(e.target.value)}
+                    placeholder={isSuperAdmin ? 'Min 4 chars' : 'Min 6 chars'}
+                    autoComplete="new-password"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-500 mb-1.5">Confirm New Password</label>
+                  <input
+                    type="password"
+                    value={acctConfirmPass}
+                    onChange={(e) => setAcctConfirmPass(e.target.value)}
+                    placeholder="Re-enter new password"
+                    autoComplete="new-password"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
+                  />
+                </div>
+              </div>
+
+              {acctMessage.text && (
+                <div className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                  acctMessage.isError
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600'
+                }`}>
+                  {acctMessage.isError ? (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <span>{acctMessage.text}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAccountModal(false)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                    isDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={acctSaving}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shadow-md"
+                >
+                  {acctSaving ? 'Saving...' : 'Save Credentials'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

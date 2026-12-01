@@ -276,6 +276,55 @@ export async function getSubAdminsFromSupabase() {
 }
 
 /**
+ * Sync super admin email & passwordHash to Supabase competition_settings (key: 'admin_credentials')
+ */
+export async function syncAdminCredentialsToSupabase({ adminEmail, adminPasswordHash }) {
+  const client = getSupabaseServerClient();
+  if (!client) return false;
+  try {
+    const { error } = await client
+      .from('competition_settings')
+      .upsert({
+        key: 'admin_credentials',
+        value: {
+          adminEmail: adminEmail || 'admin@comsats.edu.pk',
+          adminPasswordHash: adminPasswordHash || null,
+        },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Supabase admin_credentials sync warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Error syncing admin_credentials to Supabase:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Read super admin credentials from Supabase competition_settings (key: 'admin_credentials')
+ */
+export async function getAdminCredentialsFromSupabase() {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('value')
+      .eq('key', 'admin_credentials')
+      .maybeSingle();
+    if (!error && data && data.value && typeof data.value === 'object') {
+      return data.value;
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load admin_credentials from Supabase:', err.message);
+  }
+  return null;
+}
+
+/**
  * Sync an individual student participant directly to Supabase participants table
  */
 export async function syncParticipantToSupabase(participant) {
@@ -309,7 +358,7 @@ export async function loadDbFromSupabase() {
   if (!client) return null;
 
   try {
-    const [{ data, error }, { data: schedData }, { data: subAdminsData }] = await Promise.all([
+    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }] = await Promise.all([
       client
         .from('app_state_backup')
         .select('data')
@@ -325,6 +374,11 @@ export async function loadDbFromSupabase() {
         .select('value')
         .eq('key', 'sub_admins')
         .maybeSingle(),
+      client
+        .from('competition_settings')
+        .select('value')
+        .eq('key', 'admin_credentials')
+        .maybeSingle(),
     ]);
 
     if (!error && data && data.data && typeof data.data === 'object') {
@@ -334,6 +388,10 @@ export async function loadDbFromSupabase() {
       }
       if (subAdminsData && subAdminsData.value && Array.isArray(subAdminsData.value.list)) {
         restored.subAdmins = subAdminsData.value.list;
+      }
+      if (adminCredsData && adminCredsData.value && typeof adminCredsData.value === 'object') {
+        if (adminCredsData.value.adminEmail) restored.adminEmail = adminCredsData.value.adminEmail;
+        if (adminCredsData.value.adminPasswordHash) restored.adminPasswordHash = adminCredsData.value.adminPasswordHash;
       }
       console.log('✅ Loaded database state snapshot from Supabase cloud!');
       return restored;
