@@ -23,6 +23,7 @@ import {
 import {
   apiGetLeaderboard,
   apiPublishResults,
+  getAdminProfile,
 } from '../../utils/api';
 import { getStoredParticipants } from '../../utils/storage';
 import { COMPETITION_SUBJECTS } from '../../data/competitionData';
@@ -34,7 +35,34 @@ const SORT_LABELS = {
   name_asc: 'Student Name (A → Z)',
 };
 
+const canonicalProgramDept = (raw) => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('computer science') || s === 'bscs' || s === 'bs cs' || s === 'bs-cs') return 'BS Computer Science';
+  if (s.includes('software engineering') || s === 'bsse' || s === 'bs se' || s === 'bs-se') return 'BS Software Engineering';
+  return String(raw || '').trim();
+};
+
 export default function ResultsManagement({ isDark = true }) {
+  const [adminProfile, setAdminProfileState] = useState(() => getAdminProfile());
+  useEffect(() => {
+    const syncProfile = () => setAdminProfileState(getAdminProfile());
+    window.addEventListener('bob_admin_profile_updated', syncProfile);
+    return () => window.removeEventListener('bob_admin_profile_updated', syncProfile);
+  }, []);
+
+  const scopedDepartments = useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    const list = Array.isArray(adminProfile.assignedDepartments) ? adminProfile.assignedDepartments : [];
+    return [...new Set(list.map(canonicalProgramDept).filter(Boolean))];
+  }, [adminProfile]);
+
+  const scopedSemesters = useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    const list = Array.isArray(adminProfile.assignedSemesters) ? adminProfile.assignedSemesters : [];
+    return [...new Set(list.filter(Boolean))];
+  }, [adminProfile]);
+
   const [leaderboardData, setLeaderboardData] = useState({
     leaderboard: [],
     stats: null,
@@ -44,8 +72,17 @@ export default function ResultsManagement({ isDark = true }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'COMPLETED' | 'IN_PROGRESS' | 'PENDING'
   const [subjectFilter, setSubjectFilter] = useState('ALL'); // 'ALL' | subjectId
-  const [classFilter, setClassFilter] = useState('ALL'); // 'ALL' | degreeProgram
-  const [semesterFilter, setSemesterFilter] = useState('ALL'); // 'ALL' | semester
+  const [classFilter, setClassFilter] = useState(() =>
+    scopedDepartments.length === 1 ? scopedDepartments[0] : 'ALL'
+  );
+  const [semesterFilter, setSemesterFilter] = useState(() =>
+    scopedSemesters.length === 1 ? scopedSemesters[0] : 'ALL'
+  );
+
+  useEffect(() => {
+    if (scopedDepartments.length === 1) setClassFilter(scopedDepartments[0]);
+    if (scopedSemesters.length === 1) setSemesterFilter(scopedSemesters[0]);
+  }, [scopedDepartments, scopedSemesters]);
   const [studentFilter, setStudentFilter] = useState('ALL'); // 'ALL' | studentId
   const [sortOrder, setSortOrder] = useState('score_desc'); // 'score_desc' | 'score_asc' | 'name_asc'
   const [isPublished, setIsPublished] = useState(true);
@@ -174,22 +211,14 @@ export default function ResultsManagement({ isDark = true }) {
   }, [leaderboardData.subjectsCatalog, leaderboardData.leaderboard]);
 
   const classOptions = useMemo(() => {
-    const set = new Set();
-    (leaderboardData.leaderboard || []).forEach((item) => {
-      const cls = String(item.degreeProgram || item.department || '').trim();
-      if (cls) set.add(cls);
-    });
-    return Array.from(set).sort();
-  }, [leaderboardData.leaderboard]);
+    if (scopedDepartments.length > 0) return scopedDepartments;
+    return ['BS Computer Science', 'BS Software Engineering'];
+  }, [scopedDepartments]);
 
   const semesterOptions = useMemo(() => {
-    const set = new Set();
-    (leaderboardData.leaderboard || []).forEach((item) => {
-      const sem = String(item.semester || '').trim();
-      if (sem) set.add(sem);
-    });
-    return Array.from(set).sort();
-  }, [leaderboardData.leaderboard]);
+    if (scopedSemesters.length > 0) return scopedSemesters;
+    return ['7th Semester', '8th Semester'];
+  }, [scopedSemesters]);
 
   const studentOptions = useMemo(() => {
     return [...(leaderboardData.leaderboard || [])]
@@ -602,9 +631,10 @@ export default function ResultsManagement({ isDark = true }) {
             <select
               value={classFilter}
               onChange={(e) => setClassFilter(e.target.value)}
+              disabled={classOptions.length === 1}
               className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
             >
-              <option value="ALL">All Classes / Programs</option>
+              {classOptions.length > 1 && <option value="ALL">All Classes / Programs</option>}
               {classOptions.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
@@ -619,9 +649,10 @@ export default function ResultsManagement({ isDark = true }) {
             <select
               value={semesterFilter}
               onChange={(e) => setSemesterFilter(e.target.value)}
+              disabled={semesterOptions.length === 1}
               className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${inputTheme}`}
             >
-              <option value="ALL">All Semesters</option>
+              {semesterOptions.length > 1 && <option value="ALL">All Semesters</option>}
               {semesterOptions.map((sem) => (
                 <option key={sem} value={sem}>{sem}</option>
               ))}

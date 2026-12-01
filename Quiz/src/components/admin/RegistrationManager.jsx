@@ -46,13 +46,48 @@ import {
   apiDeleteAllParticipants,
   apiAdminResetStudentPassword,
   adminCan,
+  getAdminProfile,
   getWhatsAppUrl,
   apiGetSemesterCohorts,
   apiPromoteStudentSemester,
   apiGetOutboxEmails
 } from '../../utils/api';
 
+const canonicalProgramLabel = (raw) => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('computer science') || s === 'bscs' || s === 'bs cs' || s === 'bs-cs') return 'BS Computer Science';
+  if (s.includes('software engineering') || s === 'bsse' || s === 'bs se' || s === 'bs-se') return 'BS Software Engineering';
+  return String(raw || '').trim();
+};
+
 export default function RegistrationManager({ isDark, highlightSearch = '' }) {
+  const [adminProfile, setAdminProfileState] = useState(() => getAdminProfile());
+  useEffect(() => {
+    const syncProfile = () => setAdminProfileState(getAdminProfile());
+    window.addEventListener('bob_admin_profile_updated', syncProfile);
+    return () => window.removeEventListener('bob_admin_profile_updated', syncProfile);
+  }, []);
+
+  const scopedDepartments = React.useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    const list = Array.isArray(adminProfile.assignedDepartments) ? adminProfile.assignedDepartments : [];
+    return [...new Set(list.map(canonicalProgramLabel).filter(Boolean))];
+  }, [adminProfile]);
+
+  const scopedSemesters = React.useMemo(() => {
+    if (!adminProfile || adminProfile.adminLevel !== 'sub') return [];
+    const list = Array.isArray(adminProfile.assignedSemesters) ? adminProfile.assignedSemesters : [];
+    return [...new Set(list.filter(Boolean))];
+  }, [adminProfile]);
+
+  const allowedDepartmentOptions = scopedDepartments.length > 0
+    ? scopedDepartments
+    : ['BS Computer Science', 'BS Software Engineering'];
+  const allowedSemesterOptions = scopedSemesters.length > 0
+    ? scopedSemesters
+    : ['7th Semester', '8th Semester'];
+
   const [activeTab, setActiveTab] = useState('registrations'); // 'registrations' | 'cohorts' | 'outbox'
   const [allRegistrations, setAllRegistrations] = useState([]);
   const [registrations, setRegistrations] = useState([]);
@@ -62,16 +97,27 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState(highlightSearch || '');
   const [statusFilter, setStatusFilter] = useState('All');
-  const [deptFilter, setDeptFilter] = useState('All');
-  const [semFilter, setSemFilter] = useState('All');
+  const [deptFilter, setDeptFilter] = useState(() =>
+    allowedDepartmentOptions.length === 1 ? allowedDepartmentOptions[0] : 'All'
+  );
+  const [semFilter, setSemFilter] = useState(() =>
+    allowedSemesterOptions.length === 1 ? allowedSemesterOptions[0] : 'All'
+  );
 
-  const canonicalDept = (raw) => {
-    const s = String(raw || '').trim().toLowerCase();
-    if (!s) return '';
-    if (s.includes('computer science') || s === 'bscs' || s === 'bs cs' || s === 'bs-cs') return 'bs computer science';
-    if (s.includes('software engineering') || s === 'bsse' || s === 'bs se' || s === 'bs-se') return 'bs software engineering';
-    return s;
-  };
+  useEffect(() => {
+    if (scopedDepartments.length === 1) {
+      setDeptFilter(scopedDepartments[0]);
+    } else if (scopedDepartments.length > 1 && deptFilter !== 'All' && !scopedDepartments.includes(deptFilter)) {
+      setDeptFilter('All');
+    }
+    if (scopedSemesters.length === 1) {
+      setSemFilter(scopedSemesters[0]);
+    } else if (scopedSemesters.length > 1 && semFilter !== 'All' && !scopedSemesters.includes(semFilter)) {
+      setSemFilter('All');
+    }
+  }, [scopedDepartments, scopedSemesters]);
+
+  const canonicalDept = (raw) => canonicalProgramLabel(raw).toLowerCase();
 
   useEffect(() => {
     if (highlightSearch) {
@@ -161,6 +207,13 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
         const seenAll = new Set();
         for (const item of allData) {
           if (!item) continue;
+          const deptMatch =
+            scopedDepartments.length === 0 ||
+            scopedDepartments.some((d) => canonicalDept(d) === canonicalDept(item.department || item.degreeProgram));
+          const semMatch =
+            scopedSemesters.length === 0 ||
+            scopedSemesters.includes(String(item.semester || '').trim());
+          if (!deptMatch || !semMatch) continue;
           const key = (item.studentId || item.email || item.id || '').toUpperCase().trim();
           if (key && !seenAll.has(key)) {
             seenAll.add(key);
@@ -790,25 +843,29 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
+                disabled={allowedDepartmentOptions.length === 1}
                 className={`px-3 py-2 rounded-xl text-xs border focus:outline-none ${
                   isDark ? 'bg-black/50 border-white/10 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
-                }`}
+                } ${allowedDepartmentOptions.length === 1 ? 'opacity-90 cursor-not-allowed' : ''}`}
               >
-                <option value="All">All Departments</option>
-                <option value="BS Computer Science">BS Computer Science</option>
-                <option value="BS Software Engineering">BS Software Engineering</option>
+                {allowedDepartmentOptions.length > 1 && <option value="All">All Departments</option>}
+                {allowedDepartmentOptions.map((dept) => (
+                  <option key={dept} value={dept}>{dept}</option>
+                ))}
               </select>
 
               <select
                 value={semFilter}
                 onChange={(e) => setSemFilter(e.target.value)}
+                disabled={allowedSemesterOptions.length === 1}
                 className={`px-3 py-2 rounded-xl text-xs border focus:outline-none ${
                   isDark ? 'bg-black/50 border-white/10 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
-                }`}
+                } ${allowedSemesterOptions.length === 1 ? 'opacity-90 cursor-not-allowed' : ''}`}
               >
-                <option value="All">All Semesters</option>
-                <option value="7th Semester">7th Semester</option>
-                <option value="8th Semester">8th Semester</option>
+                {allowedSemesterOptions.length > 1 && <option value="All">All Semesters</option>}
+                {allowedSemesterOptions.map((sem) => (
+                  <option key={sem} value={sem}>{sem}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -1722,7 +1779,7 @@ COMSATS University Islamabad`
                   onChange={(e) => setEditStudent({ ...editStudent, department: e.target.value, degreeProgram: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
                 >
-                  {[...new Set(['BS Computer Science', 'BS Software Engineering', editStudent.department].filter(Boolean))].map((d) => (
+                  {[...new Set([...allowedDepartmentOptions, editStudent.department].filter(Boolean))].map((d) => (
                     <option key={d} value={d} className="bg-slate-900 text-white">{d}</option>
                   ))}
                 </select>
@@ -1735,7 +1792,7 @@ COMSATS University Islamabad`
                   onChange={(e) => setEditStudent({ ...editStudent, semester: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
                 >
-                  {[...new Set(['7th Semester', '8th Semester', editStudent.semester].filter(Boolean))].map((sem) => (
+                  {[...new Set([...allowedSemesterOptions, editStudent.semester].filter(Boolean))].map((sem) => (
                     <option key={sem} value={sem} className="bg-slate-900 text-white">{sem}</option>
                   ))}
                 </select>

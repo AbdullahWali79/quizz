@@ -3050,7 +3050,8 @@ app.post('/api/auth/student-login', async (req, res) => {
 // Only triggered when a student registers — NEVER when a student logs in.
 app.get('/api/admin/registration-notifications', requirePermission('approve_registrations', 'manage_students'), (req, res) => {
   const db = readDB();
-  const participants = db.participants || [];
+  const scoped = getScopedDepartments(req.user);
+  const participants = (db.participants || []).filter((p) => isParticipantInScope(p, scoped));
   const rawNotifs = Array.isArray(db.adminRegistrationNotifications) ? db.adminRegistrationNotifications : [];
 
   // Map deduplicated participants by ID/studentId for live status enrichment
@@ -3082,6 +3083,13 @@ app.get('/api/admin/registration-notifications', requirePermission('approve_regi
     const sidKey = String(n.studentId || '').trim().toLowerCase();
     const pidKey = String(n.participantId || '').trim().toLowerCase();
     const matched = (sidKey && participantMap.get(sidKey)) || (pidKey && participantMap.get(pidKey));
+    if (scoped) {
+      if (matched) {
+        if (!isParticipantInScope(matched, scoped)) continue;
+      } else if (!isParticipantInScope({ department: n.department, semester: n.semester }, scoped)) {
+        continue;
+      }
+    }
     const dedupKey = (matched?.studentId || n.studentId || n.participantId || n.id || '').trim().toLowerCase();
     if (!dedupKey || seenNotifKeys.has(dedupKey)) continue;
     seenNotifKeys.add(dedupKey);

@@ -87,7 +87,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     leaderPassword: '',
     leaderConfirmPassword: '',
     universityName: 'COMSATS University Islamabad',
-    department: 'Computer Science',
+    department: 'BS Computer Science',
     semester: '7th Semester',
     rulesAccepted: false,
   });
@@ -136,14 +136,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
 
   // University options
   const campuses = [
-    'Islamabad Campus',
-    'Lahore Campus',
-    'Wah Campus',
-    'Abbottabad Campus',
-    'Attock Campus',
-    'Sahiwal Campus',
     'Vehari Campus',
-    'Other University / External',
   ];
 
   const degreePrograms = [

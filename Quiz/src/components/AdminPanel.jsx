@@ -817,12 +817,32 @@ export default function AdminPanel({
     return result;
   }, [liveStudentLogins]);
 
-  // Unique deduplicated participants list
+  // Unique deduplicated participants list (scoped for department/semester-restricted sub-admins)
   const uniqueParticipants = useMemo(() => {
+    const scopedDepts = !isSuperAdmin && Array.isArray(adminProfile?.assignedDepartments)
+      ? adminProfile.assignedDepartments.map((d) => {
+          const s = String(d || '').toLowerCase();
+          if (s.includes('computer science')) return 'bs computer science';
+          if (s.includes('software engineering')) return 'bs software engineering';
+          return s;
+        }).filter(Boolean)
+      : [];
+    const scopedSems = !isSuperAdmin && Array.isArray(adminProfile?.assignedSemesters)
+      ? adminProfile.assignedSemesters.filter(Boolean)
+      : [];
+    const canonDept = (raw) => {
+      const s = String(raw || '').toLowerCase();
+      if (s.includes('computer science')) return 'bs computer science';
+      if (s.includes('software engineering')) return 'bs software engineering';
+      return s;
+    };
+
     const seen = new Set();
     const result = [];
     for (const p of (participants || [])) {
       if (!p) continue;
+      if (scopedDepts.length > 0 && !scopedDepts.includes(canonDept(p.department || p.degreeProgram))) continue;
+      if (scopedSems.length > 0 && !scopedSems.includes(String(p.semester || '').trim())) continue;
       const key = (p.studentId || p.email || p.id || '').toUpperCase().trim();
       if (key && !seen.has(key)) {
         seen.add(key);
@@ -830,7 +850,7 @@ export default function AdminPanel({
       }
     }
     return result;
-  }, [participants]);
+  }, [participants, isSuperAdmin, adminProfile]);
 
   // Filtered participants list
   const filteredParticipants = useMemo(() => {
@@ -1336,7 +1356,18 @@ export default function AdminPanel({
   const openAddForm = () => {
     setEditingId(null);
     setStudentError('');
-    setNewParticipant(emptyStudent);
+    const subDept = !isSuperAdmin && Array.isArray(adminProfile?.assignedDepartments) && adminProfile.assignedDepartments.length > 0
+      ? adminProfile.assignedDepartments[0]
+      : emptyStudent.department;
+    const subSem = !isSuperAdmin && Array.isArray(adminProfile?.assignedSemesters) && adminProfile.assignedSemesters.length > 0
+      ? adminProfile.assignedSemesters[0]
+      : emptyStudent.semester;
+    setNewParticipant({
+      ...emptyStudent,
+      department: subDept,
+      semester: subSem,
+    });
+    setActiveTab('participants');
     setIsAddingUser(true);
   };
 
@@ -3213,7 +3244,7 @@ export default function AdminPanel({
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('quizzes')}
+                    onClick={() => setActiveTab('schedule')}
                     className={`p-4 rounded-2xl border text-left transition-all cursor-pointer group ${cardTheme} hover:border-blue-500/50`}
                   >
                     <div className="flex items-center justify-between">
@@ -3293,7 +3324,7 @@ export default function AdminPanel({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('quizzes')}
+                        onClick={() => setActiveTab('schedule')}
                         className="text-xs font-bold text-blue-500 hover:underline flex items-center gap-1 cursor-pointer"
                       >
                         <span>Manage Quizzes</span>
@@ -3307,7 +3338,7 @@ export default function AdminPanel({
                         {can('manage_quiz') && (
                           <button
                             type="button"
-                            onClick={() => setActiveTab('quizzes')}
+                            onClick={() => setActiveTab('schedule')}
                             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
                           >
                             + Create First Quiz
@@ -3322,7 +3353,7 @@ export default function AdminPanel({
                           return (
                             <div
                               key={q.id}
-                              onClick={() => setActiveTab('quizzes')}
+                              onClick={() => setActiveTab('schedule')}
                               className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
                                 isDark ? 'bg-slate-950/60 border-slate-800 hover:border-blue-500/40' : 'bg-slate-50 border-slate-200 hover:border-blue-400'
                               }`}
@@ -5153,7 +5184,9 @@ export default function AdminPanel({
                           className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                         >
                           {[...new Set([
-                            'BS Computer Science', 'BS Software Engineering',
+                            ...(!isSuperAdmin && Array.isArray(adminProfile?.assignedDepartments) && adminProfile.assignedDepartments.length > 0
+                              ? adminProfile.assignedDepartments
+                              : ['BS Computer Science', 'BS Software Engineering']),
                             newParticipant.department,
                           ].filter(Boolean))].map((d) => (
                             <option key={d} value={d} className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'}>{d}</option>
@@ -5169,7 +5202,9 @@ export default function AdminPanel({
                           className={`w-full px-3.5 py-2 rounded-xl border text-xs focus:outline-none ${inputTheme}`}
                         >
                           {[...new Set([
-                            '7th Semester', '8th Semester',
+                            ...(!isSuperAdmin && Array.isArray(adminProfile?.assignedSemesters) && adminProfile.assignedSemesters.length > 0
+                              ? adminProfile.assignedSemesters
+                              : ['7th Semester', '8th Semester']),
                             newParticipant.semester,
                           ].filter(Boolean))].map((sem) => (
                             <option key={sem} value={sem} className={isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'}>{sem}</option>

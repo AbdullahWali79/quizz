@@ -4835,9 +4835,6 @@ export default function StudentPortal({
                 >
                   <option value="BS Computer Science">BS Computer Science</option>
                   <option value="BS Software Engineering">BS Software Engineering</option>
-                  <option value="BS Artificial Intelligence">BS Artificial Intelligence</option>
-                  <option value="BS Data Science">BS Data Science</option>
-                  <option value="BS Cyber Security">BS Cyber Security</option>
                 </select>
               </div>
 
