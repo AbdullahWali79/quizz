@@ -198,6 +198,101 @@
   },
   "participants": [
     {
+      "id": "BOB-2026-398",
+      "fullName": "salman",
+      "studentId": "SP24-BSE-010",
+      "mobile": "03245362526",
+      "phone": "03245362526",
+      "email": "salman@gmail.com",
+      "universityName": "COMSATS University Islamabad",
+      "campus": "Sahiwal Campus",
+      "region": "Federal Capital",
+      "department": "BS Computer Science",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "passwordHash": "$2b$10$ztiVtpJvQIm2I91LbY/pEeWVmOyTJKJVj9oZl511aYYSbDfGvNvUC",
+      "registrationStatus": "Approved",
+      "status": "Verified",
+      "role": "Participant",
+      "rulesAccepted": true,
+      "teamId": null,
+      "registeredAt": "2026-12-01T07:40:46.120Z",
+      "adminNotes": "Approved by admin via registration notification",
+      "updatedAt": "2026-12-01T07:41:03.064Z"
+    },
+    {
+      "id": "BOB-2026-615",
+      "fullName": "abubakar",
+      "studentId": "SP24-BSE-045",
+      "mobile": "0321356456",
+      "phone": "0321356456",
+      "email": "abubakar@gmail.com",
+      "universityName": "COMSATS University Islamabad",
+      "campus": "Abbottabad Campus",
+      "region": "Federal Capital",
+      "department": "BS Computer Science",
+      "degreeProgram": "BS Computer Science",
+      "semester": "7rd Semester",
+      "passwordHash": "$2b$10$Rf5LdYJo6hlGyWGEtOZtc.3tovchkHcAdiPGSBrs.b3.qotX28UIa",
+      "registrationStatus": "Approved",
+      "status": "Verified",
+      "role": "Participant",
+      "rulesAccepted": true,
+      "teamId": null,
+      "registeredAt": "2026-11-30T20:34:14.759Z",
+      "lastLoginAt": "2026-11-30T20:35:38.463Z",
+      "lastActiveAt": "2026-11-30T20:35:38.463Z",
+      "isOnline": true,
+      "adminNotes": "Approved by admin via registration notification",
+      "updatedAt": "2026-11-30T20:38:35.772Z"
+    },
+    {
+      "id": "BOB-2026-421",
+      "fullName": "kainattt",
+      "studentId": "SP24-BSE-004",
+      "mobile": "0321356754",
+      "phone": "0321356754",
+      "email": "kainattt@gmail.com",
+      "universityName": "COMSATS University Islamabad",
+      "campus": "Islamabad Campus",
+      "region": "Federal Capital",
+      "department": "BS Computer Science",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "passwordHash": "$2b$10$oL94oj0uDLH4FsVuKs6EM.lh.R9yupi0lOmgRB0H56wl4GaXaQc3G",
+      "registrationStatus": "Approved",
+      "status": "Verified",
+      "role": "Participant",
+      "rulesAccepted": true,
+      "teamId": null,
+      "registeredAt": "2026-11-30T20:24:57.490Z",
+      "adminNotes": "",
+      "updatedAt": "2026-11-30T20:36:18.417Z"
+    },
+    {
+      "id": "BOB-2026-939",
+      "fullName": "kainat",
+      "studentId": "SP24-BSE-002",
+      "mobile": "0321356367",
+      "phone": "0321356367",
+      "email": "kainat@gmail.com",
+      "universityName": "COMSATS University Islamabad",
+      "campus": "Islamabad Campus",
+      "region": "Federal Capital",
+      "department": "BS Computer Science",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "passwordHash": "$2b$10$FdvWiAe6df1vzwR3nXA2KuIsm6uRXPgNMf8DpyUOiXb0NGGURTRP2",
+      "registrationStatus": "Approved",
+      "status": "Verified",
+      "role": "Participant",
+      "rulesAccepted": true,
+      "teamId": null,
+      "registeredAt": "2026-11-30T19:46:36.000Z",
+      "adminNotes": "Approved by admin via registration notification",
+      "updatedAt": "2026-11-30T19:47:16.996Z"
+    },
+    {
       "id": "BOB-2026-249",
       "fullName": "Test Candidate 9696",
       "studentId": "STU-9612",
@@ -1975,6 +2070,980 @@
   ],
   "attempts": [
     {
+      "id": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "quizId": "QUIZ-1796068185024-372",
+      "quizTitle": "week5",
+      "isRetake": false,
+      "retakePermissionId": null,
+      "attemptNumber": 1,
+      "studentId": "SP24-BSE-010",
+      "studentName": "salman",
+      "roundNumber": 1,
+      "startedAt": "2026-12-01T07:41:19.186Z",
+      "expiresAt": "2026-12-01T07:43:44.186Z",
+      "finishedAt": "2026-12-01T07:41:46.401Z",
+      "status": "completed",
+      "score": 1,
+      "allocatedQuestionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DBMS-01",
+        "CN-01",
+        "SE-01",
+        "OS-01"
+      ],
+      "allocatedQuestions": [
+        {
+          "id": "PF-01",
+          "order": 1,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ]
+        },
+        {
+          "id": "PF-02",
+          "order": 2,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ]
+        },
+        {
+          "id": "OOP-01",
+          "order": 3,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ]
+        },
+        {
+          "id": "OOP-02",
+          "order": 4,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ]
+        },
+        {
+          "id": "DSA-01",
+          "order": 5,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ]
+        },
+        {
+          "id": "DBMS-01",
+          "order": 6,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ]
+        },
+        {
+          "id": "CN-01",
+          "order": 7,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ]
+        },
+        {
+          "id": "SE-01",
+          "order": 8,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ]
+        },
+        {
+          "id": "OS-01",
+          "order": 9,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ]
+        }
+      ],
+      "answers": [
+        {
+          "questionId": "PF-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:22.175Z"
+        },
+        {
+          "questionId": "PF-02",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:24.660Z"
+        },
+        {
+          "questionId": "OOP-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:27.004Z"
+        },
+        {
+          "questionId": "OOP-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:29.452Z"
+        },
+        {
+          "questionId": "DSA-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-12-01T07:41:32.011Z"
+        },
+        {
+          "questionId": "DBMS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:34.414Z"
+        },
+        {
+          "questionId": "CN-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:40.993Z"
+        },
+        {
+          "questionId": "SE-01",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:43.999Z"
+        },
+        {
+          "questionId": "OS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T07:41:46.400Z"
+        }
+      ]
+    },
+    {
+      "id": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "quizId": "QUIZ-1796068185024-372",
+      "quizTitle": "week5",
+      "isRetake": false,
+      "retakePermissionId": null,
+      "attemptNumber": 1,
+      "studentId": "SP24-BSE-045",
+      "studentName": "abubakar",
+      "roundNumber": 1,
+      "startedAt": "2026-12-01T04:26:50.127Z",
+      "expiresAt": "2026-12-01T04:29:15.127Z",
+      "finishedAt": "2026-12-01T04:27:38.607Z",
+      "status": "completed",
+      "score": 1,
+      "allocatedQuestionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DBMS-01",
+        "CN-01",
+        "SE-01",
+        "OS-01"
+      ],
+      "allocatedQuestions": [
+        {
+          "id": "PF-01",
+          "order": 1,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ]
+        },
+        {
+          "id": "PF-02",
+          "order": 2,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ]
+        },
+        {
+          "id": "OOP-01",
+          "order": 3,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ]
+        },
+        {
+          "id": "OOP-02",
+          "order": 4,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ]
+        },
+        {
+          "id": "DSA-01",
+          "order": 5,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ]
+        },
+        {
+          "id": "DBMS-01",
+          "order": 6,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ]
+        },
+        {
+          "id": "CN-01",
+          "order": 7,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ]
+        },
+        {
+          "id": "SE-01",
+          "order": 8,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ]
+        },
+        {
+          "id": "OS-01",
+          "order": 9,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ]
+        }
+      ],
+      "answers": [
+        {
+          "questionId": "PF-01",
+          "selectedOptionIndex": null,
+          "isSkipped": true,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:05.241Z"
+        },
+        {
+          "questionId": "PF-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:08.843Z"
+        },
+        {
+          "questionId": "OOP-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:13.728Z"
+        },
+        {
+          "questionId": "OOP-02",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-12-01T04:27:18.562Z"
+        },
+        {
+          "questionId": "DSA-01",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:21.521Z"
+        },
+        {
+          "questionId": "DBMS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:25.427Z"
+        },
+        {
+          "questionId": "CN-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:31.805Z"
+        },
+        {
+          "questionId": "SE-01",
+          "selectedOptionIndex": 3,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:35.136Z"
+        },
+        {
+          "questionId": "OS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-12-01T04:27:38.607Z"
+        }
+      ]
+    },
+    {
+      "id": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "quizId": "QUIZ-1796068185024-372",
+      "quizTitle": "week5",
+      "isRetake": false,
+      "retakePermissionId": null,
+      "attemptNumber": 1,
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "roundNumber": 1,
+      "startedAt": "2026-11-30T19:50:27.107Z",
+      "expiresAt": "2026-11-30T19:52:52.107Z",
+      "finishedAt": "2026-11-30T19:50:50.769Z",
+      "status": "terminated",
+      "score": 2,
+      "allocatedQuestionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DBMS-01",
+        "CN-01",
+        "SE-01",
+        "OS-01"
+      ],
+      "allocatedQuestions": [
+        {
+          "id": "PF-01",
+          "order": 1,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ]
+        },
+        {
+          "id": "PF-02",
+          "order": 2,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ]
+        },
+        {
+          "id": "OOP-01",
+          "order": 3,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ]
+        },
+        {
+          "id": "OOP-02",
+          "order": 4,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ]
+        },
+        {
+          "id": "DSA-01",
+          "order": 5,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ]
+        },
+        {
+          "id": "DBMS-01",
+          "order": 6,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ]
+        },
+        {
+          "id": "CN-01",
+          "order": 7,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ]
+        },
+        {
+          "id": "SE-01",
+          "order": 8,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ]
+        },
+        {
+          "id": "OS-01",
+          "order": 9,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ]
+        }
+      ],
+      "answers": [
+        {
+          "questionId": "PF-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:50:31.446Z"
+        },
+        {
+          "questionId": "PF-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:50:34.312Z"
+        },
+        {
+          "questionId": "OOP-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:50:36.682Z"
+        },
+        {
+          "questionId": "OOP-02",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:50:39.240Z"
+        },
+        {
+          "questionId": "DSA-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:50:41.662Z"
+        },
+        {
+          "questionId": "DBMS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:50:47.838Z"
+        }
+      ],
+      "terminationReason": "kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!",
+      "terminationType": "FULLSCREEN_EXIT",
+      "unansweredCount": 3
+    },
+    {
+      "id": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "quizId": "QUIZ-LEGACY",
+      "quizTitle": "Grand Quiz",
+      "isRetake": false,
+      "retakePermissionId": null,
+      "attemptNumber": 1,
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "roundNumber": 1,
+      "startedAt": "2026-11-30T19:47:32.959Z",
+      "expiresAt": "2026-11-30T19:51:12.959Z",
+      "finishedAt": "2026-11-30T19:48:38.297Z",
+      "status": "completed",
+      "score": 5,
+      "allocatedQuestionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DSA-02",
+        "DBMS-01",
+        "DBMS-02",
+        "CN-01",
+        "CN-02",
+        "SE-01",
+        "SE-02",
+        "OS-01",
+        "OS-02"
+      ],
+      "allocatedQuestions": [
+        {
+          "id": "PF-01",
+          "order": 1,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ]
+        },
+        {
+          "id": "PF-02",
+          "order": 2,
+          "subject": "Programming Fundamentals",
+          "subjectName": "Programming Fundamentals",
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ]
+        },
+        {
+          "id": "OOP-01",
+          "order": 3,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ]
+        },
+        {
+          "id": "OOP-02",
+          "order": 4,
+          "subject": "Object-Oriented Programming",
+          "subjectName": "Object-Oriented Programming",
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ]
+        },
+        {
+          "id": "DSA-01",
+          "order": 5,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ]
+        },
+        {
+          "id": "DSA-02",
+          "order": 6,
+          "subject": "Data Structures & Algorithms",
+          "subjectName": "Data Structures & Algorithms",
+          "difficulty": "Hard",
+          "question": "What is the optimal average-case time complexity of QuickSort algorithm with random pivot selection?",
+          "options": [
+            "O(n)",
+            "O(n log n)",
+            "O(n^2)",
+            "O(log n)"
+          ]
+        },
+        {
+          "id": "DBMS-01",
+          "order": 7,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ]
+        },
+        {
+          "id": "DBMS-02",
+          "order": 8,
+          "subject": "Database Systems",
+          "subjectName": "Database Systems",
+          "difficulty": "Moderate",
+          "question": "In the ACID model of database transactions, which property ensures that concurrent execution of transactions results in a state equivalent to serial execution?",
+          "options": [
+            "Atomicity",
+            "Consistency",
+            "Isolation",
+            "Durability"
+          ]
+        },
+        {
+          "id": "CN-01",
+          "order": 9,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ]
+        },
+        {
+          "id": "CN-02",
+          "order": 10,
+          "subject": "Computer Networks",
+          "subjectName": "Computer Networks",
+          "difficulty": "Moderate",
+          "question": "What is the standard packet sequence exchanged between client and server during a TCP Three-Way Handshake?",
+          "options": [
+            "ACK -> SYN -> SYN-ACK",
+            "SYN -> SYN-ACK -> ACK",
+            "FIN -> ACK -> FIN-ACK",
+            "RST -> SYN -> ACK"
+          ]
+        },
+        {
+          "id": "SE-01",
+          "order": 11,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ]
+        },
+        {
+          "id": "SE-02",
+          "order": 12,
+          "subject": "Software Engineering",
+          "subjectName": "Software Engineering",
+          "difficulty": "Easy",
+          "question": "What is the primary objective of a 'Sprint Retrospective' ceremony in Agile Scrum?",
+          "options": [
+            "To demonstrate working software to stakeholders",
+            "To inspect how the last sprint went and plan team process improvements",
+            "To estimate user story story-points",
+            "To assign daily programming tasks to individual coders"
+          ]
+        },
+        {
+          "id": "OS-01",
+          "order": 13,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ]
+        },
+        {
+          "id": "OS-02",
+          "order": 14,
+          "subject": "Operating Systems",
+          "subjectName": "Operating Systems",
+          "difficulty": "Hard",
+          "question": "In virtual memory management, what phenomenon occurs when a system spends more time servicing page faults and paging than executing actual instructions?",
+          "options": [
+            "Thrashing",
+            "Internal Fragmentation",
+            "Deadlock",
+            "Starvation"
+          ]
+        }
+      ],
+      "answers": [
+        {
+          "questionId": "PF-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:47:36.211Z"
+        },
+        {
+          "questionId": "PF-02",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:47:39.204Z"
+        },
+        {
+          "questionId": "OOP-01",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:47:41.865Z"
+        },
+        {
+          "questionId": "OOP-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:47:44.766Z"
+        },
+        {
+          "questionId": "DSA-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:47:57.833Z"
+        },
+        {
+          "questionId": "DSA-02",
+          "selectedOptionIndex": null,
+          "isSkipped": true,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:12.827Z"
+        },
+        {
+          "questionId": "DBMS-01",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:18.039Z"
+        },
+        {
+          "questionId": "DBMS-02",
+          "selectedOptionIndex": 1,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:20.089Z"
+        },
+        {
+          "questionId": "CN-01",
+          "selectedOptionIndex": 2,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:22.187Z"
+        },
+        {
+          "questionId": "CN-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:27.927Z"
+        },
+        {
+          "questionId": "SE-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:48:30.447Z"
+        },
+        {
+          "questionId": "SE-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:33.105Z"
+        },
+        {
+          "questionId": "OS-01",
+          "selectedOptionIndex": 1,
+          "isCorrect": false,
+          "pointsAwarded": 0,
+          "submittedAt": "2026-11-30T19:48:35.872Z"
+        },
+        {
+          "questionId": "OS-02",
+          "selectedOptionIndex": 0,
+          "isCorrect": true,
+          "pointsAwarded": 1,
+          "submittedAt": "2026-11-30T19:48:38.292Z"
+        }
+      ]
+    },
+    {
       "id": "ATT-1-STU-9612-1795878241148",
       "attemptNumber": 1,
       "studentId": "STU-9612",
@@ -3289,6 +4358,330 @@
     }
   ],
   "scoringEvents": [
+    {
+      "id": "SE-1796110906400-778",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:46.400Z"
+    },
+    {
+      "id": "SE-1796110903999-42",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:43.999Z"
+    },
+    {
+      "id": "SE-1796110900993-805",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:40.993Z"
+    },
+    {
+      "id": "SE-1796110894414-467",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:34.414Z"
+    },
+    {
+      "id": "SE-1796110892011-281",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-12-01T07:41:32.011Z"
+    },
+    {
+      "id": "SE-1796110889452-571",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:29.452Z"
+    },
+    {
+      "id": "SE-1796110887004-464",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:27.004Z"
+    },
+    {
+      "id": "SE-1796110884661-170",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:24.661Z"
+    },
+    {
+      "id": "SE-1796110882175-576",
+      "studentId": "SP24-BSE-010",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T07:41:22.175Z"
+    },
+    {
+      "id": "SE-1796099258607-182",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:38.607Z"
+    },
+    {
+      "id": "SE-1796099255136-843",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:35.136Z"
+    },
+    {
+      "id": "SE-1796099251805-145",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:31.805Z"
+    },
+    {
+      "id": "SE-1796099245427-491",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:25.427Z"
+    },
+    {
+      "id": "SE-1796099241522-707",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:21.522Z"
+    },
+    {
+      "id": "SE-1796099238562-357",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-12-01T04:27:18.562Z"
+    },
+    {
+      "id": "SE-1796099233728-911",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:13.728Z"
+    },
+    {
+      "id": "SE-1796099228844-30",
+      "studentId": "SP24-BSE-045",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-12-01T04:27:08.844Z"
+    },
+    {
+      "id": "SE-1796068247838-953",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:50:47.838Z"
+    },
+    {
+      "id": "SE-1796068241662-493",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:50:41.662Z"
+    },
+    {
+      "id": "SE-1796068239240-9",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:50:39.240Z"
+    },
+    {
+      "id": "SE-1796068236682-188",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:50:36.682Z"
+    },
+    {
+      "id": "SE-1796068234312-846",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:50:34.312Z"
+    },
+    {
+      "id": "SE-1796068231446-911",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:50:31.446Z"
+    },
+    {
+      "id": "SE-1796068118292-277",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:48:38.292Z"
+    },
+    {
+      "id": "SE-1796068115872-356",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:35.872Z"
+    },
+    {
+      "id": "SE-1796068113105-45",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:33.105Z"
+    },
+    {
+      "id": "SE-1796068110447-320",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:48:30.447Z"
+    },
+    {
+      "id": "SE-1796068107927-855",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:27.927Z"
+    },
+    {
+      "id": "SE-1796068102187-739",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:22.187Z"
+    },
+    {
+      "id": "SE-1796068100089-127",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:20.089Z"
+    },
+    {
+      "id": "SE-1796068098039-762",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:48:18.039Z"
+    },
+    {
+      "id": "SE-1796068077833-506",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:47:57.834Z"
+    },
+    {
+      "id": "SE-1796068064766-401",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:47:44.766Z"
+    },
+    {
+      "id": "SE-1796068061865-796",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 0,
+      "eventType": "mcq_incorrect",
+      "timestamp": "2026-11-30T19:47:41.865Z"
+    },
+    {
+      "id": "SE-1796068059204-529",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:47:39.204Z"
+    },
+    {
+      "id": "SE-1796068056211-254",
+      "studentId": "SP24-BSE-002",
+      "attemptId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "roundNumber": 1,
+      "points": 1,
+      "eventType": "mcq_correct",
+      "timestamp": "2026-11-30T19:47:36.211Z"
+    },
     {
       "id": "SE-BZ-1793973083186",
       "studentId": "E2E-1953",
@@ -4857,6 +6250,42 @@
     }
   ],
   "notifications": [
+    {
+      "id": "NOTIF-1796110863072-94",
+      "studentId": "SP24-BSE-010",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. Note: Approved by admin via registration notification",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-12-01T07:41:03.072Z"
+    },
+    {
+      "id": "NOTIF-1796070978447-675",
+      "studentId": "SP24-BSE-004",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. ",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-11-30T20:36:18.447Z"
+    },
+    {
+      "id": "NOTIF-1796070959533-11",
+      "studentId": "SP24-BSE-045",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. Note: Approved by admin via registration notification",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-11-30T20:35:59.533Z"
+    },
+    {
+      "id": "NOTIF-1796068037050-385",
+      "studentId": "SP24-BSE-002",
+      "title": "Registration Status Update: Approved",
+      "message": "Your registration status is now Approved. Note: Approved by admin via registration notification",
+      "type": "success",
+      "isRead": false,
+      "createdAt": "2026-11-30T19:47:17.050Z"
+    },
     {
       "id": "NOTIF-1796024966736-250",
       "studentId": "STU-9612",
@@ -13723,9 +15152,310 @@
       "completedAt": "2026-11-06T13:51:21.847Z",
       "isQualified": false,
       "isPublished": true
+    },
+    {
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "quizId": "QUIZ-LEGACY",
+      "roundNumber": 1,
+      "score": 5,
+      "completedAt": "2026-11-30T19:48:38.297Z",
+      "isQualified": false,
+      "isPublished": true
+    },
+    {
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "quizId": "QUIZ-1796068185024-372",
+      "roundNumber": 1,
+      "score": 2,
+      "completedAt": "2026-11-30T19:50:50.769Z",
+      "isQualified": false,
+      "isPublished": true,
+      "terminated": true,
+      "terminationReason": "kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!",
+      "terminationType": "FULLSCREEN_EXIT",
+      "answeredCount": 6,
+      "unansweredCount": 3
+    },
+    {
+      "studentId": "SP24-BSE-045",
+      "studentName": "abubakar",
+      "quizId": "QUIZ-1796068185024-372",
+      "roundNumber": 1,
+      "score": 1,
+      "completedAt": "2026-12-01T04:27:38.607Z",
+      "isQualified": false,
+      "isPublished": true
+    },
+    {
+      "studentId": "SP24-BSE-010",
+      "studentName": "salman",
+      "quizId": "QUIZ-1796068185024-372",
+      "roundNumber": 1,
+      "score": 1,
+      "completedAt": "2026-12-01T07:41:46.401Z",
+      "isQualified": false,
+      "isPublished": true
     }
   ],
   "auditLogs": [
+    {
+      "id": "LOG-1796110879213-199",
+      "actor": "SP24-BSE-010",
+      "action": "QUIZ_ATTEMPT_STARTED",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-QUIZ-1796068185024-372-SP24-BSE-010-1796110879186",
+      "details": {
+        "quizId": "QUIZ-1796068185024-372",
+        "count": 9,
+        "attemptNumber": 1,
+        "isRetake": false
+      },
+      "timestamp": "2026-12-01T07:41:19.213Z"
+    },
+    {
+      "id": "LOG-1796110863085-525",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-398",
+      "details": {
+        "status": "Approved",
+        "notes": "Approved by admin via registration notification"
+      },
+      "timestamp": "2026-12-01T07:41:03.085Z"
+    },
+    {
+      "id": "LOG-1796110846136-627",
+      "actor": "SP24-BSE-010",
+      "action": "STUDENT_REGISTERED_PENDING_APPROVAL",
+      "targetType": "participant",
+      "targetId": "BOB-2026-398",
+      "details": {
+        "fullName": "salman",
+        "studentId": "SP24-BSE-010",
+        "email": "salman@gmail.com"
+      },
+      "timestamp": "2026-12-01T07:40:46.136Z"
+    },
+    {
+      "id": "LOG-1796099210151-698",
+      "actor": "SP24-BSE-045",
+      "action": "QUIZ_ATTEMPT_STARTED",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-QUIZ-1796068185024-372-SP24-BSE-045-1796099210127",
+      "details": {
+        "quizId": "QUIZ-1796068185024-372",
+        "count": 9,
+        "attemptNumber": 1,
+        "isRetake": false
+      },
+      "timestamp": "2026-12-01T04:26:50.151Z"
+    },
+    {
+      "id": "LOG-1796071115791-650",
+      "actor": "admin@comsats.edu.pk",
+      "action": "PARTICIPANT_INFO_UPDATED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-615",
+      "details": {
+        "fullName": "abubakar",
+        "studentId": "SP24-BSE-045",
+        "email": "abubakar@gmail.com",
+        "phone": "0321356456",
+        "mobile": "0321356456",
+        "department": "BS Computer Science",
+        "degreeProgram": "BS Computer Science",
+        "semester": "7rd Semester",
+        "universityName": "COMSATS University Islamabad",
+        "campus": "Abbottabad Campus",
+        "region": "Federal Capital",
+        "registrationStatus": "Approved",
+        "status": "Verified",
+        "adminNotes": "Approved by admin via registration notification"
+      },
+      "timestamp": "2026-11-30T20:38:35.791Z"
+    },
+    {
+      "id": "LOG-1796071016448-864",
+      "actor": "admin@comsats.edu.pk",
+      "action": "PROCTOR_ALERTS_DISMISS_ALL",
+      "targetType": "proctor",
+      "targetId": "all",
+      "details": {
+        "count": 2
+      },
+      "timestamp": "2026-11-30T20:36:56.448Z"
+    },
+    {
+      "id": "LOG-1796070978468-651",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-421",
+      "details": {
+        "status": "Approved",
+        "notes": ""
+      },
+      "timestamp": "2026-11-30T20:36:18.468Z"
+    },
+    {
+      "id": "LOG-1796070959550-783",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-615",
+      "details": {
+        "status": "Approved",
+        "notes": "Approved by admin via registration notification"
+      },
+      "timestamp": "2026-11-30T20:35:59.550Z"
+    },
+    {
+      "id": "LOG-1796070938479-370",
+      "actor": "SP24-BSE-045",
+      "action": "STUDENT_LOGGED_IN",
+      "targetType": "auth",
+      "targetId": "SP24-BSE-045",
+      "details": {
+        "fullName": "abubakar",
+        "department": "BS Computer Science",
+        "loginTime": "2026-11-30T20:35:38.463Z"
+      },
+      "timestamp": "2026-11-30T20:35:38.479Z"
+    },
+    {
+      "id": "LOG-1796070854790-315",
+      "actor": "SP24-BSE-045",
+      "action": "STUDENT_REGISTERED_PENDING_APPROVAL",
+      "targetType": "participant",
+      "targetId": "BOB-2026-615",
+      "details": {
+        "fullName": "abubakar",
+        "studentId": "SP24-BSE-045",
+        "email": "abubakar@gmail.com"
+      },
+      "timestamp": "2026-11-30T20:34:14.791Z"
+    },
+    {
+      "id": "LOG-1796070297519-178",
+      "actor": "SP24-BSE-004",
+      "action": "STUDENT_REGISTERED_PENDING_APPROVAL",
+      "targetType": "participant",
+      "targetId": "BOB-2026-421",
+      "details": {
+        "fullName": "kainattt",
+        "studentId": "SP24-BSE-004",
+        "email": "kainattt@gmail.com"
+      },
+      "timestamp": "2026-11-30T20:24:57.519Z"
+    },
+    {
+      "id": "LOG-1796068250854-615",
+      "actor": "SP24-BSE-002",
+      "action": "QUIZ_TERMINATED_FOR_VIOLATION",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "details": {
+        "reason": "kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!",
+        "infractionType": "FULLSCREEN_EXIT",
+        "score": 2,
+        "answeredCount": 6,
+        "unansweredCount": 3
+      },
+      "timestamp": "2026-11-30T19:50:50.854Z"
+    },
+    {
+      "id": "LOG-1796068250647-178",
+      "actor": "SP24-BSE-002",
+      "action": "PROCTOR_INFRACTION_DETECTED",
+      "targetType": "proctor",
+      "targetId": "ALERT-1796068250496-141",
+      "details": {
+        "fullName": "kainat",
+        "email": "kainat@gmail.com",
+        "infractionType": "FULLSCREEN_EXIT",
+        "details": "kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!"
+      },
+      "timestamp": "2026-11-30T19:50:50.647Z"
+    },
+    {
+      "id": "LOG-1796068227173-236",
+      "actor": "SP24-BSE-002",
+      "action": "QUIZ_ATTEMPT_STARTED",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-QUIZ-1796068185024-372-SP24-BSE-002-1796068227107",
+      "details": {
+        "quizId": "QUIZ-1796068185024-372",
+        "count": 9,
+        "attemptNumber": 1,
+        "isRetake": false
+      },
+      "timestamp": "2026-11-30T19:50:27.173Z"
+    },
+    {
+      "id": "LOG-1796068185070-601",
+      "actor": "admin@comsats.edu.pk",
+      "action": "QUIZ_CREATED",
+      "targetType": "quiz_engine",
+      "targetId": "QUIZ-1796068185024-372",
+      "details": {
+        "title": "week5",
+        "questionCount": 9,
+        "startAt": "2026-11-30T19:50:00.000Z",
+        "endAt": "2026-12-01T19:49:00.000Z"
+      },
+      "timestamp": "2026-11-30T19:49:45.071Z"
+    },
+    {
+      "id": "LOG-1796068053202-990",
+      "actor": "SP24-BSE-002",
+      "action": "QUIZ_ATTEMPT_STARTED",
+      "targetType": "quiz_engine",
+      "targetId": "ATT-QUIZ-LEGACY-SP24-BSE-002-1796068052959",
+      "details": {
+        "quizId": "QUIZ-LEGACY",
+        "count": 14,
+        "attemptNumber": 1,
+        "isRetake": false
+      },
+      "timestamp": "2026-11-30T19:47:33.202Z"
+    },
+    {
+      "id": "LOG-1796068037085-475",
+      "actor": "admin@comsats.edu.pk",
+      "action": "REGISTRATION_STATUS_CHANGED",
+      "targetType": "participant",
+      "targetId": "BOB-2026-939",
+      "details": {
+        "status": "Approved",
+        "notes": "Approved by admin via registration notification"
+      },
+      "timestamp": "2026-11-30T19:47:17.085Z"
+    },
+    {
+      "id": "LOG-1796068033018-857",
+      "actor": "admin@comsats.edu.pk",
+      "action": "ADMIN_LOGIN",
+      "targetType": "auth",
+      "targetId": "admin@comsats.edu.pk",
+      "details": {},
+      "timestamp": "2026-11-30T19:47:13.018Z"
+    },
+    {
+      "id": "LOG-1796067996036-268",
+      "actor": "SP24-BSE-002",
+      "action": "STUDENT_REGISTERED_PENDING_APPROVAL",
+      "targetType": "participant",
+      "targetId": "BOB-2026-939",
+      "details": {
+        "fullName": "kainat",
+        "studentId": "SP24-BSE-002",
+        "email": "kainat@gmail.com"
+      },
+      "timestamp": "2026-11-30T19:46:36.036Z"
+    },
     {
       "id": "LOG-1796024966764-975",
       "actor": "admin",
@@ -18959,5 +20689,659 @@
   },
   "encryptedDocuments": [],
   "documentSecurityLogs": [],
-  "retakePermissions": []
+  "retakePermissions": [],
+  "adminRegistrationNotifications": [
+    {
+      "id": "REG-NOTIF-1796110846121-154",
+      "type": "student_registered",
+      "source": "individual",
+      "participantId": "BOB-2026-398",
+      "studentId": "SP24-BSE-010",
+      "fullName": "salman",
+      "email": "salman@gmail.com",
+      "phone": "03245362526",
+      "department": "BS Computer Science",
+      "campus": "Sahiwal Campus",
+      "semester": "4th Semester",
+      "registrationStatus": "Approved",
+      "registeredAt": "2026-12-01T07:40:46.120Z",
+      "createdAt": "2026-12-01T07:40:46.121Z",
+      "seenByAdmin": true,
+      "dismissedByAdmin": true,
+      "reviewedAt": "2026-12-01T07:41:03.064Z"
+    },
+    {
+      "id": "REG-NOTIF-1796070854759-375",
+      "type": "student_registered",
+      "source": "individual",
+      "participantId": "BOB-2026-615",
+      "studentId": "SP24-BSE-045",
+      "fullName": "abubakar",
+      "email": "abubakar@gmail.com",
+      "phone": "0321356456",
+      "department": "BS Computer Science",
+      "campus": "Abbottabad Campus",
+      "semester": "3rd Semester",
+      "registrationStatus": "Approved",
+      "registeredAt": "2026-11-30T20:34:14.759Z",
+      "createdAt": "2026-11-30T20:34:14.759Z",
+      "seenByAdmin": true,
+      "dismissedByAdmin": true,
+      "reviewedAt": "2026-11-30T20:35:59.510Z"
+    },
+    {
+      "id": "REG-NOTIF-1796070297490-912",
+      "type": "student_registered",
+      "source": "individual",
+      "participantId": "BOB-2026-421",
+      "studentId": "SP24-BSE-004",
+      "fullName": "kainattt",
+      "email": "kainattt@gmail.com",
+      "phone": "0321356754",
+      "department": "BS Computer Science",
+      "campus": "Islamabad Campus",
+      "semester": "4th Semester",
+      "registrationStatus": "Approved",
+      "registeredAt": "2026-11-30T20:24:57.490Z",
+      "createdAt": "2026-11-30T20:24:57.490Z",
+      "seenByAdmin": true,
+      "dismissedByAdmin": true,
+      "reviewedAt": "2026-11-30T20:36:18.417Z"
+    },
+    {
+      "id": "REG-NOTIF-1796067996001-283",
+      "type": "student_registered",
+      "source": "individual",
+      "participantId": "BOB-2026-939",
+      "studentId": "SP24-BSE-002",
+      "fullName": "kainat",
+      "email": "kainat@gmail.com",
+      "phone": "0321356367",
+      "department": "BS Computer Science",
+      "campus": "Islamabad Campus",
+      "semester": "4th Semester",
+      "registrationStatus": "Approved",
+      "registeredAt": "2026-11-30T19:46:36.000Z",
+      "createdAt": "2026-11-30T19:46:36.001Z",
+      "seenByAdmin": true,
+      "dismissedByAdmin": true,
+      "reviewedAt": "2026-11-30T19:47:16.997Z"
+    }
+  ],
+  "quizzes": [
+    {
+      "id": "QUIZ-1796068185024-372",
+      "title": "week5",
+      "questionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DBMS-01",
+        "CN-01",
+        "SE-01",
+        "OS-01"
+      ],
+      "questions": [
+        {
+          "id": "PF-01",
+          "subjectId": "pf",
+          "subjectName": "Programming Fundamentals",
+          "roundNumber": 1,
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ],
+          "correct": 1,
+          "explanation": "The ampersand (&) operator returns the memory address of its operand.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "PF-02",
+          "subjectId": "pf",
+          "subjectName": "Programming Fundamentals",
+          "roundNumber": 1,
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ],
+          "correct": 1,
+          "explanation": "A base case specifies the terminating condition to stop further self-calls, preventing infinite recursion.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OOP-01",
+          "subjectId": "oop",
+          "subjectName": "Object-Oriented Programming",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ],
+          "correct": 1,
+          "explanation": "Method Overriding occurs when a child class provides a new implementation of an inherited virtual method with identical signature.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OOP-02",
+          "subjectId": "oop",
+          "subjectName": "Object-Oriented Programming",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ],
+          "correct": 1,
+          "explanation": "Without a virtual base destructor, deleting a derived object via a base pointer leads to undefined behavior / resource leaks as the derived destructor won't be called.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DSA-01",
+          "subjectId": "dsa",
+          "subjectName": "Data Structures & Algorithms",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ],
+          "correct": 1,
+          "explanation": "A balanced BST like an AVL tree maintains a maximum height of O(log n), ensuring searches take at most O(log n) comparisons in the worst case.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DBMS-01",
+          "subjectId": "dbms",
+          "subjectName": "Database Systems",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ],
+          "correct": 2,
+          "explanation": "3NF is satisfied if the relation is in 2NF and every non-prime attribute is non-transitively dependent on candidate keys.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "CN-01",
+          "subjectId": "cn",
+          "subjectName": "Computer Networks",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ],
+          "correct": 1,
+          "explanation": "ARP operates between Network Layer (Layer 3) and Data Link Layer (Layer 2) to resolve 32-bit IPv4 addresses into 48-bit physical MAC addresses.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "SE-01",
+          "subjectId": "se",
+          "subjectName": "Software Engineering",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ],
+          "correct": 1,
+          "explanation": "MVC isolates application business logic (Model) from UI presentation (View) and user input routing (Controller).",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OS-01",
+          "subjectId": "os",
+          "subjectName": "Operating Systems",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ],
+          "correct": 2,
+          "explanation": "For deadlock to occur, resources must be non-preemptive. If preemption is allowed, deadlock cannot form.",
+          "isTieBreaker": false,
+          "version": 1,
+          "isActive": true
+        }
+      ],
+      "questionCount": 9,
+      "subjectDistribution": {
+        "pf": 2,
+        "oop": 2,
+        "dsa": 1,
+        "dbms": 1,
+        "cn": 1,
+        "se": 1,
+        "os": 1
+      },
+      "startAt": "2026-11-30T19:50:00.000Z",
+      "endAt": "2026-12-01T19:49:00.000Z",
+      "status": "scheduled",
+      "timePerQuestionSeconds": 15,
+      "createdAt": "2026-11-30T19:49:45.023Z",
+      "createdBy": "admin@comsats.edu.pk"
+    },
+    {
+      "id": "QUIZ-LEGACY",
+      "title": "Grand Quiz",
+      "questionIds": [
+        "PF-01",
+        "PF-02",
+        "OOP-01",
+        "OOP-02",
+        "DSA-01",
+        "DSA-02",
+        "DBMS-01",
+        "DBMS-02",
+        "CN-01",
+        "CN-02",
+        "SE-01",
+        "SE-02",
+        "OS-01",
+        "OS-02"
+      ],
+      "questions": [
+        {
+          "id": "PF-01",
+          "subjectId": "pf",
+          "subjectName": "Programming Fundamentals",
+          "roundNumber": 1,
+          "difficulty": "Easy",
+          "question": "Which operator in C/C++ is used to obtain the memory address of a variable?",
+          "options": [
+            "*",
+            "&",
+            "->",
+            "%"
+          ],
+          "correct": 1,
+          "explanation": "The ampersand (&) operator returns the memory address of its operand.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "PF-02",
+          "subjectId": "pf",
+          "subjectName": "Programming Fundamentals",
+          "roundNumber": 1,
+          "difficulty": "Easy",
+          "question": "What is the primary purpose of a base case in a recursive function?",
+          "options": [
+            "To increase recursion speed",
+            "To terminate recursive calls and prevent stack overflow",
+            "To allocate dynamic heap memory",
+            "To execute return statements in reverse order"
+          ],
+          "correct": 1,
+          "explanation": "A base case specifies the terminating condition to stop further self-calls, preventing infinite recursion.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OOP-01",
+          "subjectId": "oop",
+          "subjectName": "Object-Oriented Programming",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "In C++ or Java, which concept allows a subclass to provide a specific implementation of a method that is already provided by its superclass?",
+          "options": [
+            "Method Overloading",
+            "Method Overriding",
+            "Data Encapsulation",
+            "Multiple Inheritance"
+          ],
+          "correct": 1,
+          "explanation": "Method Overriding occurs when a child class provides a new implementation of an inherited virtual method with identical signature.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OOP-02",
+          "subjectId": "oop",
+          "subjectName": "Object-Oriented Programming",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "Why should a base class destructor always be declared 'virtual' when polymorphism is used?",
+          "options": [
+            "To prevent creating base class objects",
+            "To ensure the derived class destructor is invoked when deleting derived objects via base pointers",
+            "To make destruction instantaneous",
+            "To automatically deallocate private member variables"
+          ],
+          "correct": 1,
+          "explanation": "Without a virtual base destructor, deleting a derived object via a base pointer leads to undefined behavior / resource leaks as the derived destructor won't be called.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DSA-01",
+          "subjectId": "dsa",
+          "subjectName": "Data Structures & Algorithms",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "What is the worst-case time complexity of searching for an element in a balanced Binary Search Tree (AVL Tree) with n nodes?",
+          "options": [
+            "O(1)",
+            "O(log n)",
+            "O(n)",
+            "O(n log n)"
+          ],
+          "correct": 1,
+          "explanation": "A balanced BST like an AVL tree maintains a maximum height of O(log n), ensuring searches take at most O(log n) comparisons in the worst case.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DSA-02",
+          "subjectId": "dsa",
+          "subjectName": "Data Structures & Algorithms",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "What is the optimal average-case time complexity of QuickSort algorithm with random pivot selection?",
+          "options": [
+            "O(n)",
+            "O(n log n)",
+            "O(n^2)",
+            "O(log n)"
+          ],
+          "correct": 1,
+          "explanation": "QuickSort partitions the array around a pivot in O(n) and recurses in O(log n) tree depth on average, yielding O(n log n).",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DBMS-01",
+          "subjectId": "dbms",
+          "subjectName": "Database Systems",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "Which normal form requires removing transitive dependencies of non-prime attributes on candidate keys?",
+          "options": [
+            "First Normal Form (1NF)",
+            "Second Normal Form (2NF)",
+            "Third Normal Form (3NF)",
+            "Boyce-Codd Normal Form (BCNF)"
+          ],
+          "correct": 2,
+          "explanation": "3NF is satisfied if the relation is in 2NF and every non-prime attribute is non-transitively dependent on candidate keys.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "DBMS-02",
+          "subjectId": "dbms",
+          "subjectName": "Database Systems",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "In the ACID model of database transactions, which property ensures that concurrent execution of transactions results in a state equivalent to serial execution?",
+          "options": [
+            "Atomicity",
+            "Consistency",
+            "Isolation",
+            "Durability"
+          ],
+          "correct": 2,
+          "explanation": "Isolation prevents concurrent transactions from seeing uncommitted or intermediate states of one another.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "CN-01",
+          "subjectId": "cn",
+          "subjectName": "Computer Networks",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "At which layer of the OSI model does the Address Resolution Protocol (ARP) primarily operate to map IP addresses to MAC addresses?",
+          "options": [
+            "Transport Layer",
+            "Data Link / Network Interface",
+            "Application Layer",
+            "Session Layer"
+          ],
+          "correct": 1,
+          "explanation": "ARP operates between Network Layer (Layer 3) and Data Link Layer (Layer 2) to resolve 32-bit IPv4 addresses into 48-bit physical MAC addresses.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "CN-02",
+          "subjectId": "cn",
+          "subjectName": "Computer Networks",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "What is the standard packet sequence exchanged between client and server during a TCP Three-Way Handshake?",
+          "options": [
+            "ACK -> SYN -> SYN-ACK",
+            "SYN -> SYN-ACK -> ACK",
+            "FIN -> ACK -> FIN-ACK",
+            "RST -> SYN -> ACK"
+          ],
+          "correct": 1,
+          "explanation": "Client sends SYN, server responds with SYN-ACK, and client completes connection with ACK.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "SE-01",
+          "subjectId": "se",
+          "subjectName": "Software Engineering",
+          "roundNumber": 1,
+          "difficulty": "Moderate",
+          "question": "Which architectural design pattern separates internal representations of information from the ways that information is presented to and accepted from the user?",
+          "options": [
+            "Singleton",
+            "Model-View-Controller (MVC)",
+            "Adapter",
+            "Abstract Factory"
+          ],
+          "correct": 1,
+          "explanation": "MVC isolates application business logic (Model) from UI presentation (View) and user input routing (Controller).",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "SE-02",
+          "subjectId": "se",
+          "subjectName": "Software Engineering",
+          "roundNumber": 1,
+          "difficulty": "Easy",
+          "question": "What is the primary objective of a 'Sprint Retrospective' ceremony in Agile Scrum?",
+          "options": [
+            "To demonstrate working software to stakeholders",
+            "To inspect how the last sprint went and plan team process improvements",
+            "To estimate user story story-points",
+            "To assign daily programming tasks to individual coders"
+          ],
+          "correct": 1,
+          "explanation": "Sprint Retrospective allows the Scrum team to inspect people, relationships, processes, and tools, creating an improvement plan for the next sprint.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OS-01",
+          "subjectId": "os",
+          "subjectName": "Operating Systems",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "Which condition is NOT one of Coffman's four necessary conditions for a system deadlock to occur?",
+          "options": [
+            "Mutual Exclusion",
+            "Hold and Wait",
+            "Preemption Allowed",
+            "Circular Wait"
+          ],
+          "correct": 2,
+          "explanation": "For deadlock to occur, resources must be non-preemptive. If preemption is allowed, deadlock cannot form.",
+          "version": 1,
+          "isActive": true
+        },
+        {
+          "id": "OS-02",
+          "subjectId": "os",
+          "subjectName": "Operating Systems",
+          "roundNumber": 1,
+          "difficulty": "Hard",
+          "question": "In virtual memory management, what phenomenon occurs when a system spends more time servicing page faults and paging than executing actual instructions?",
+          "options": [
+            "Thrashing",
+            "Internal Fragmentation",
+            "Deadlock",
+            "Starvation"
+          ],
+          "correct": 0,
+          "explanation": "Thrashing occurs when the active working sets of processes exceed physical memory capacity, driving page fault rates to near 100%.",
+          "version": 1,
+          "isActive": true
+        }
+      ],
+      "questionCount": 14,
+      "subjectDistribution": {
+        "pf": 2,
+        "oop": 2,
+        "dsa": 2,
+        "dbms": 2,
+        "cn": 2,
+        "se": 2,
+        "os": 2
+      },
+      "startAt": "2026-11-30T19:43:28.574Z",
+      "endAt": null,
+      "status": "live",
+      "timePerQuestionSeconds": 15,
+      "createdAt": "2026-11-30T19:43:28.574Z",
+      "createdBy": "migration"
+    }
+  ],
+  "liveProctorAlerts": [
+    {
+      "id": "ALERT-1796068250772-111",
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "studentEmail": "kainat@gmail.com",
+      "campus": "Islamabad Campus",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "roundNumber": 1,
+      "infractionType": "FULLSCREEN_EXIT",
+      "details": "QUIZ TERMINATED: kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!",
+      "timestamp": "2026-11-30T19:50:50.769Z",
+      "acknowledged": true,
+      "status": "QUIZ_TERMINATED",
+      "actionTaken": "DISMISSED"
+    },
+    {
+      "id": "ALERT-1796068250496-141",
+      "studentId": "SP24-BSE-002",
+      "studentName": "kainat",
+      "studentEmail": "kainat@gmail.com",
+      "campus": "Islamabad Campus",
+      "degreeProgram": "BS Computer Science",
+      "semester": "4th Semester",
+      "roundNumber": 1,
+      "infractionType": "FULLSCREEN_EXIT",
+      "details": "kainat (SP24-BSE-002 • kainat@gmail.com): Full-screen lockdown mode exited during LIVE quiz attempt!",
+      "timestamp": "2026-11-30T19:50:50.496Z",
+      "acknowledged": true,
+      "status": "ACTIVE_MALPRACTICE",
+      "actionTaken": "DISMISSED"
+    }
+  ],
+  "aiPracticeQuestions": [
+    {
+      "id": "AI-PQ-1796068314534-1M9HYV",
+      "subjectId": "cn",
+      "subjectName": "Computer Networks",
+      "topic": "IPv4 Subnetting & Variable-Length Subnet Masks (VLSM)",
+      "difficulty": "Medium",
+      "questionType": "problem_solving",
+      "question": "A network administrator assigns the IP block 192.168.10.0/26. How many usable host IP addresses are available in this subnet?",
+      "options": [
+        "126 usable host addresses",
+        "30 usable host addresses",
+        "64 usable host addresses",
+        "62 usable host addresses"
+      ],
+      "correctIndex": 3,
+      "correctAnswer": "62 usable host addresses",
+      "explanation": "A /26 subnet reserves 32 - 26 = 6 host bits. Total addresses = 2^6 = 64. Subtracting 2 (1 for Network ID and 1 for Broadcast ID) leaves exactly 62 usable host addresses.",
+      "learningObjective": "Analyzing connection state machines, sequence numbers, and ACKs",
+      "generatedAt": "2026-11-30T19:51:54.534Z",
+      "sourceConcept": "IPv4 Subnetting & Variable-Length Subnet Masks (VLSM)",
+      "isAIGenerated": true
+    }
+  ],
+  "studentSeenPracticeQuestions": {
+    "SP24-BSE-002": [
+      "AI-PQ-1796068314534-1M9HYV"
+    ],
+    "SP24-BSE-004": [
+      "AI-PQ-1796068314534-1M9HYV"
+    ]
+  },
+  "studentPracticeHistory": [],
+  "liveLoginEvents": [
+    {
+      "id": "LOGIN-1796070938464-165",
+      "studentId": "SP24-BSE-045",
+      "fullName": "abubakar",
+      "email": "abubakar@gmail.com",
+      "department": "BS Computer Science",
+      "campus": "Abbottabad Campus",
+      "semester": "3rd Semester",
+      "loginTime": "2026-11-30T20:35:38.463Z",
+      "seenByAdmin": false
+    }
+  ]
 }
