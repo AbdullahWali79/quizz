@@ -242,11 +242,12 @@ export default function App() {
       {/* Main Content Sections */}
       <main className="flex-1">
         
-        {/* Hero Section matching reference website screenshot */}
+        {/* Hero Section */}
         <Hero 
           onOpenRegister={handleOpenRegister} 
           onOpenStudentPortal={handleOpenStudentPortal}
           details={details}
+          currentTheme={theme}
         />
 
         {/* Live Countdown Timer with Editable Event Date */}

@@ -1,116 +1,322 @@
 import React from 'react';
-import { 
-  ArrowRight, 
-  Sparkles, 
-  Trophy, 
-  MapPin, 
-  Users, 
-  CheckCircle2, 
-  Award,
-  Zap,
-  IdCard
+import {
+  ArrowRight,
+  Calendar,
+  Clock,
+  IdCard,
+  MapPin,
+  ShieldCheck,
+  Terminal,
+  Trophy,
+  UserCheck,
 } from 'lucide-react';
-import { HIGHLIGHT_STATS } from '../data/competitionData';
+import { COMPETITION_DETAILS, HIGHLIGHT_STATS } from '../data/competitionData';
 
-export default function Hero({ onOpenRegister, onOpenStudentPortal, details }) {
-  const title = details?.title || "BATTLE OF BRAINS";
-  const campusBadge = details?.campusBadge || "NOVEMBER 20, 2026 • COMSATS UNIVERSITY ISLAMABAD";
-  const tagline = details?.tagline || "Challenge Your Knowledge, Test Your Intelligence, and Compete to Become the Ultimate Champion!";
+const TRACK_CHIPS = [
+  { code: 'CS-101', label: 'PF' },
+  { code: 'CS-201', label: 'OOP' },
+  { code: 'CS-202', label: 'DSA' },
+  { code: 'CS-301', label: 'DBMS' },
+  { code: 'CS-302', label: 'CN' },
+  { code: 'CS-303', label: 'SE' },
+  { code: 'CS-401', label: 'OS' },
+];
 
-  // Format title into first word blue, rest white
-  const titleWords = title.split(' ');
-  const firstWord = titleWords[0] || "BATTLE";
-  const restWords = titleWords.slice(1).join(' ') || "OF BRAINS";
+export default function Hero({
+  onOpenRegister,
+  onOpenStudentPortal,
+  details,
+  currentTheme = 'dark',
+}) {
+  const title = details?.title || COMPETITION_DETAILS.title;
+  const campusBadge = details?.campusBadge || COMPETITION_DETAILS.campusBadge;
+  const tagline = details?.tagline || COMPETITION_DETAILS.tagline;
+  const organizer = details?.organizer || COMPETITION_DETAILS.organizer;
+  const venue = details?.venue || COMPETITION_DETAILS.venue;
+  const reportingTime = details?.reportingTime || COMPETITION_DETAILS.reportingTime;
+
+  const titleWords = title.trim().split(/\s+/);
+  const firstTwoWords =
+    titleWords.length >= 2 ? titleWords.slice(0, 2).join(' ') : titleWords[0] || 'BATTLE OF';
+  const lastWord =
+    titleWords.length >= 3
+      ? titleWords.slice(2).join(' ')
+      : titleWords.length === 2
+        ? titleWords[1]
+        : 'BRAINS';
+
+  const isLight = currentTheme === 'light';
 
   return (
-    <section id="hero" className="relative min-h-[92vh] flex items-center justify-center pt-28 pb-16 overflow-hidden">
-      
-      {/* Background University Campus Photograph - Exactly matching VSpark reference */}
-      <div 
+    <section
+      id="hero"
+      className="relative min-h-[88vh] flex items-center pt-24 pb-20 lg:pt-28 lg:pb-24 overflow-hidden bg-[#091428]"
+    >
+      {/* Preserved Campus Background Image (crisp, unblurred) */}
+      <div
         className="absolute inset-0 bg-cover bg-center bg-no-repeat"
         style={{ backgroundImage: `url('/images/vspark-hero.jpg')` }}
-      ></div>
+        aria-hidden="true"
+      />
 
-      {/* Dark Transparent Overlay matching reference website screenshot */}
-      <div className="absolute inset-0 bg-black/65 backdrop-blur-[1px]"></div>
+      {/* Directional Solid-Toned Navy Scrim: crisp contrast on left, clear campus building on right */}
+      <div
+        className="absolute inset-0 hidden lg:block"
+        style={{
+          background:
+            'linear-gradient(95deg, rgba(9, 20, 40, 0.95) 0%, rgba(9, 20, 40, 0.88) 48%, rgba(9, 20, 40, 0.45) 100%)',
+        }}
+        aria-hidden="true"
+      />
+      <div
+        className="absolute inset-0 lg:hidden bg-[#091428]/85"
+        aria-hidden="true"
+      />
 
-      {/* Hero Content */}
-      <div className="relative max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center z-10 flex flex-col items-center">
-        
-        {/* Main Massive Heading styled exactly like VSPARK in reference screenshot */}
-        <h1 className="text-4xl sm:text-6xl md:text-7xl lg:text-8xl xl:text-9xl font-heading font-black tracking-tight text-white mb-6 leading-tight sm:leading-none break-words">
-          <span className="text-[#2563eb]">{firstWord}</span> {restWords}
-        </h1>
+      {/* Top Solid Accent Rule */}
+      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          {/* Left Column: Authoritative Championship Editorial Layout */}
+          <div className="lg:col-span-7 hero-dark-surface space-y-6 text-left">
+            {/* Institutional Date & Campus Bar */}
+            <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-[#112240] border border-[#243b66] shadow-sm">
+              <span className="w-2 h-2 rounded-sm bg-[#f59e0b] shrink-0" />
+              <Calendar className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+              <span className="text-[11px] sm:text-xs font-mono font-bold tracking-wider text-white uppercase">
+                {campusBadge}
+              </span>
+            </div>
 
-        {/* Translucent Oval Pill Badge styled identically to VSpark */}
-        <div className="inline-flex items-center px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-black/50 border border-white/20 backdrop-blur-md shadow-lg mb-8 max-w-full">
-          <span className="text-[11px] sm:text-xs md:text-sm font-mono font-bold tracking-wider sm:tracking-widest text-slate-200 uppercase text-center truncate sm:whitespace-normal">
-            {campusBadge}
-          </span>
-        </div>
+            {/* Department Kicker + Main Title */}
+            <div className="space-y-3">
+              <p className="text-xs sm:text-sm font-heading font-bold uppercase tracking-[0.16em] text-[#fbbf24]">
+                {organizer}
+              </p>
 
-        {/* Subtitle & Description in dual tone (White + Vibrant Blue) */}
-        <div className="max-w-3xl mx-auto mb-10 space-y-2 px-2">
-          <p className="text-base sm:text-xl md:text-2xl lg:text-3xl font-heading font-bold text-white tracking-tight leading-snug">
-            National-level individual computing quiz championship.
-          </p>
-          <p className="text-sm sm:text-lg md:text-xl lg:text-2xl font-heading font-semibold text-[#60a5fa] tracking-tight leading-snug">
-            {tagline}
-          </p>
-        </div>
+              <h1 className="text-4xl sm:text-5xl lg:text-6xl xl:text-[64px] font-heading font-black tracking-tight text-white leading-[1.06]">
+                {firstTwoWords}{' '}
+                <span className="text-[#fbbf24] inline-block border-b-4 border-[#2563eb] pb-1">
+                  {lastWord}
+                </span>
+                <span className="ml-3 align-middle inline-flex items-center px-3 py-1 rounded-md bg-[#2563eb] text-white text-sm sm:text-base font-mono font-bold tracking-wider">
+                  2026
+                </span>
+              </h1>
+            </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5 sm:gap-4 mb-14 w-full sm:w-auto">
-          <a
-            href="#register"
-            onClick={onOpenRegister}
-            className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-3.5 rounded-xl bg-[#2563eb] hover:bg-blue-600 active:bg-blue-700 text-white font-heading font-bold text-base shadow-xl hover:shadow-blue-500/30 hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <span>Register Now</span>
-          </a>
+            {/* Championship Lead & Tagline */}
+            <div className="space-y-2 max-w-2xl">
+              <p className="text-lg sm:text-xl font-heading font-bold text-white leading-snug">
+                National-level individual computing quiz championship.
+              </p>
+              <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
+                {tagline}
+              </p>
+            </div>
 
-          {onOpenStudentPortal && (
-            <button
-              onClick={onOpenStudentPortal}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-400/40 text-blue-300 font-heading font-bold text-base shadow-lg hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer"
+            {/* Solid Action Buttons */}
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <a
+                href="#register"
+                onClick={onOpenRegister}
+                className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] active:bg-[#1e40af] text-white font-heading font-bold text-sm sm:text-base shadow-lg transition-colors cursor-pointer"
+              >
+                <span>Register Now</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+
+              {onOpenStudentPortal && (
+                <button
+                  type="button"
+                  onClick={onOpenStudentPortal}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-lg bg-white hover:bg-slate-100 active:bg-slate-200 text-[#0f172a] font-heading font-bold text-sm sm:text-base shadow-lg transition-colors cursor-pointer"
+                >
+                  <IdCard className="w-4 h-4 text-[#2563eb]" />
+                  <span>Student Portal</span>
+                </button>
+              )}
+
+              <a
+                href="#about"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-lg bg-[#112240] hover:bg-[#183059] border border-[#2a4575] text-white font-heading font-semibold text-sm sm:text-base transition-colors cursor-pointer"
+              >
+                <span>Explore Competition</span>
+              </a>
+            </div>
+
+            {/* Trust / Format Strip */}
+            <div className="pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-300">
+              <span className="inline-flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-[#fbbf24]" />
+                Solo Competitor Format
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#34d399]" />
+                Server-Verified Grading
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Trophy className="w-4 h-4 text-[#60a5fa]" />
+                Free Entry • Merit Shields
+              </span>
+            </div>
+          </div>
+
+          {/* Right Column: Structured Solid Championship Briefing Card */}
+          <div className="lg:col-span-5">
+            <div
+              className={`hero-card rounded-xl border-t-4 border-t-[#2563eb] shadow-2xl overflow-hidden ${
+                isLight
+                  ? 'bg-white border border-slate-200 text-slate-900'
+                  : 'bg-[#0e1b33] border border-[#22365e] text-white'
+              }`}
             >
-              <IdCard className="w-5 h-5 text-blue-400" />
-              <span>Student Portal</span>
-            </button>
-          )}
+              {/* Card Top Header */}
+              <div
+                className={`px-5 py-4 flex items-center justify-between border-b ${
+                  isLight
+                    ? 'bg-slate-50 border-slate-200'
+                    : 'bg-[#132342] border-[#22365e]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-[#2563eb] flex items-center justify-center text-white">
+                    <Terminal className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div
+                      className={`text-xs font-heading font-extrabold uppercase tracking-wider ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    >
+                      Championship Briefing
+                    </div>
+                    <div
+                      className={`text-[11px] font-mono ${
+                        isLight ? 'text-slate-500' : 'text-slate-300'
+                      }`}
+                    >
+                      Official Event Spec
+                    </div>
+                  </div>
+                </div>
 
-          <a
-            href="#about"
-            className="w-full sm:w-auto inline-flex items-center justify-center px-7 py-3.5 rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/15 border border-white/20 text-white font-heading font-semibold text-base backdrop-blur-md transition-all cursor-pointer"
-          >
-            <span>Explore Competition</span>
-          </a>
-        </div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#059669] text-white text-[10px] font-mono font-bold uppercase tracking-wider">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                  Open 2026
+                </span>
+              </div>
 
-        {/* Highlight Metrics Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5 w-full max-w-4xl text-left">
-          {HIGHLIGHT_STATS.map((stat, idx) => (
-            <div 
-              key={idx} 
-              className="p-4 rounded-xl bg-black/40 border border-white/10 backdrop-blur-md hover:border-blue-500/40 transition-all"
-            >
-              <div className="font-heading font-black text-2xl text-blue-400 mb-0.5">
-                {stat.value}
+              {/* 2x2 Solid Metrics Grid */}
+              <div
+                className={`grid grid-cols-2 divide-x divide-y ${
+                  isLight
+                    ? 'divide-slate-200 border-b border-slate-200'
+                    : 'divide-[#22365e] border-b border-[#22365e]'
+                }`}
+              >
+                {HIGHLIGHT_STATS.map((stat, idx) => (
+                  <div key={idx} className="p-4 sm:p-5">
+                    <div
+                      className={`font-heading font-black text-2xl sm:text-3xl leading-none mb-1.5 ${
+                        isLight ? 'text-[#1d4ed8]' : 'text-[#fbbf24]'
+                      }`}
+                    >
+                      {stat.value}
+                    </div>
+                    <div
+                      className={`font-heading font-bold text-xs sm:text-sm ${
+                        isLight ? 'text-slate-900' : 'text-white'
+                      }`}
+                    >
+                      {stat.label}
+                    </div>
+                    <div
+                      className={`text-[11px] leading-snug mt-1 ${
+                        isLight ? 'text-slate-600' : 'text-slate-300'
+                      }`}
+                    >
+                      {stat.detail}
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div className="font-heading font-bold text-xs text-white">
-                {stat.label}
+
+              {/* 7 CS Tracks Strip */}
+              <div
+                className={`px-5 py-4 border-b ${
+                  isLight ? 'border-slate-200 bg-white' : 'border-[#22365e] bg-[#0e1b33]'
+                }`}
+              >
+                <div
+                  className={`text-[10px] font-mono font-bold uppercase tracking-wider mb-2.5 ${
+                    isLight ? 'text-slate-500' : 'text-slate-400'
+                  }`}
+                >
+                  7 Core Computing Domains
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {TRACK_CHIPS.map((track) => (
+                    <span
+                      key={track.code}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold border ${
+                        isLight
+                          ? 'bg-slate-100 border-slate-200 text-slate-800'
+                          : 'bg-[#15284a] border-[#294473] text-slate-100'
+                      }`}
+                    >
+                      <span className={isLight ? 'text-[#1d4ed8]' : 'text-[#60a5fa]'}>
+                        {track.code}
+                      </span>
+                      <span>{track.label}</span>
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400 leading-snug mt-0.5">
-                {stat.detail}
+
+              {/* Venue, Reporting Time & Practice Arena CTA */}
+              <div
+                className={`px-5 py-4 space-y-3 ${
+                  isLight ? 'bg-slate-50' : 'bg-[#0b1528]'
+                }`}
+              >
+                <div className="space-y-1.5 text-xs">
+                  <div
+                    className={`flex items-center gap-2 ${
+                      isLight ? 'text-slate-700' : 'text-slate-200'
+                    }`}
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[#2563eb] shrink-0" />
+                    <span className="truncate font-medium">{venue}</span>
+                  </div>
+                  <div
+                    className={`flex items-center gap-2 ${
+                      isLight ? 'text-slate-700' : 'text-slate-200'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                    <span className="font-medium">Reporting: {reportingTime}</span>
+                  </div>
+                </div>
+
+                <a
+                  href="#practice"
+                  className={`w-full inline-flex items-center justify-between px-4 py-2.5 rounded-lg text-xs font-heading font-bold border transition-colors ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-[#1d4ed8]'
+                      : 'bg-[#15284a] hover:bg-[#1b3461] border-[#2c4a7c] text-white'
+                  }`}
+                >
+                  <span>Try Sample Quiz in Practice Arena</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </a>
               </div>
             </div>
-          ))}
+          </div>
         </div>
-
       </div>
 
-      {/* Subtle bottom fade */}
-      <div className="absolute bottom-0 left-0 right-0 h-16 bg-gradient-to-t from-[#080d1a] to-transparent pointer-events-none"></div>
+      {/* Crisp Bottom Solid Accent Divider */}
+      <div className="absolute bottom-0 left-0 right-0 h-1 bg-[#2563eb]" aria-hidden="true" />
     </section>
   );
 }

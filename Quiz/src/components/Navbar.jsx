@@ -58,32 +58,32 @@ export default function Navbar({
 
   return (
     <nav
-      className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
-        isScrolled
-          ? currentTheme === 'light'
-            ? 'bg-white/95 backdrop-blur-md shadow-lg border-b border-slate-200 py-3 text-slate-900'
-            : 'bg-[#080d1a]/95 backdrop-blur-md shadow-2xl border-b border-white/10 py-3 text-white'
-          : currentTheme === 'light'
-            ? 'bg-gradient-to-b from-white/90 via-white/50 to-transparent py-4 text-slate-900'
-            : 'bg-gradient-to-b from-[#080d1a]/90 via-[#080d1a]/40 to-transparent py-4 text-white'
+      className={`fixed top-0 left-0 right-0 z-50 transition-all duration-200 ${
+        currentTheme === 'light'
+          ? isScrolled
+            ? 'bg-white shadow-md border-b border-slate-200 py-3 text-slate-900'
+            : 'bg-white border-b border-slate-200/90 py-3.5 text-slate-900'
+          : isScrolled
+            ? 'bg-[#091428] shadow-2xl border-b border-slate-800 py-3 text-white'
+            : 'bg-[#091428] border-b border-slate-800/80 py-3.5 text-white'
       }`}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between">
           
-          {/* Brand Logo styled exactly like VSpark */}
+          {/* Brand Logo */}
           <a href="#hero" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 p-[1.5px] shadow-sm group-hover:scale-105 transition-transform">
-              <div className="w-full h-full bg-[#080d1a] rounded-[10px] flex items-center justify-center">
-                <Zap className="w-5 h-5 text-blue-400 group-hover:text-cyan-300 transition-colors" />
-              </div>
+            <div className="w-9 h-9 rounded-lg bg-[#1d4ed8] flex items-center justify-center shadow-sm group-hover:bg-[#2563eb] transition-colors">
+              <Zap className="w-5 h-5 text-white fill-white/10" />
             </div>
             
             <div className="flex items-center">
-              <span className="font-heading font-black text-xl tracking-tight text-blue-500">
+              <span className={`font-heading font-black text-xl tracking-tight ${
+                currentTheme === 'light' ? 'text-[#1d4ed8]' : 'text-[#3b82f6]'
+              }`}>
                 BATTLE
               </span>
-              <span className={`font-heading font-black text-xl tracking-tight ml-1 ${
+              <span className={`font-heading font-black text-xl tracking-tight ml-1.5 ${
                 currentTheme === 'light' ? 'text-slate-900' : 'text-white'
               }`}>
                 OF BRAINS

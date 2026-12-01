@@ -24,14 +24,14 @@ body.light-theme:not(.admin-mode) section {
 }
 
 body.light-theme:not(.admin-mode) #hero {
-  /* Hero maintains the campus photo background */
-  background-color: transparent !important;
+  /* Hero maintains the campus photo background and explicit component styling */
+  background-color: #091428 !important;
 }
 
-body.light-theme:not(.admin-mode) .p-6.rounded-2xl:not(.admin-card):not(.developer-card),
-body.light-theme:not(.admin-mode) .p-5.rounded-2xl:not(.admin-card):not(.developer-card),
-body.light-theme:not(.admin-mode) .p-4.rounded-xl:not(.admin-card):not(.developer-card),
-body.light-theme:not(.admin-mode) .glass-card {
+body.light-theme:not(.admin-mode) .p-6.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode) .p-5.rounded-2xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode) .p-4.rounded-xl:not(.admin-card):not(.developer-card):not(.hero-card),
+body.light-theme:not(.admin-mode) .glass-card:not(.hero-card) {
   background-color: #ffffff !important;
   background-image: none !important;
   border-color: #e2e8f0 !important;
@@ -87,19 +87,34 @@ body.light-theme:not(.admin-mode) .text-amber-700 {
   color: #92400e !important;
 }
 
-/* Fix all text classes in light theme to be dark and easily readable */
-body.light-theme:not(.admin-mode) .text-slate-100,
-body.light-theme:not(.admin-mode) .text-slate-200,
-body.light-theme:not(.admin-mode) .text-slate-300 {
+/* Fix all text classes in light theme to be dark and easily readable (preserve #hero dark scrim typography) */
+body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-100,
+body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-200,
+body.light-theme:not(.admin-mode) :not(#hero):not(.hero-dark-surface) > .text-slate-300,
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-100,
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-200,
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-300 {
   color: #1e293b !important;
 }
 
-body.light-theme:not(.admin-mode) .text-slate-400 {
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-slate-400 {
   color: #475569 !important;
 }
 
-body.light-theme:not(.admin-mode) .text-white:not(.admin-text) {
+body.light-theme:not(.admin-mode) main > section:not(#hero) .text-white:not(.admin-text) {
   color: #0f172a !important;
+}
+
+body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-200 {
+  color: #e2e8f0 !important;
+}
+
+body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+
+body.light-theme:not(.admin-mode) #hero .hero-dark-surface .text-slate-400 {
+  color: #94a3b8 !important;
 }
 
 body.light-theme:not(.admin-mode) label {
