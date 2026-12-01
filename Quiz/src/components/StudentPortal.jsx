@@ -315,34 +315,49 @@ export default function StudentPortal({
   });
   const [practiceError, setPracticeError] = useState('');
   const [studentGeminiKey, setStudentGeminiKey] = useState('');
+  const [studentAiProvider, setStudentAiProvider] = useState('auto');
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showGeminiGuide, setShowGeminiGuide] = useState(false);
   const [geminiKeyFeedback, setGeminiKeyFeedback] = useState('');
 
   useEffect(() => {
-    const saved = getStudentGeminiApiKey(currentUser?.studentId || '');
+    const sid = currentUser?.studentId || '';
+    const saved = getStudentGeminiApiKey(sid);
     setStudentGeminiKey(saved || '');
     setGeminiKeyInput(saved || '');
+    try {
+      const savedProv = localStorage.getItem(`bob_student_ai_provider_${sid || 'default'}`) || 'auto';
+      setStudentAiProvider(savedProv);
+    } catch {}
   }, [currentUser?.studentId]);
 
   const handleSaveGeminiKey = (e) => {
     e?.preventDefault();
     const cleaned = String(geminiKeyInput || '').trim();
     if (!cleaned) {
-      setGeminiKeyFeedback('Please paste your personal Gemini (AIza... / AQ....) or OpenAI (sk-...) API key first.');
+      setGeminiKeyFeedback('Please paste your personal Gemini (AQ.... / AIza...), SambaNova, or OpenAI (sk-...) API key first.');
       return;
     }
-    setStudentGeminiApiKey(currentUser?.studentId || '', cleaned);
+    const sid = currentUser?.studentId || '';
+    setStudentGeminiApiKey(sid, cleaned);
+    try {
+      localStorage.setItem(`bob_student_ai_provider_${sid || 'default'}`, studentAiProvider || 'auto');
+    } catch {}
     setStudentGeminiKey(cleaned);
     setGeminiKeyFeedback('Personal API key saved in your browser. Enter any Subject & Topic below (or pick an announced quiz topic) and click Generate Practice Quiz!');
     setShowGeminiGuide(false);
   };
 
   const handleClearGeminiKey = () => {
-    setStudentGeminiApiKey(currentUser?.studentId || '', '');
+    const sid = currentUser?.studentId || '';
+    setStudentGeminiApiKey(sid, '');
+    try {
+      localStorage.removeItem(`bob_student_ai_provider_${sid || 'default'}`);
+    } catch {}
     setStudentGeminiKey('');
     setGeminiKeyInput('');
+    setStudentAiProvider('auto');
     setPracticeQuizSession(null);
     setGeminiKeyFeedback('Personal API key removed. Enter your key whenever you want to generate AI practice quizzes.');
   };
@@ -364,7 +379,7 @@ export default function StudentPortal({
     const count = overrideOpts.count ?? practiceCountInput;
 
     if (!studentGeminiKey) {
-      setPracticeError('Please save your personal Gemini or OpenAI API key first to generate practice questions.');
+      setPracticeError('Please save your personal Gemini, SambaNova, or OpenAI API key first to generate practice questions.');
       return;
     }
     if (!subject) {
@@ -378,6 +393,7 @@ export default function StudentPortal({
     try {
       const res = await apiGenerateStudentPracticeQuiz({
         apiKey: studentGeminiKey,
+        provider: studentAiProvider,
         subject,
         topic,
         difficulty,
@@ -3096,7 +3112,7 @@ export default function StudentPortal({
                           </span>
                         </div>
                         <p className={`text-[11px] ${mutedCls}`}>
-                          Supports Google Gemini (<code className="font-mono">AIza...</code> / <code className="font-mono">AQ....</code>) or OpenAI (<code className="font-mono">sk-...</code>). Saved privately in your browser.
+                          Supports Google Gemini (<code className="font-mono">AQ....</code> / <code className="font-mono">AIza...</code>), SambaNova Cloud, or OpenAI (<code className="font-mono">sk-...</code>). Saved privately in your browser.
                         </p>
                       </div>
                     </div>
@@ -3111,30 +3127,59 @@ export default function StudentPortal({
                   </div>
 
                   {showGeminiGuide && (
-                    <div className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${subCls}`}>
-                      <div className="font-bold text-purple-500">Get a Free Google Gemini API Key:</div>
-                      <ol className="list-decimal pl-5 space-y-1">
-                        <li>
-                          Open{' '}
-                          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
-                            aistudio.google.com/apikey
-                          </a>{' '}
-                          and sign in with Google.
-                        </li>
-                        <li>Click <strong>Create API key</strong> and copy your <code className="font-mono">AIza...</code> key (recommended — works immediately).</li>
-                        <li>If using a Google Cloud <code className="font-mono">AQ....</code> key instead, make sure <strong>Vertex AI / Agent Platform API</strong> (<code className="font-mono">aiplatform.googleapis.com</code>) is enabled in your Google Cloud project.</li>
-                        <li>Paste it below and click <strong>Save API Key</strong>.</li>
-                      </ol>
+                    <div className={`p-3.5 rounded-xl border text-xs space-y-2 ${subCls}`}>
+                      <div>
+                        <div className="font-bold text-purple-500">Option 1: Free Google Gemini Key</div>
+                        <ol className="list-decimal pl-5 space-y-0.5 mt-1">
+                          <li>
+                            Open{' '}
+                            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
+                              aistudio.google.com/apikey
+                            </a>{' '}
+                            and sign in with Google.
+                          </li>
+                          <li>Click <strong>Create API key</strong> and copy your <code className="font-mono">AQ....</code> or <code className="font-mono">AIza...</code> key.</li>
+                        </ol>
+                      </div>
+                      <div>
+                        <div className="font-bold text-emerald-500">Option 2: Free SambaNova Cloud Key</div>
+                        <ol className="list-decimal pl-5 space-y-0.5 mt-1">
+                          <li>
+                            Sign in at{' '}
+                            <a href="https://cloud.sambanova.ai" target="_blank" rel="noopener noreferrer" className="text-blue-500 font-bold underline">
+                              cloud.sambanova.ai
+                            </a>{' '}
+                            and create a free API key, then choose <strong>SambaNova Cloud</strong> below.
+                          </li>
+                        </ol>
+                      </div>
                     </div>
                   )}
 
                   <form onSubmit={handleSaveGeminiKey} className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={studentAiProvider}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStudentAiProvider(val);
+                        try {
+                          localStorage.setItem(`bob_student_ai_provider_${currentUser?.studentId || 'default'}`, val);
+                        } catch {}
+                      }}
+                      className={`py-2.5 px-3 rounded-xl border text-xs font-bold focus:outline-none ${inputCls}`}
+                      title="Select AI provider"
+                    >
+                      <option value="auto">Auto-Detect</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="sambanova">SambaNova Cloud</option>
+                      <option value="openai">OpenAI</option>
+                    </select>
                     <div className="relative flex-1">
                       <input
                         type={showGeminiKey ? 'text' : 'password'}
                         value={geminiKeyInput}
                         onChange={(e) => setGeminiKeyInput(e.target.value)}
-                        placeholder="Paste your Gemini (AIza... / AQ....) or OpenAI (sk-...) key..."
+                        placeholder="Paste Gemini (AQ.... / AIza...), SambaNova, or OpenAI key..."
                         autoComplete="off"
                         className={`w-full py-2.5 pl-3 pr-10 rounded-xl border font-mono text-xs focus:outline-none ${inputCls}`}
                       />
@@ -3162,16 +3207,6 @@ export default function StudentPortal({
                       </button>
                     )}
                   </form>
-
-                  {String(geminiKeyInput || studentGeminiKey || '').trim().startsWith('AQ.') && (
-                    <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-medium">
-                      This is a Google Cloud key (starts with "AQ."). It only works if the Vertex AI API is turned on (with billing)
-                      in its Google Cloud project. For a key that works straight away, create one starting with "AIza" at{' '}
-                      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="underline font-bold">
-                        aistudio.google.com/apikey
-                      </a>.
-                    </div>
-                  )}
 
                   {geminiKeyFeedback && (
                     <div className="px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-500 text-xs font-medium">

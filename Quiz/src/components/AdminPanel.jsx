@@ -733,7 +733,7 @@ export default function AdminPanel({
   // Settings -> AI Provider state (Super Admin only)
   const [aiProviderForm, setAiProviderForm] = useState({
     provider: 'gemini',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.8-flash',
     apiKey: '',
     configured: false,
     keyLast4: '',
@@ -750,10 +750,14 @@ export default function AdminPanel({
     apiAdminGetAiProvider().then((res) => {
       if (cancelled) return;
       if (res.success) {
+        const nextProvider = res.provider || 'gemini';
+        const nextModel = nextProvider === 'gemini' && (!res.model || res.model === 'gemini-2.5-flash')
+          ? 'gemini-3.8-flash'
+          : (res.model || 'gemini-3.8-flash');
         setAiProviderForm((prev) => ({
           ...prev,
-          provider: res.provider || prev.provider,
-          model: res.model || prev.model,
+          provider: nextProvider,
+          model: nextModel,
           apiKey: '',
           configured: Boolean(res.configured),
           keyLast4: res.keyLast4 || '',
@@ -5515,7 +5519,8 @@ export default function AdminPanel({
                         onChange={(e) => {
                           const nextProv = e.target.value;
                           const defaults = {
-                            gemini: 'gemini-2.5-flash',
+                            gemini: 'gemini-3.8-flash',
+                            sambanova: 'Meta-Llama-3.3-70B-Instruct',
                             openai: 'gpt-4o-mini',
                             anthropic: 'claude-3-5-sonnet-latest',
                           };
@@ -5528,6 +5533,7 @@ export default function AdminPanel({
                         className={`w-full px-3 py-2.5 rounded-xl border text-xs font-bold focus:outline-none ${inputTheme}`}
                       >
                         <option value="gemini">Google Gemini (gemini)</option>
+                        <option value="sambanova">SambaNova Cloud (sambanova)</option>
                         <option value="openai">OpenAI (openai)</option>
                         <option value="anthropic">Anthropic Claude (anthropic)</option>
                       </select>
@@ -5539,7 +5545,7 @@ export default function AdminPanel({
                         type="text"
                         value={aiProviderForm.model}
                         onChange={(e) => setAiProviderForm((prev) => ({ ...prev, model: e.target.value }))}
-                        placeholder="e.g. gemini-2.5-flash, gpt-4o-mini, claude-3-5-sonnet-latest"
+                        placeholder="e.g. gemini-3.8-flash, Meta-Llama-3.3-70B-Instruct, gpt-4o-mini"
                         className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
                         required
                       />
@@ -5555,13 +5561,21 @@ export default function AdminPanel({
                       autoComplete="off"
                       value={aiProviderForm.apiKey}
                       onChange={(e) => setAiProviderForm((prev) => ({ ...prev, apiKey: e.target.value }))}
-                      placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste provider API key...'}
+                      placeholder={aiProviderForm.configured ? `Stored key ends in ••••${aiProviderForm.keyLast4}` : 'Paste Gemini (AQ.../AIza...), SambaNova, or OpenAI key...'}
                       className={`w-full px-3 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
                     />
-                    {String(aiProviderForm.apiKey || '').trim().startsWith('AQ.') && (
-                      <p className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
-                        This is a Google Cloud key ("AQ."). It needs the Vertex AI API turned on (with billing) in its Cloud
-                        project. A key starting with "AIza" from aistudio.google.com/apikey works straight away.
+                    {aiProviderForm.provider === 'gemini' && (String(aiProviderForm.apiKey || '').trim().startsWith('AQ.') || String(aiProviderForm.apiKey || '').trim().startsWith('AIza')) && (
+                      <p className="mt-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                        Google AI Studio Gemini key detected — supported directly on Gemini API (`gemini-3.8-flash` / `gemini-flash-latest`).
+                      </p>
+                    )}
+                    {aiProviderForm.provider === 'sambanova' && (
+                      <p className="mt-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                        Get a free SambaNova Cloud API key at{' '}
+                        <a href="https://cloud.sambanova.ai" target="_blank" rel="noopener noreferrer" className="underline font-bold">
+                          cloud.sambanova.ai
+                        </a>{' '}
+                        (default model: <code className="font-mono">Meta-Llama-3.3-70B-Instruct</code>).
                       </p>
                     )}
                   </div>

@@ -6247,13 +6247,7 @@ app.post('/api/ai-practice/generate-quiz', requireParticipant, async (req, res) 
   const cleanTopic = String(topic || '').trim();
   const cleanCount = Math.min(25, Math.max(1, Number(count) || 10));
   const cleanDifficulty = normalizeDifficultyLabel(difficulty);
-  const detectedProvider = provider
-    ? String(provider).toLowerCase().trim()
-    : cleanKey.startsWith('sk-ant-')
-      ? 'anthropic'
-      : cleanKey.startsWith('sk-')
-        ? 'openai'
-        : 'gemini';
+  const detectedProvider = detectAiProviderFromKey(cleanKey, provider);
   if (!VALID_AI_PROVIDERS.includes(detectedProvider)) {
     return res.status(400).json({ error: `Unsupported AI provider: ${detectedProvider}` });
   }
@@ -9647,13 +9641,36 @@ app.delete('/api/documents/:id', requirePermission('manage_documents'), (req, re
 // AI PROVIDER CONFIGURATION (SUPER ADMIN ONLY) & QUESTION GENERATOR
 // ====================================================================
 
-const VALID_AI_PROVIDERS = ['gemini', 'openai', 'anthropic'];
+const VALID_AI_PROVIDERS = ['gemini', 'sambanova', 'openai', 'anthropic'];
 const DEFAULT_AI_MODELS = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.8-flash',
+  sambanova: 'Meta-Llama-3.3-70B-Instruct',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
 };
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+];
+const SAMBANOVA_FALLBACK_MODELS = [
+  'Meta-Llama-3.3-70B-Instruct',
+  'Meta-Llama-3.1-70B-Instruct',
+  'gpt-oss-120b',
+];
 const AI_DAILY_QUESTION_LIMIT = 200;
+
+function detectAiProviderFromKey(apiKey, explicitProvider = '') {
+  const cleanExplicit = String(explicitProvider || '').toLowerCase().trim();
+  if (cleanExplicit && cleanExplicit !== 'auto') return cleanExplicit;
+  const k = String(apiKey || '').trim();
+  if (k.startsWith('sk-ant-')) return 'anthropic';
+  if (k.startsWith('sk-')) return 'openai';
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)) return 'sambanova';
+  return 'gemini';
+}
 
 function getAiKeyEncryptionSecret() {
   const raw = String(process.env.AI_KEY_ENCRYPTION_SECRET || '').trim();
@@ -9730,6 +9747,39 @@ function normalizePastedApiKey(raw) {
   return k;
 }
 
+async function callOpenAiCompatibleProvider({ endpoint, providerLabel, defaultModel, fallbackModels = [], apiKey, model, systemPrompt, userPrompt }) {
+  const modelsToTry = [...new Set([model || defaultModel, ...fallbackModels].filter(Boolean))];
+  let lastErr = `${providerLabel} request failed.`;
+  for (const candidateModel of modelsToTry) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: candidateModel,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.4,
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const content = data?.choices?.[0]?.message?.content || '';
+      return extractJsonPayload(content);
+    }
+    lastErr = data?.error?.message || data?.message || `${providerLabel} HTTP ${res.status}`;
+    if (res.status !== 404 && res.status !== 503 && !/model.*not found|not available/i.test(lastErr)) {
+      throw new Error(lastErr);
+    }
+  }
+  throw new Error(lastErr);
+}
+
 async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, userPrompt }) {
   const cleanProvider = String(provider || 'gemini').toLowerCase().trim();
   const cleanModel = String(model || DEFAULT_AI_MODELS[cleanProvider] || '').trim();
@@ -9737,25 +9787,16 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
   if (!cleanKey) throw new Error('API key is missing.');
 
   if (cleanProvider === 'gemini') {
-    const isAqKey = cleanKey.startsWith('AQ.');
-    const modelId = cleanModel || 'gemini-2.5-flash';
-    const endpoints = isAqKey
-      ? [
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-        ]
-      : [
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-          `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-        ];
-
+    const preferred = cleanModel && cleanModel !== 'gemini-2.5-flash' ? [cleanModel] : [];
+    const candidateModels = [...new Set([...preferred, ...GEMINI_FALLBACK_MODELS])];
     const body = JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
       generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
     });
 
-    const errors = [];
-    for (const url of endpoints) {
+    const genErrors = [];
+    for (const modelId of candidateModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -9771,34 +9812,63 @@ async function callAdminAiProvider({ provider, model, apiKey, systemPrompt, user
         return extractJsonPayload(text);
       }
       const errData = await res.json().catch(() => ({}));
-      errors.push(errData?.error?.message || `Gemini HTTP ${res.status}`);
+      const msg = errData?.error?.message || `Gemini HTTP ${res.status}`;
+      genErrors.push(msg);
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429) {
+        break;
+      }
     }
-    throw new Error(describeGeminiError(errors, cleanKey));
+
+    // Only check Vertex AI endpoint for AQ.* keys if generativelanguage failed cleanly (never overwrite real 503/429 errors)
+    if (cleanKey.startsWith('AQ.') && !genErrors.some((m) => /high demand|503|quota|RESOURCE_EXHAUSTED|429/i.test(m))) {
+      const vertexModel = candidateModels[0] || 'gemini-3.8-flash';
+      try {
+        const res = await fetch(`https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(vertexModel)}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': cleanKey,
+          },
+          body,
+          signal: AbortSignal.timeout(30000),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          return extractJsonPayload(text);
+        }
+        const errData = await res.json().catch(() => ({}));
+        const vMsg = errData?.error?.message || '';
+        if (vMsg && genErrors.length === 0) genErrors.push(vMsg);
+      } catch {}
+    }
+
+    throw new Error(describeGeminiError(genErrors, cleanKey));
+  }
+
+  if (cleanProvider === 'sambanova') {
+    return callOpenAiCompatibleProvider({
+      endpoint: 'https://api.sambanova.ai/v1/chat/completions',
+      providerLabel: 'SambaNova',
+      defaultModel: DEFAULT_AI_MODELS.sambanova,
+      fallbackModels: SAMBANOVA_FALLBACK_MODELS,
+      apiKey: cleanKey,
+      model: cleanModel,
+      systemPrompt,
+      userPrompt,
+    });
   }
 
   if (cleanProvider === 'openai') {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanKey}`,
-      },
-      body: JSON.stringify({
-        model: cleanModel || 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        temperature: 0.4,
-      }),
-      signal: AbortSignal.timeout(30000),
+    return callOpenAiCompatibleProvider({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      providerLabel: 'OpenAI',
+      defaultModel: DEFAULT_AI_MODELS.openai,
+      apiKey: cleanKey,
+      model: cleanModel,
+      systemPrompt,
+      userPrompt,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `OpenAI HTTP ${res.status}`);
-    }
-    const content = data?.choices?.[0]?.message?.content || '';
-    return extractJsonPayload(content);
   }
 
   if (cleanProvider === 'anthropic') {

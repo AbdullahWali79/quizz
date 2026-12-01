@@ -2,26 +2,29 @@
 export function describeGeminiError(messages, key = '') {
   const list = (Array.isArray(messages) ? messages : [messages]).map((m) => String(m || '')).filter(Boolean);
   const all = list.join(' | ');
-  const isCloudKey = String(key || '').trim().startsWith('AQ.');
-  if (/has not been used in project|is disabled|SERVICE_DISABLED|aiplatform\.googleapis\.com/i.test(all)) {
-    return isCloudKey
-      ? 'This is a Google Cloud key (starts with "AQ."), and the Vertex AI API is not turned on in its Cloud project. Easiest fix: create a free key that starts with "AIza" at aistudio.google.com/apikey and save it here. (Or enable "Vertex AI API" in that Google Cloud project, with billing, and wait a few minutes.)'
-      : "The Gemini API is not enabled for this key's Google project. Create a new key at aistudio.google.com/apikey and save it here.";
-  }
-  if (/api key not valid|API_KEY_INVALID|invalid api key|API key expired/i.test(all)) {
-    return 'This API key is not valid (wrong, deleted or expired). Copy a fresh key from aistudio.google.com/apikey and save it again.';
+  if (/high demand|currently experiencing high demand|UNAVAILABLE|HTTP 503/i.test(all)) {
+    return 'Gemini servers are temporarily busy right now (high demand). Please wait a few seconds and click Generate again.';
   }
   if (/quota|RESOURCE_EXHAUSTED|rate limit|HTTP 429|Too Many Requests/i.test(all)) {
     return 'The free limit for this key is used up for now. Wait a few minutes (or until tomorrow) and try again, or use another key.';
   }
+  if (/no longer available to new users|models\/.*is not found|NOT_FOUND/i.test(all)) {
+    return 'Selected Gemini model is unavailable for this key. Switch to gemini-3.8-flash or gemini-flash-latest in Settings -> AI Provider.';
+  }
+  if (/has not been used in project|is disabled|SERVICE_DISABLED|aiplatform\.googleapis\.com/i.test(all)) {
+    return 'The Gemini API is not enabled for this Google project yet. Create/copy an API key at aistudio.google.com/apikey (or enable Generative Language API in Google Cloud) and try again.';
+  }
+  if (/api key not valid|API_KEY_INVALID|invalid api key|API key expired|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(all)) {
+    return 'This API key was rejected by Google (wrong, incomplete, or revoked). Copy the full key again from aistudio.google.com/apikey and save it cleanly.';
+  }
   if (/billing|PERMISSION_DENIED|HTTP 403/i.test(all)) {
-    return 'This key is not allowed to use Gemini (permission or billing problem in its Google project). Create a key at aistudio.google.com/apikey instead.';
+    return 'This key does not have permission to access Gemini. Create a fresh key at aistudio.google.com/apikey (or use a free SambaNova key from cloud.sambanova.ai).';
   }
   if (/location is not supported|User location/i.test(all)) {
-    return 'Gemini is not available from this network/location. Try another network or an OpenAI key.';
+    return 'Gemini is not available from this network/location. Try another network, SambaNova Cloud, or OpenAI.';
   }
   if (/Failed to fetch|NetworkError|Network error|ENOTFOUND|timed? ?out/i.test(all)) {
-    return 'Could not reach Google. Check the internet connection and try again.';
+    return 'Could not reach the AI provider. Check the internet connection and try again.';
   }
   return list[0] ? `Gemini error: ${list[0].slice(0, 200)}` : 'Could not reach the Gemini API.';
 }

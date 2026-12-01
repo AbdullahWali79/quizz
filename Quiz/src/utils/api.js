@@ -4285,6 +4285,7 @@ export async function apiGetAIPracticeConcepts() {
 // Generate a custom Subject/Topic AI Practice Quiz using the student's personal API key
 export async function apiGenerateStudentPracticeQuiz({
   apiKey = '',
+  provider = '',
   subject = '',
   topic = '',
   difficulty = 'Moderate',
@@ -4294,7 +4295,7 @@ export async function apiGenerateStudentPracticeQuiz({
   const studentId = loggedStudent?.studentId || loggedStudent?.id || 'STUDENT';
   const effectiveKey = String(apiKey || getStudentGeminiApiKey(studentId) || '').trim();
   if (!effectiveKey) {
-    return { success: false, error: 'Please enter your personal Gemini or OpenAI API key first.' };
+    return { success: false, error: 'Please enter your personal Gemini, SambaNova, or OpenAI API key first.' };
   }
 
   try {
@@ -4307,6 +4308,7 @@ export async function apiGenerateStudentPracticeQuiz({
       },
       body: JSON.stringify({
         apiKey: effectiveKey,
+        provider: provider && provider !== 'auto' ? provider : undefined,
         subject,
         topic,
         difficulty,
@@ -4321,11 +4323,12 @@ export async function apiGenerateStudentPracticeQuiz({
       return { success: false, error: data.error };
     }
   } catch {
-    // Only fall back to direct client Gemini call if backend is unreachable (static host)
+    // Only fall back to direct client call if backend is unreachable (static host)
   }
 
   return await clientGenerateStudentAiPracticeQuiz({
     apiKey: effectiveKey,
+    provider,
     subject,
     topic,
     difficulty,
