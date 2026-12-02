@@ -1243,10 +1243,6 @@ export default function AdminPanel({
       setAcctMessage({ text: 'Please enter a valid email address.', isError: true });
       return;
     }
-    if (!acctCurrentPass) {
-      setAcctMessage({ text: 'Please enter your current password to confirm changes.', isError: true });
-      return;
-    }
     if (acctNewPass || acctConfirmPass) {
       const minLen = isSuperAdmin ? 4 : 6;
       if (acctNewPass.length < minLen) {
@@ -1261,7 +1257,6 @@ export default function AdminPanel({
 
     setAcctSaving(true);
     const res = await apiUpdateMyAdminAccount({
-      currentPassword: acctCurrentPass,
       newEmail: cleanEmail,
       ...(acctNewPass ? { newPassword: acctNewPass } : {}),
       ...(!isSuperAdmin && acctFullName.trim() ? { fullName: acctFullName.trim() } : {}),
@@ -1292,11 +1287,6 @@ export default function AdminPanel({
   const handlePasswordChange = async (e) => {
     e.preventDefault();
 
-    if (!currentPassInput) {
-      setPassChangeMessage({ text: 'Current passcode is required.', isError: true });
-      return;
-    }
-
     if (!newPassInput || newPassInput.length < 4) {
       setPassChangeMessage({ text: 'New passcode must be at least 4 characters long.', isError: true });
       return;
@@ -1308,7 +1298,6 @@ export default function AdminPanel({
     }
 
     const res = await apiUpdateMyAdminAccount({
-      currentPassword: currentPassInput,
       newEmail: adminEmailInput?.trim() || adminProfile?.email || adminUsername || 'admin@comsats.edu.pk',
       newPassword: newPassInput,
     });
@@ -5996,20 +5985,6 @@ export default function AdminPanel({
 
                   <div>
                     <label className="block text-xs font-bold text-slate-500 mb-1.5">
-                      Current Administrator Passcode
-                    </label>
-                    <input
-                      type="password"
-                      placeholder="Enter current passcode..."
-                      value={currentPassInput}
-                      onChange={(e) => setCurrentPassInput(e.target.value)}
-                      className={`w-full px-4 py-2.5 rounded-xl border text-xs font-mono focus:outline-none ${inputTheme}`}
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-500 mb-1.5">
                       New Passcode
                     </label>
                     <input
@@ -6889,21 +6864,6 @@ export default function AdminPanel({
                   value={acctEmail}
                   onChange={(e) => setAcctEmail(e.target.value)}
                   placeholder="your.email@gmail.com"
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-500 mb-1.5">
-                  Current Password <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="password"
-                  value={acctCurrentPass}
-                  onChange={(e) => setAcctCurrentPass(e.target.value)}
-                  placeholder="Enter current password to verify"
-                  autoComplete="current-password"
                   className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${inputTheme}`}
                   required
                 />

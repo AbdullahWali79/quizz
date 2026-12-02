@@ -2834,14 +2834,9 @@ app.delete('/api/admin/subadmins/:id', requireSuperAdmin, async (req, res) => {
 
 // Update Current Logged-In Admin or Sub-Admin Email / Name / Password (PUT /api/admin/my-account)
 app.put('/api/admin/my-account', requireAdmin, async (req, res) => {
-  const { currentPassword, newEmail, newPassword, fullName } = req.body || {};
-  const cleanCurrent = String(currentPassword || '');
+  const { newEmail, newPassword, fullName } = req.body || {};
   const cleanEmail = newEmail !== undefined ? String(newEmail).trim().toLowerCase() : undefined;
   const cleanNewPass = newPassword !== undefined ? String(newPassword) : '';
-
-  if (!cleanCurrent) {
-    return res.status(400).json({ error: 'Current password is required to save account changes.' });
-  }
 
   if (cleanEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -2862,12 +2857,6 @@ app.put('/api/admin/my-account', requireAdmin, async (req, res) => {
 
   // Super Admin self-update
   if (isSuperAdmin(req.user)) {
-    const isMatch = db.adminPasswordHash
-      ? bcrypt.compareSync(cleanCurrent, db.adminPasswordHash)
-      : cleanCurrent === 'admin123';
-    if (!isMatch) {
-      return res.status(400).json({ error: 'Current password does not match.' });
-    }
     if (cleanNewPass && cleanNewPass.length < 4) {
       return res.status(400).json({ error: 'New password must be at least 4 characters long.' });
     }
@@ -2916,8 +2905,8 @@ app.put('/api/admin/my-account', requireAdmin, async (req, res) => {
   const sub = (db.subAdmins || []).find((x) => x.id === req.user.subAdminId);
   if (!sub) return res.status(404).json({ error: 'Sub-admin account not found.' });
 
-  if (!sub.passwordHash || !bcrypt.compareSync(cleanCurrent, sub.passwordHash)) {
-    return res.status(400).json({ error: 'Current password does not match.' });
+  if (sub.isActive === false) {
+    return res.status(403).json({ error: 'Your sub-admin account has been disabled or removed.', accountDisabled: true });
   }
   if (cleanNewPass && cleanNewPass.length < 6) {
     return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
@@ -3033,16 +3022,8 @@ app.post('/api/admin/profile', requireSuperAdmin, async (req, res) => {
 
 // Change Admin Password (POST /api/auth/change-password)
 app.post('/api/auth/change-password', requireSuperAdmin, async (req, res) => {
-  const { currentPasscode, newPasscode, adminEmail } = req.body;
+  const { newPasscode, adminEmail } = req.body || {};
   const db = readDB();
-
-  const isMatch = db.adminPasswordHash
-    ? bcrypt.compareSync(currentPasscode, db.adminPasswordHash)
-    : currentPasscode === 'admin123';
-
-  if (!isMatch) {
-    return res.status(400).json({ error: 'Current passcode does not match.' });
-  }
 
   if (adminEmail && adminEmail.trim()) {
     db.adminEmail = adminEmail.trim().toLowerCase();
@@ -3872,31 +3853,12 @@ app.post('/api/auth/student-logout', requireParticipant, async (req, res) => {
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// Student Forgot Password / Reset (POST /api/auth/reset-password)
+// Self-service password reset from the login screen is disabled: anyone who knew a student's ID and
+// email could take over the account. Admins reset student passwords from the Registrations panel.
 app.post('/api/auth/reset-password', (req, res) => {
-  const { studentId, email, newPassword } = req.body;
-  if (!studentId || !email || !newPassword || newPassword.length < 6) {
-    return res.status(400).json({ error: 'Student ID, registered email, and a new password (min 6 chars) are required.' });
-  }
-
-  const db = readDB();
-  const participants = db.participants || [];
-  const index = participants.findIndex(
-    (p) => p.studentId.toUpperCase() === studentId.trim().toUpperCase() && (p.email || '').toLowerCase() === email.trim().toLowerCase()
-  );
-
-  if (index === -1) {
-    return res.status(404).json({ error: 'No matching student record found with provided Student ID and Email.' });
-  }
-
-  participants[index].passwordHash = bcrypt.hashSync(newPassword, 8);
-  db.participants = participants;
-  writeDB(db);
-
-  addNotification(studentId, "Password Reset", "Your account password was updated successfully.", "info");
-  addAuditLog(studentId, 'PASSWORD_RESET', 'participant', studentId);
-
-  res.json({ success: true, message: 'Password has been reset successfully. You can now log in.' });
+  res.status(410).json({
+    error: 'Password reset from the login screen is disabled. Please contact the administrator to reset your password.',
+  });
 });
 
 // Verify Current User (GET /api/auth/me)

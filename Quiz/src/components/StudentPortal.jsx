@@ -2488,7 +2488,7 @@ export default function StudentPortal({
                     </div>
                   </div>
 
-                  {/* Remember me & Forgot Password Row matching Image 1 */}
+                  {/* Remember me row (password resets are done by the administrator) */}
                   <div className="flex items-center justify-between pt-1">
                     <label className="flex items-center gap-2 cursor-pointer select-none">
                       <input
@@ -2498,14 +2498,6 @@ export default function StudentPortal({
                       />
                       <span className="text-xs text-slate-500 font-medium">Remember me</span>
                     </label>
-
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode('forgot')}
-                      className="text-xs font-semibold text-slate-600 hover:text-sky-600 transition-colors cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
                   </div>
 
                   {/* Dark Solid Pill Button matching Image 1 */}

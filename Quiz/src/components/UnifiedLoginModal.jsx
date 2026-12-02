@@ -206,16 +206,6 @@ export default function UnifiedLoginModal({
                     <label className={`block text-xs font-bold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
                       Password
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setMode('forgot');
-                      }}
-                      className="text-xs font-semibold text-blue-500 hover:text-blue-400 cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
                   </div>
                   <div className="relative">
                     <Lock className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-400' : 'text-slate-400'}`} />
