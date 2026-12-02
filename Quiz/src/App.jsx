@@ -93,7 +93,10 @@ export default function App() {
   // Synchronize with Central Server Database (Multi-user real-time support)
   useEffect(() => {
     let isMounted = true;
+    let fetchInFlight = false;
     const fetchCentralData = async () => {
+      if (fetchInFlight || document.hidden) return;
+      fetchInFlight = true;
       try {
         const [compData, candidates] = await Promise.all([
           apiGetCompetition(),
@@ -109,12 +112,14 @@ export default function App() {
         if (candidates && Array.isArray(candidates)) {
           setParticipants(candidates);
         }
-      } catch {}
+      } catch {} finally {
+        fetchInFlight = false;
+      }
     };
 
     fetchCentralData();
-    // Poll every 15 seconds to keep all devices up-to-date
-    const interval = setInterval(fetchCentralData, 15000);
+    // Poll every 30 seconds to keep all devices up-to-date without overloading serverless APIs
+    const interval = setInterval(fetchCentralData, 30000);
     return () => {
       isMounted = false;
       clearInterval(interval);

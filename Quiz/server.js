@@ -42,6 +42,11 @@ import {
   syncQuestionBankToSupabase,
   getQuestionBankFromSupabase,
   getSupabaseConfigStatus,
+  upsertAttemptRows,
+  loadAttemptRows,
+  loadAttemptRowById,
+  loadAttemptRowsForStudent,
+  toAttemptRowData,
 } from './models/supabaseSync.js';
 import {
   generateAIPracticeQuestion,
@@ -112,7 +117,208 @@ let lastQuestionsWriteAt = 0;  // when this instance last wrote question_bank (m
 let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last loaded (ms)
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
-const CLOUD_REFRESH_INTERVAL_MS = 3000;
+let hasHydratedFromSupabase = false;
+const CLOUD_REFRESH_INTERVAL_MS = 8000;
+const SUPABASE_REFRESH_WAIT_MS = 12000;
+
+// ====================================================================
+// PER-ATTEMPT ROW MERGING (see upsertAttemptRows in models/supabaseSync.js)
+// The snapshot is last-write-wins across serverless instances. Attempts are also kept in their own
+// rows stamped with rowUpdatedAt; the newest copy of each attempt always wins, so a stale snapshot
+// written by another instance can no longer reopen a finished quiz or drop recorded answers.
+// ====================================================================
+const attemptRowFingerprints = new Map(); // attemptId -> fingerprint of the copy last loaded/written
+const attemptRowCache = new Map();        // attemptId -> newest row copy seen by this instance
+let attemptRowsLoadedOnce = false;
+let attemptRowsMaxUpdatedAtMs = 0;
+
+function attemptFingerprint(attempt) {
+  const data = toAttemptRowData(attempt) || {};
+  const { rowUpdatedAt, ...rest } = data;
+  try { return JSON.stringify(rest); } catch { return String(Math.random()); }
+}
+
+function markAttemptClean(attempt) {
+  if (attempt && attempt.id) attemptRowFingerprints.set(attempt.id, attemptFingerprint(attempt));
+}
+
+function markAllAttemptsClean(db) {
+  for (const a of (db && db.attempts) || []) markAttemptClean(a);
+}
+
+// Attempts changed on this instance since they were last loaded/written. Stamps rowUpdatedAt.
+function collectDirtyAttempts(db) {
+  const dirty = [];
+  for (const a of (db && db.attempts) || []) {
+    if (!a || !a.id) continue;
+    const fp = attemptFingerprint(a);
+    if (attemptRowFingerprints.get(a.id) === fp) continue;
+    a.rowUpdatedAt = Math.max(Date.now(), (Number(a.rowUpdatedAt) || 0) + 1);
+    attemptRowFingerprints.set(a.id, fp);
+    dirty.push(a);
+  }
+  return dirty;
+}
+
+async function upsertDirtyAttempts(dirty) {
+  if (!dirty || dirty.length === 0) return true;
+  if (!getSupabaseServerClient()) return true;
+  const ok = await upsertAttemptRows(dirty);
+  if (ok) {
+    for (const a of dirty) attemptRowCache.set(a.id, toAttemptRowData(a));
+  } else {
+    // Retry on the next write
+    for (const a of dirty) attemptRowFingerprints.delete(a.id);
+  }
+  return ok;
+}
+
+async function syncDirtyAttemptRows(db) {
+  return upsertDirtyAttempts(collectDirtyAttempts(db));
+}
+
+function buildQuestionLookup(db) {
+  const lookup = new Map();
+  for (const q of [...((db && db.publishedQuestions) || []), ...((db && db.questions) || [])]) {
+    if (q && q.id) lookup.set(q.id, q);
+  }
+  for (const quiz of (db && db.quizzes) || []) {
+    for (const q of quiz.questions || []) {
+      if (q && q.id && !lookup.has(q.id)) lookup.set(q.id, q);
+    }
+  }
+  return lookup;
+}
+
+// Rows store only question ids; rebuild what the student sees (same order, same option shuffle)
+function rebuildAllocatedQuestions(attempt, lookup) {
+  const ids = Array.isArray(attempt.allocatedQuestionIds) ? attempt.allocatedQuestionIds : [];
+  const out = [];
+  ids.forEach((id, idx) => {
+    const q = lookup.get(id);
+    if (!q) return;
+    const originalOptions = (Array.isArray(q.options) && q.options.length > 0)
+      ? q.options
+      : [q.optionA || 'Option A', q.optionB || 'Option B', q.optionC || 'Option C', q.optionD || 'Option D'].filter(Boolean);
+    const order = attempt.optionOrders && Array.isArray(attempt.optionOrders[id]) ? attempt.optionOrders[id] : null;
+    out.push({
+      id: q.id,
+      order: idx + 1,
+      subject: q.subjectName || q.subject || 'Computer Science',
+      subjectName: q.subjectName || q.subject || 'Computer Science',
+      difficulty: q.difficulty || 'Moderate',
+      question: q.question,
+      options: order ? order.map((i) => originalOptions[i]) : originalOptions,
+    });
+  });
+  return out;
+}
+
+function ensureResultForFinishedAttempt(db, attempt) {
+  if (!attempt || (attempt.status !== 'completed' && attempt.status !== 'terminated')) return;
+  const results = db.results || (db.results = []);
+  const finishedAt = attempt.finishedAt || new Date().toISOString();
+  const idx = results.findIndex(
+    (r) => r.studentId === attempt.studentId && Number(r.roundNumber || 1) === Number(attempt.roundNumber || 1) && isSameQuiz(r, attempt.quizId)
+  );
+  if (idx >= 0) {
+    const existing = results[idx];
+    const existingAt = new Date(existing.completedAt || 0).getTime() || 0;
+    const attemptAt = new Date(finishedAt).getTime() || 0;
+    if (existingAt > attemptAt) return;
+    if (existingAt === attemptAt && Number(existing.score) === Number(attempt.score)) return;
+  }
+  const record = {
+    ...(idx >= 0 ? results[idx] : {}),
+    studentId: attempt.studentId,
+    studentName: attempt.studentName,
+    quizId: attempt.quizId || null,
+    roundNumber: attempt.roundNumber || 1,
+    score: Number(attempt.score) || 0,
+    completedAt: finishedAt,
+    isQualified: idx >= 0 ? Boolean(results[idx].isQualified) : false,
+    isPublished: true,
+    ...(attempt.status === 'terminated'
+      ? { terminated: true, terminationReason: attempt.terminationReason, terminationType: attempt.terminationType }
+      : {}),
+  };
+  if (idx >= 0) results[idx] = record;
+  else results.push(record);
+}
+
+// Apply one row copy to the in-memory DB when it is newer than what the DB holds
+function mergeAttemptRow(db, rowAttempt, lookup = null) {
+  if (!db || !rowAttempt || !rowAttempt.id) return false;
+  const cached = attemptRowCache.get(rowAttempt.id);
+  if (!cached || (Number(rowAttempt.rowUpdatedAt) || 0) >= (Number(cached.rowUpdatedAt) || 0)) {
+    attemptRowCache.set(rowAttempt.id, rowAttempt);
+  }
+  const attempts = db.attempts || (db.attempts = []);
+  const existing = attempts.find((a) => a && a.id === rowAttempt.id);
+  if (existing && (Number(existing.rowUpdatedAt) || 0) >= (Number(rowAttempt.rowUpdatedAt) || 0)) {
+    return false;
+  }
+  let target;
+  if (existing) {
+    const keepQuestions = existing.allocatedQuestions;
+    for (const k of Object.keys(existing)) {
+      if (!(k in rowAttempt)) delete existing[k];
+    }
+    Object.assign(existing, rowAttempt);
+    if (Array.isArray(keepQuestions) && keepQuestions.length > 0) existing.allocatedQuestions = keepQuestions;
+    target = existing;
+  } else {
+    target = { ...rowAttempt };
+    attempts.unshift(target);
+  }
+  if (!Array.isArray(target.allocatedQuestions) || target.allocatedQuestions.length === 0) {
+    target.allocatedQuestions = rebuildAllocatedQuestions(target, lookup || buildQuestionLookup(db));
+  }
+  ensureResultForFinishedAttempt(db, target);
+  markAttemptClean(target);
+  return true;
+}
+
+function mergeAttemptRows(db, rows) {
+  if (!db || !Array.isArray(rows) || rows.length === 0) return 0;
+  const lookup = buildQuestionLookup(db);
+  let changed = 0;
+  for (const r of rows) {
+    if (mergeAttemptRow(db, r, lookup)) changed += 1;
+  }
+  return changed;
+}
+
+// Pull rows changed since the last pull (all rows the first time) and merge them into the DB
+async function refreshAttemptRows(db, { reapplyCache = false } = {}) {
+  if (!getSupabaseServerClient() || !db) return;
+  if (reapplyCache && attemptRowCache.size > 0) {
+    mergeAttemptRows(db, Array.from(attemptRowCache.values()));
+  }
+  const sinceIso = attemptRowsLoadedOnce && attemptRowsMaxUpdatedAtMs
+    ? new Date(attemptRowsMaxUpdatedAtMs - 30000).toISOString()
+    : null;
+  const rows = await loadAttemptRows(sinceIso);
+  if (!rows) return;
+  attemptRowsLoadedOnce = true;
+  for (const r of rows) {
+    const t = new Date(r.updatedAt || 0).getTime() || 0;
+    if (t > attemptRowsMaxUpdatedAtMs) attemptRowsMaxUpdatedAtMs = t;
+  }
+  mergeAttemptRows(db, rows.map((r) => r.attempt));
+}
+
+// Save attempt changes made by a student's quiz request without rewriting the whole snapshot
+async function persistAttemptChanges(db) {
+  if (!getSupabaseServerClient()) {
+    await persistDB(db, { snapshotOnly: true });
+    return;
+  }
+  const ok = await syncDirtyAttemptRows(db);
+  if (!ok) {
+    await persistDB(db, { snapshotOnly: true });
+  }
+}
 // A participant registered on this instance in the last few minutes may not be in Supabase yet
 const PENDING_SYNC_WINDOW_MS = 10 * 60 * 1000;
 
@@ -130,6 +336,12 @@ function mergeParticipantsFromCloud(localList, cloudList) {
   const localById = new Map(local.map((p) => [keyOf(p), p]));
   const localBySid = new Map(local.filter((p) => p.studentId).map((p) => [sidOf(p), p]));
 
+  const pickLatestIso = (a, b) => {
+    const ta = a ? new Date(a).getTime() || 0 : 0;
+    const tb = b ? new Date(b).getTime() || 0 : 0;
+    return tb > ta ? b : (a || b || null);
+  };
+
   const merged = [];
   const used = new Set();
   for (const c of cloudList) {
@@ -140,8 +352,17 @@ function mergeParticipantsFromCloud(localList, cloudList) {
       for (const f of CLOUD_PARTICIPANT_FIELDS) {
         if (c[f] !== undefined && c[f] !== null) cloudCore[f] = c[f];
       }
-      // Keep runtime fields (online status, team, partner...) from memory; core profile from Supabase
-      merged.push({ ...c, ...match, ...cloudCore });
+      // Keep runtime fields (team, partner...) from memory; core profile and newer login activity from Supabase
+      const latestLoginAt = pickLatestIso(match.lastLoginAt, c.lastLoginAt);
+      const latestActiveAt = pickLatestIso(match.lastActiveAt, c.lastActiveAt);
+      merged.push({
+        ...c,
+        ...match,
+        ...cloudCore,
+        ...(latestLoginAt ? { lastLoginAt: latestLoginAt } : {}),
+        ...(latestActiveAt ? { lastActiveAt: latestActiveAt } : {}),
+        isOnline: Boolean(match.isOnline || c.isOnline),
+      });
     } else {
       merged.push(c);
     }
@@ -184,7 +405,11 @@ function normalizeStudentMenuVisibility(raw) {
 }
 
 async function doRefreshFromSupabase() {
-  if (!getSupabaseServerClient()) return;
+  if (!getSupabaseServerClient()) {
+    hasHydratedFromSupabase = true;
+    return;
+  }
+  let snapshotReplaced = false;
   try {
     const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds, cloudSubjects, cloudQuizzes, cloudQuestionBank, cloudAiCfg, cloudStudentMenus] = await Promise.all([
       getSnapshotUpdatedAt(),
@@ -197,8 +422,23 @@ async function doRefreshFromSupabase() {
       getAiProviderConfigFromSupabase(),
       getStudentMenuVisibilityFromSupabase(),
     ]);
+    const anyCloudSuccess =
+      remoteAt !== null ||
+      cloudParticipants !== null ||
+      cloudSubAdmins !== null ||
+      cloudAdminCreds !== null ||
+      cloudSubjects !== null ||
+      cloudQuizzes !== null ||
+      cloudQuestionBank !== null;
+
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
-      const snapshot = await loadDbFromSupabase();
+      const snapshot = await loadDbFromSupabase({
+        subAdmins: Array.isArray(cloudSubAdmins) ? cloudSubAdmins : undefined,
+        adminCreds: cloudAdminCreds || undefined,
+        subjects: Array.isArray(cloudSubjects) ? cloudSubjects : undefined,
+        quizzes: Array.isArray(cloudQuizzes) ? cloudQuizzes : undefined,
+        questionBank: cloudQuestionBank || undefined,
+      });
       if (snapshot && typeof snapshot === 'object') {
         const preservedSubAdmins = Date.now() - lastSubAdminWriteAt < 5000 ? cachedDB?.subAdmins : null;
         const preservedEmail = Date.now() - lastAdminCredsWriteAt < 5000 ? cachedDB?.adminEmail : null;
@@ -209,6 +449,8 @@ async function doRefreshFromSupabase() {
         const preservedPublished = Date.now() - lastQuestionsWriteAt < 5000 ? cachedDB?.publishedQuestions : null;
         const preservedMenus = Date.now() - lastStudentMenusWriteAt < 5000 ? cachedDB?.studentMenuVisibility : null;
         cachedDB = normalizeDB(snapshot);
+        markAllAttemptsClean(cachedDB);
+        snapshotReplaced = true;
         if (Array.isArray(preservedSubAdmins)) {
           cachedDB.subAdmins = preservedSubAdmins;
         }
@@ -251,41 +493,72 @@ async function doRefreshFromSupabase() {
     if (cloudStudentMenus && Date.now() - lastStudentMenusWriteAt >= 2000) {
       db.studentMenuVisibility = normalizeStudentMenuVisibility(cloudStudentMenus);
     }
+    try {
+      await refreshAttemptRows(db, { reapplyCache: snapshotReplaced });
+    } catch {}
+    if (anyCloudSuccess) {
+      hasHydratedFromSupabase = true;
+    }
   } catch (err) {
     console.warn('⚠️ Supabase refresh error:', err.message);
   }
 }
 
-function refreshFromSupabase({ force = false } = {}) {
-  if (cloudRefreshInFlight) return cloudRefreshInFlight;
-  if (!force && Date.now() - lastCloudRefreshAt < CLOUD_REFRESH_INTERVAL_MS) return Promise.resolve();
-  lastCloudRefreshAt = Date.now();
-  cloudRefreshInFlight = doRefreshFromSupabase().finally(() => {
-    cloudRefreshInFlight = null;
-  });
-  return cloudRefreshInFlight;
+function refreshFromSupabase({ force = false, timeoutMs = SUPABASE_REFRESH_WAIT_MS } = {}) {
+  if (!getSupabaseServerClient()) {
+    hasHydratedFromSupabase = true;
+    return Promise.resolve();
+  }
+  if (!cloudRefreshInFlight) {
+    if (!force && hasHydratedFromSupabase && Date.now() - lastCloudRefreshAt < CLOUD_REFRESH_INTERVAL_MS) {
+      return Promise.resolve();
+    }
+    lastCloudRefreshAt = Date.now();
+    cloudRefreshInFlight = doRefreshFromSupabase().finally(() => {
+      cloudRefreshInFlight = null;
+    });
+  }
+  if (!timeoutMs || timeoutMs <= 0) return cloudRefreshInFlight;
+  return Promise.race([
+    cloudRefreshInFlight,
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
-// Initial load from Supabase on (cold) start (after the whole module has loaded)
-setImmediate(() => refreshFromSupabase({ force: true }));
+// Fast-path routes handle their own targeted Supabase queries without blocking on a full 9-table refresh
+const FAST_PATH_API_ROUTES = new Set([
+  '/api/health',
+  '/api/auth/login',
+  '/api/auth/unified-login',
+  '/api/auth/student-login',
+  '/api/auth/me',
+  '/api/schedule/status',
+]);
 
-// Make sure each API request works on the latest Supabase data
+// Make sure each API request works on the latest Supabase data (bounded so routes never hit 60s timeout)
 app.use(async (req, res, next) => {
   if ((req.url || '').startsWith('/api')) {
     try {
       const pathOnly = (req.url || '').split('?')[0];
+      if (FAST_PATH_API_ROUTES.has(pathOnly)) {
+        return next();
+      }
       const isHotQuizAction =
         pathOnly === '/api/quiz/submit-answer' ||
-        pathOnly === '/api/quiz/skip-question';
-      const isAuthoritativeAdminOrConfig =
-        pathOnly === '/api/competition' ||
-        pathOnly.startsWith('/api/admin/') ||
-        pathOnly.startsWith('/api/questions');
-      if (isHotQuizAction && cachedDB) {
+        pathOnly === '/api/quiz/skip-question' ||
+        pathOnly === '/api/auth/student-heartbeat';
+      const isAuthoritativeWrite =
+        req.method !== 'GET' &&
+        (pathOnly.startsWith('/api/admin/') ||
+         pathOnly.startsWith('/api/questions') ||
+         pathOnly === '/api/competition' ||
+         pathOnly.startsWith('/api/schedule') ||
+         pathOnly.startsWith('/api/quizzes'));
+      if (isHotQuizAction && cachedDB && hasHydratedFromSupabase) {
         // Keep active quiz answer submissions responsive by refreshing in the background when warm
         refreshFromSupabase();
-      } else if (isAuthoritativeAdminOrConfig) {
-        await refreshFromSupabase({ force: true });
+      } else if (isAuthoritativeWrite || !hasHydratedFromSupabase) {
+        await refreshFromSupabase({ force: !hasHydratedFromSupabase || isAuthoritativeWrite });
       } else {
         await refreshFromSupabase();
       }
@@ -676,6 +949,43 @@ function isQuizInScope(quiz, scopeOrDepts, db) {
     return ids.length > 0 && ids.some((sid) => isParticipantInScope(findParticipantRecord(db, sid), scope));
   }
   return false;
+}
+
+function getUserOwnerEmails(user) {
+  return [user?.email, user?.username]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isOwnedBySubAdmin(record, user) {
+  if (!record || !user || user.adminLevel !== 'sub') return false;
+  if (record.ownerSubAdminId && user.subAdminId && String(record.ownerSubAdminId) === String(user.subAdminId)) {
+    return true;
+  }
+  const creator = String(record.createdBy || '').trim().toLowerCase();
+  if (creator && getUserOwnerEmails(user).includes(creator)) {
+    return true;
+  }
+  return false;
+}
+
+function isQuestionOwnedByUser(q, user) {
+  if (!q) return false;
+  if (isSuperAdmin(user)) return true;
+  return isOwnedBySubAdmin(q, user);
+}
+
+function isSubjectOwnedByUser(subj, user) {
+  if (!subj) return false;
+  if (isSuperAdmin(user)) return !subj.ownerSubAdminId;
+  return isOwnedBySubAdmin(subj, user);
+}
+
+function isQuizOwnedAndInScope(quiz, user, db) {
+  if (!quiz) return false;
+  if (isSuperAdmin(user)) return true;
+  if (!isOwnedBySubAdmin(quiz, user)) return false;
+  return isQuizInScope(quiz, getScopedDepartments(user), db);
 }
 
 function enforceSubAdminQuizAudience(audience, user, db) {
@@ -1660,6 +1970,10 @@ function normalizeQuestion(q, fallbackIdx = 0) {
     isTieBreaker: Boolean(q.isTieBreaker),
     version: q.version || 1,
     isActive: q.isActive !== false,
+    ...(q.ownerSubAdminId ? { ownerSubAdminId: q.ownerSubAdminId } : {}),
+    ...(q.createdBy ? { createdBy: q.createdBy } : {}),
+    ...(q.createdAt ? { createdAt: q.createdAt } : {}),
+    ...(q.updatedAt ? { updatedAt: q.updatedAt } : {}),
   };
 }
 
@@ -1775,6 +2089,8 @@ function normalizeDB(parsed) {
 function readDB() {
   if (!cachedDB) {
     cachedDB = loadDBFromDisk();
+    // Disk copies may be stale: never push them over newer attempt rows
+    markAllAttemptsClean(cachedDB);
   }
   return cachedDB;
 }
@@ -1782,8 +2098,13 @@ function readDB() {
 function writeDB(data, { skipCloudSync = false } = {}) {
   cachedDB = data;
   lastLocalWriteAt = Date.now();
-  if (!skipCloudSync) {
+  const canSyncFullSnapshot = !getSupabaseServerClient() || hasHydratedFromSupabase;
+  if (!skipCloudSync && canSyncFullSnapshot) {
+    upsertDirtyAttempts(collectDirtyAttempts(data)).catch(() => {});
     syncDbToSupabase(data, new Date(lastLocalWriteAt).toISOString()).catch(() => {});
+  }
+  if (!canSyncFullSnapshot) {
+    return true;
   }
   try {
     fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -1806,14 +2127,22 @@ function writeDB(data, { skipCloudSync = false } = {}) {
 }
 
 async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false } = {}) {
+  if (getSupabaseServerClient() && !hasHydratedFromSupabase) {
+    await refreshFromSupabase({ force: true });
+  }
+  const dirtyAttempts = collectDirtyAttempts(data);
   writeDB(data, { skipCloudSync: true });
   const updatedAtIso = new Date(lastLocalWriteAt).toISOString();
   if (backgroundOnLocal && !process.env.VERCEL) {
+    upsertDirtyAttempts(dirtyAttempts).catch(() => {});
     syncDbToSupabase(data, updatedAtIso, { snapshotOnly }).catch(() => {});
     return;
   }
   try {
-    await syncDbToSupabase(data, updatedAtIso, { snapshotOnly });
+    await Promise.all([
+      upsertDirtyAttempts(dirtyAttempts).catch(() => {}),
+      syncDbToSupabase(data, updatedAtIso, { snapshotOnly }),
+    ]);
   } catch {}
 }
 
@@ -2070,10 +2399,8 @@ async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankU
     subAdmin.lastLoginAt = new Date().toISOString();
     lastSubAdminWriteAt = Date.now();
     addAuditLog(subUser.username, 'SUBADMIN_LOGIN', 'auth', subAdmin.id, {}, { persist: false });
-    await Promise.all([
-      syncSubAdminsToSupabase(db.subAdmins),
-      persistDB(db, { snapshotOnly: true }),
-    ]);
+    writeDB(db, { skipCloudSync: true });
+    await syncSubAdminsToSupabase(db.subAdmins);
     const subToken = jwt.sign(subUser, JWT_SECRET, { expiresIn: '7d' });
     return {
       matched: true,
@@ -2109,7 +2436,7 @@ async function authenticateAdminOrSubAdmin(db, username, passcode, { allowBlankU
     permissions: ALL_ADMIN_PERMISSIONS,
   };
   const token = jwt.sign(user, JWT_SECRET, { expiresIn: '7d' });
-  addAuditLog(user.username, 'ADMIN_LOGIN', 'auth', user.username);
+  addAuditLog(user.username, 'ADMIN_LOGIN', 'auth', user.username, {}, { persist: false });
   return {
     matched: true,
     status: 200,
@@ -2603,7 +2930,92 @@ function normalizeMobile(phone) {
 
 // Student Individual Registration (POST /api/auth/register-individual)
 // Enforces individual registration with Full Name, unique Mobile Number, and hashed Password
+
+// ====================================================================
+// REGISTRATION REPLAY PROTECTION (slow networks)
+// A student on a slow connection often presses Register again, or the first request times out in the
+// browser after the server already saved it. If the same student (same ID + same password, or the same
+// registrationRequestId from the form) registers again, return the existing account instead of an error
+// or a second record.
+// ====================================================================
+const recentRegistrationLocks = new Map(); // studentId -> promise of the in-flight registration
+
+async function findExistingRegistration(db, { studentId, email }) {
+  const sid = String(studentId || '').trim().toUpperCase();
+  const mail = String(email || '').trim().toLowerCase();
+  const local = (db.participants || []).find(
+    (p) => (sid && p.studentId && String(p.studentId).trim().toUpperCase() === sid) ||
+      (mail && p.email && String(p.email).trim().toLowerCase() === mail)
+  );
+  if (local) return local;
+  // The in-memory copy can be a few seconds behind other servers: ask Supabase directly
+  try {
+    const cloud = await getParticipantFromSupabase({ studentId: sid, email: mail });
+    if (cloud) {
+      if (!(db.participants || []).some((p) => p.id === cloud.id)) db.participants = [cloud, ...(db.participants || [])];
+      return cloud;
+    }
+  } catch {}
+  return null;
+}
+
+function isSameRegistrationReplay(existing, { studentId, password, registrationRequestId, email }) {
+  if (!existing) return false;
+  const sid = String(studentId || '').trim().toUpperCase();
+  if (!sid || String(existing.studentId || '').trim().toUpperCase() !== sid) return false;
+  if (registrationRequestId && existing.registrationRequestId && existing.registrationRequestId === registrationRequestId) return true;
+  // Otherwise it must be the same form again: same email and the same password
+  const mail = String(email || '').trim().toLowerCase();
+  if (mail && String(existing.email || '').trim().toLowerCase() !== mail) return false;
+  try {
+    return Boolean(password && existing.passwordHash && bcrypt.compareSync(password, existing.passwordHash));
+  } catch {
+    return false;
+  }
+}
+
+function registrationReplayResponse(res, existing) {
+  const token = jwt.sign(
+    {
+      role: 'participant',
+      id: existing.id,
+      studentId: existing.studentId,
+      fullName: existing.fullName,
+      email: existing.email,
+    },
+    JWT_SECRET,
+    { expiresIn: '7d' }
+  );
+  const safeStudent = { ...existing };
+  delete safeStudent.passwordHash;
+  return res.json({
+    success: true,
+    alreadyRegistered: true,
+    message: 'You are already registered (your earlier registration was received). Awaiting administrator approval.',
+    participant: safeStudent,
+    token,
+  });
+}
+
+// Serialize registrations of the same student ID on this server instance
+async function withRegistrationLock(studentId, fn) {
+  const key = String(studentId || '').trim().toUpperCase();
+  const prev = recentRegistrationLocks.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  recentRegistrationLocks.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (recentRegistrationLocks.get(key) === run) recentRegistrationLocks.delete(key);
+  }
+}
+
 app.post('/api/auth/register-individual', async (req, res) => {
+  const sidForLock = String((req.body && (req.body.studentId || req.body.registrationId)) || '').trim().toUpperCase();
+  return withRegistrationLock(sidForLock, () => registerIndividualHandler(req, res));
+});
+
+async function registerIndividualHandler(req, res) {
   const {
     fullName,
     studentId,
@@ -2615,7 +3027,8 @@ app.post('/api/auth/register-individual', async (req, res) => {
     campus,
     department,
     degreeProgram,
-    semester
+    semester,
+    registrationRequestId,
   } = req.body;
 
   if (!fullName || !fullName.trim()) {
@@ -2637,6 +3050,14 @@ app.post('/api/auth/register-individual', async (req, res) => {
   }
 
   const db = readDB();
+  const cleanReqId = String(registrationRequestId || '').trim().slice(0, 80) || null;
+  const existingReg = await findExistingRegistration(db, { studentId: cleanStudentId, email });
+  if (isSameRegistrationReplay(existingReg, { studentId: cleanStudentId, password, registrationRequestId: cleanReqId, email })) {
+    return registrationReplayResponse(res, existingReg);
+  }
+  if (existingReg && String(existingReg.studentId || '').trim().toUpperCase() === cleanStudentId) {
+    return res.status(409).json({ error: `Registration ID "${cleanStudentId}" is already registered. If this is you, please log in with your ID and password instead of registering again.` });
+  }
   const participants = db.participants || [];
 
   // Enforce unique Registration ID
@@ -2693,12 +3114,16 @@ app.post('/api/auth/register-individual', async (req, res) => {
     rulesAccepted: true,
     teamId: null,
     registeredAt: new Date().toISOString(),
+    registrationRequestId: cleanReqId,
   };
 
   db.participants = [newStudent, ...participants];
   const regNotif = queueAdminRegistrationNotification(db, newStudent, 'individual');
-  await persistDB(db);
-  await syncParticipantToSupabase(newStudent);
+  // The participant row is the record of truth: write it together with the snapshot (faster on slow links)
+  await Promise.all([
+    syncParticipantToSupabase(newStudent).catch(() => {}),
+    persistDB(db).catch(() => {}),
+  ]);
 
   addAuditLog(cleanStudentId, 'STUDENT_REGISTERED_PENDING_APPROVAL', 'participant', newRef, {
     fullName: newStudent.fullName,
@@ -2728,7 +3153,7 @@ app.post('/api/auth/register-individual', async (req, res) => {
     registrationNotification: regNotif,
     token,
   });
-});
+}
 
 // Student Individual Registration (POST /api/auth/register-student)
 app.post('/api/auth/register-student', async (req, res) => {
@@ -2757,6 +3182,14 @@ app.post('/api/auth/register-student', async (req, res) => {
   if (!emailRegex.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
 
   const db = readDB();
+  {
+    const rsSid = String((req.body && (req.body.studentId || req.body.registrationId)) || '').trim().toUpperCase();
+    const rsReq = String((req.body && req.body.registrationRequestId) || '').trim().slice(0, 80) || null;
+    const existingReg = await findExistingRegistration(db, { studentId: rsSid, email: req.body && req.body.email });
+    if (isSameRegistrationReplay(existingReg, { studentId: rsSid, password: req.body && req.body.password, registrationRequestId: rsReq, email: req.body && req.body.email })) {
+      return registrationReplayResponse(res, existingReg);
+    }
+  }
   const participants = db.participants || [];
 
   // Check deadline
@@ -2885,6 +3318,13 @@ async function authenticateStudentAccount(db, identifier, password) {
   const rawIdent = String(identifier).trim();
   const cleanIdent = rawIdent.toLowerCase();
   const cleanMobile = normalizeMobile(rawIdent);
+
+  // Fast single-row lookup in Supabase first (avoids downloading entire snapshot on cold login)
+  const supaStudent = await getParticipantFromSupabase({ identifier: rawIdent });
+  if (!supaStudent && getSupabaseServerClient() && !hasHydratedFromSupabase) {
+    await refreshFromSupabase({ force: true });
+  }
+
   const participants = db.participants || [];
   const teams = db.teams || [];
 
@@ -2916,8 +3356,6 @@ async function authenticateStudentAccount(db, identifier, password) {
     );
   }
 
-  // 3. Fallback lookup from Supabase participants table
-  const supaStudent = await getParticipantFromSupabase({ identifier: rawIdent });
   if (supaStudent) {
     if (!student) {
       student = supaStudent;
@@ -2992,13 +3430,15 @@ async function authenticateStudentAccount(db, identifier, password) {
   );
   db.liveLoginEvents = [loginEvent, ...remainingEvents].slice(0, 50);
 
-  await persistDB(db);
+  // Sync only this student row to Supabase (never dump full snapshot on login)
+  writeDB(db, { skipCloudSync: true });
+  await syncParticipantToSupabase(student);
 
   addAuditLog(student.studentId, 'STUDENT_LOGGED_IN', 'auth', student.studentId, {
     fullName: student.fullName,
     department: student.department,
     loginTime: nowIso,
-  });
+  }, { persist: false });
 
   const safeStudent = { ...student };
   delete safeStudent.passwordHash;
@@ -3244,7 +3684,7 @@ app.post('/api/admin/dismiss-login-event', requirePermission('proctoring'), (req
 });
 
 // Student Active Heartbeat (POST /api/auth/student-heartbeat)
-app.post('/api/auth/student-heartbeat', requireParticipant, (req, res) => {
+app.post('/api/auth/student-heartbeat', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
   const participants = db.participants || [];
@@ -3253,20 +3693,22 @@ app.post('/api/auth/student-heartbeat', requireParticipant, (req, res) => {
     const nowIso = new Date().toISOString();
     student.lastActiveAt = nowIso;
     student.isOnline = true;
-    writeDB(db);
+    writeDB(db, { skipCloudSync: true });
+    await syncParticipantToSupabase(student);
   }
   res.json({ success: true, timestamp: new Date().toISOString() });
 });
 
 // Student Logout (POST /api/auth/student-logout)
-app.post('/api/auth/student-logout', requireParticipant, (req, res) => {
+app.post('/api/auth/student-logout', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const db = readDB();
   const participants = db.participants || [];
   const student = participants.find((p) => p.studentId === studentId);
   if (student) {
     student.isOnline = false;
-    writeDB(db);
+    writeDB(db, { skipCloudSync: true });
+    await syncParticipantToSupabase(student);
   }
   res.json({ success: true, message: 'Logged out successfully.' });
 });
@@ -3347,9 +3789,25 @@ app.get('/api/auth/me', authenticateJWT, async (req, res) => {
 
 app.get('/api/competition', (req, res) => {
   const db = readDB();
+  let subAdminViewer = null;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    try {
+      const decoded = jwt.verify(authHeader.slice(7).trim(), JWT_SECRET);
+      if (decoded && decoded.role === 'admin' && decoded.adminLevel === 'sub') {
+        subAdminViewer = decoded;
+      }
+    } catch {}
+  }
+
+  const allSubjects = Array.isArray(db.subjects) ? db.subjects : DEFAULT_SUBJECTS;
+  const visibleSubjects = subAdminViewer
+    ? allSubjects.filter((s) => isOwnedBySubAdmin(s, subAdminViewer))
+    : allSubjects.filter((s) => !s?.ownerSubAdminId);
+
   res.json({
     details: db.details || DEFAULT_DETAILS,
-    subjects: db.subjects || DEFAULT_SUBJECTS,
+    subjects: visibleSubjects,
     rounds: db.rounds || DEFAULT_ROUNDS,
     rules: db.rules || DEFAULT_RULES,
     studentMenuVisibility: normalizeStudentMenuVisibility(db.studentMenuVisibility),
@@ -3384,21 +3842,45 @@ app.put('/api/admin/student-menus', requireSuperAdmin, async (req, res) => {
 app.put('/api/competition', requirePermission('manage_settings', 'manage_quiz'), async (req, res) => {
   const { details, subjects, rounds, rules } = req.body;
   const db = readDB();
+  const isSub = !isSuperAdmin(req.user);
+  const canEditGlobalSettings = !isSub || sanitizePermissions(req.user.permissions).includes('manage_settings');
 
-  if (details) db.details = { ...db.details, ...details };
-  if (Array.isArray(subjects)) {
-    db.subjects = subjects;
-    lastSubjectsWriteAt = Date.now();
+  if (canEditGlobalSettings) {
+    if (details) db.details = { ...db.details, ...details };
+    if (rounds) db.rounds = rounds;
+    if (rules) db.rules = rules;
   }
-  if (rounds) db.rounds = rounds;
-  if (rules) db.rules = rules;
+
+  let responseSubjects = db.subjects || [];
+  if (Array.isArray(subjects)) {
+    if (isSub) {
+      const taggedMine = subjects
+        .filter(Boolean)
+        .map((s) => ({
+          ...s,
+          ownerSubAdminId: req.user.subAdminId || null,
+          createdBy: req.user.username || req.user.email || 'SUBADMIN',
+        }));
+      const others = (db.subjects || []).filter((s) => !isOwnedBySubAdmin(s, req.user));
+      db.subjects = [...others, ...taggedMine];
+      responseSubjects = taggedMine;
+    } else {
+      const globalTagged = subjects.filter(Boolean).map((s) => ({ ...s, ownerSubAdminId: null }));
+      const subAdminOwned = (db.subjects || []).filter((s) => Boolean(s?.ownerSubAdminId));
+      db.subjects = [...globalTagged, ...subAdminOwned];
+      responseSubjects = globalTagged;
+    }
+    lastSubjectsWriteAt = Date.now();
+  } else if (isSub) {
+    responseSubjects = (db.subjects || []).filter((s) => isOwnedBySubAdmin(s, req.user));
+  }
 
   if (Array.isArray(subjects)) {
     await syncSubjectsToSupabase(db.subjects);
   }
   await persistDB(db);
-  addAuditLog(req.user.username, 'COMPETITION_CONFIG_UPDATED', 'settings', 'global');
-  res.json({ success: true, message: 'Competition configuration saved successfully.', subjects: db.subjects || [] });
+  addAuditLog(req.user.username, 'COMPETITION_CONFIG_UPDATED', 'settings', isSub ? req.user.subAdminId : 'global');
+  res.json({ success: true, message: 'Competition configuration saved successfully.', subjects: responseSubjects });
 });
 
 // ====================================================================
@@ -4109,18 +4591,19 @@ app.get('/api/participants', async (req, res) => {
 // QUESTION BANK (ADMIN & SECURE STUDENT ACCESS)
 // ====================================================================
 
-// Get Questions: Restricted strictly to admins with manage_quiz permission
+// Get Questions: Restricted strictly to admins with manage_quiz permission (isolated per sub-admin)
 app.get('/api/questions', requirePermission('manage_quiz'), (req, res) => {
   const db = readDB();
   const { round, subject, search } = req.query;
-  let questions = db.questions || [];
+  let questions = (db.questions || []).filter((q) => isQuestionOwnedByUser(q, req.user));
 
   if (round && round !== 'All') {
     questions = questions.filter((q) => String(q.roundNumber) === String(round) || (q.round || '').toLowerCase().includes(String(round).toLowerCase()));
   }
   if (subject && subject !== 'All') {
     const cleanSubj = String(subject).trim();
-    const matchedSubjObj = (db.subjects || []).find(
+    const visibleSubjects = (db.subjects || []).filter((s) => isSubjectOwnedByUser(s, req.user));
+    const matchedSubjObj = visibleSubjects.find(
       (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
     ) || { id: cleanSubj, name: cleanSubj };
     questions = questions.filter((q) => questionMatchesSubject(q, matchedSubjObj));
@@ -4211,6 +4694,8 @@ app.post('/api/questions', requirePermission('manage_quiz'), async (req, res) =>
     isTieBreaker: Boolean(isTieBreaker),
     version: 1,
     isActive: true,
+    ownerSubAdminId: req.user?.subAdminId || null,
+    createdBy: req.user?.username || 'ADMIN',
     createdAt: new Date().toISOString(),
   });
 
@@ -4234,6 +4719,9 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res)
   }
 
   const oldQuestion = questions[index];
+  if (!isQuestionOwnedByUser(oldQuestion, req.user)) {
+    return res.status(403).json({ error: 'Access forbidden: you can only edit questions in your own Question Bank.' });
+  }
   const candidateForValidation = {
     ...oldQuestion,
     ...changes,
@@ -4284,7 +4772,7 @@ app.put('/api/questions/:id', requirePermission('manage_quiz'), async (req, res)
   res.json({ success: true, question: questions[index] });
 });
 
-// Delete ALL Questions or Filter-By-Subject Questions (Admin)
+// Delete ALL Questions or Filter-By-Subject Questions (Admin - scoped per sub-admin)
 app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) => {
   const { subject } = req.query || {};
   const db = readDB();
@@ -4292,25 +4780,31 @@ app.delete('/api/questions', requirePermission('manage_quiz'), async (req, res) 
 
   if (subject && String(subject).trim() && String(subject).trim().toLowerCase() !== 'all') {
     const cleanSubj = String(subject).trim();
-    const matchedSubjObj = (db.subjects || []).find(
+    const visibleSubjects = (db.subjects || []).filter((s) => isSubjectOwnedByUser(s, req.user));
+    const matchedSubjObj = visibleSubjects.find(
       (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
     ) || { id: cleanSubj, name: cleanSubj };
-    db.questions = (db.questions || []).filter((q) => !questionMatchesSubject(q, matchedSubjObj));
+    db.questions = (db.questions || []).filter((q) => !(isQuestionOwnedByUser(q, req.user) && questionMatchesSubject(q, matchedSubjObj)));
     const removed = before - db.questions.length;
     addAuditLog(req.user.username, 'QUESTIONS_SUBJECT_CLEARED', 'question_bank', subject, { removed }, { persist: false });
     await persistQuestionBank(db);
-    return res.json({ success: true, removed, remaining: db.questions.length, message: `Removed ${removed} questions for "${subject}".` });
+    return res.json({ success: true, removed, remaining: db.questions.filter((q) => isQuestionOwnedByUser(q, req.user)).length, message: `Removed ${removed} questions for "${subject}".` });
   }
 
-  db.questions = [];
-  db.publishedQuestions = [];
-  addAuditLog(req.user.username, 'QUESTIONS_CLEARED_ALL', 'question_bank', 'all', { removed: before }, { persist: false });
+  if (isSuperAdmin(req.user)) {
+    db.questions = [];
+    db.publishedQuestions = [];
+  } else {
+    db.questions = (db.questions || []).filter((q) => !isQuestionOwnedByUser(q, req.user));
+  }
+  const removed = before - db.questions.length;
+  addAuditLog(req.user.username, 'QUESTIONS_CLEARED_ALL', 'question_bank', isSuperAdmin(req.user) ? 'all' : req.user.subAdminId || 'subadmin', { removed }, { persist: false });
   await persistQuestionBank(db);
 
-  res.json({ success: true, removed: before, remaining: 0, message: 'All questions removed from bank.' });
+  res.json({ success: true, removed, remaining: 0, message: `Removed ${removed} question(s) from your bank.` });
 });
 
-// Bulk Delete Questions by IDs (Admin)
+// Bulk Delete Questions by IDs (Admin - scoped per sub-admin)
 app.post('/api/questions/bulk-delete', requirePermission('manage_quiz'), async (req, res) => {
   const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
   if (!rawIds || rawIds.length === 0) {
@@ -4324,9 +4818,9 @@ app.post('/api/questions/bulk-delete', requirePermission('manage_quiz'), async (
 
   const db = readDB();
   const before = (db.questions || []).length;
-  db.questions = (db.questions || []).filter((q) => !idSet.has(String(q?.id || '').trim()));
+  db.questions = (db.questions || []).filter((q) => !(idSet.has(String(q?.id || '').trim()) && isQuestionOwnedByUser(q, req.user)));
   const removed = before - db.questions.length;
-  const remaining = db.questions.length;
+  const remaining = db.questions.filter((q) => isQuestionOwnedByUser(q, req.user)).length;
 
   addAuditLog(req.user.username, 'QUESTIONS_BULK_DELETED', 'question_bank', `${removed} items`, {
     requestedCount: idSet.size,
@@ -4338,20 +4832,24 @@ app.post('/api/questions/bulk-delete', requirePermission('manage_quiz'), async (
   res.json({ success: true, removed, remaining, message: `Removed ${removed} question(s) from bank.` });
 });
 
-// Delete / Archive Single Question (Admin)
+// Delete / Archive Single Question (Admin - scoped per sub-admin)
 app.delete('/api/questions/:id', requirePermission('manage_quiz'), async (req, res) => {
   const { id } = req.params;
   const db = readDB();
+  const target = (db.questions || []).find((q) => q.id === id);
+  if (target && !isQuestionOwnedByUser(target, req.user)) {
+    return res.status(403).json({ error: 'Access forbidden: you can only delete questions in your own Question Bank.' });
+  }
   const before = (db.questions || []).length;
   db.questions = (db.questions || []).filter((q) => q.id !== id);
   const removed = before - db.questions.length;
   addAuditLog(req.user.username, 'QUESTION_DELETED', 'question', id, {}, { persist: false });
   await persistQuestionBank(db);
 
-  res.json({ success: true, removed, remaining: db.questions.length, message: `Question ${id} removed from bank.` });
+  res.json({ success: true, removed, remaining: db.questions.filter((q) => isQuestionOwnedByUser(q, req.user)).length, message: `Question ${id} removed from bank.` });
 });
 
-// Bulk Import Questions (Admin)
+// Bulk Import Questions (Admin - tagged per sub-admin)
 app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, res) => {
   const { questions, replaceAll, allowUpdate } = req.body;
   if (!Array.isArray(questions)) {
@@ -4362,7 +4860,11 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
   }
 
   const db = readDB();
-  const existingIds = new Set((db.questions || []).map((q) => q?.id).filter(Boolean));
+  const ownedQuestionsMap = new Map(
+    (db.questions || [])
+      .filter((q) => q?.id && isQuestionOwnedByUser(q, req.user))
+      .map((q) => [q.id, q])
+  );
   const imported = [];
   const rejected = [];
 
@@ -4382,7 +4884,7 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
     const rNum = Number(q.roundNumber) || (typeof q.round === 'string' && q.round.includes('2') ? 2 : typeof q.round === 'string' && q.round.includes('3') ? 3 : typeof q.round === 'string' && q.round.includes('4') ? 4 : 1);
     const sName = String(q.subjectName || q.subject || 'General Computer Science').trim();
     const incomingId = q.id ? String(q.id).trim() : '';
-    const canUpdateExisting = Boolean(allowUpdate && incomingId && existingIds.has(incomingId));
+    const canUpdateExisting = Boolean(allowUpdate && incomingId && ownedQuestionsMap.has(incomingId));
     const finalId = canUpdateExisting ? incomingId : generateQuestionId();
 
     imported.push(normalizeQuestion({
@@ -4405,6 +4907,8 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
       explanation: q.explanation || '',
       version: 1,
       isActive: true,
+      ownerSubAdminId: req.user?.subAdminId || null,
+      createdBy: req.user?.username || 'ADMIN',
       createdAt: new Date().toISOString(),
     }, qIdx));
   }
@@ -4417,10 +4921,12 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
   }
 
   if (replaceAll) {
-    db.questions = imported;
+    db.questions = isSuperAdmin(req.user)
+      ? imported
+      : [...imported, ...(db.questions || []).filter((q) => !isQuestionOwnedByUser(q, req.user))];
   } else {
     const updateIdSet = allowUpdate
-      ? new Set(imported.filter((imp) => existingIds.has(imp.id)).map((imp) => imp.id))
+      ? new Set(imported.filter((imp) => ownedQuestionsMap.has(imp.id)).map((imp) => imp.id))
       : new Set();
     const existingFiltered = (db.questions || []).filter((item) => !updateIdSet.has(item.id));
     db.questions = [...imported, ...existingFiltered];
@@ -4448,9 +4954,17 @@ app.post('/api/questions/import', requirePermission('manage_quiz'), async (req, 
 // 1. Get Live Schedule & Access Control Status
 app.get('/api/schedule/status', async (req, res) => {
   const db = readDB();
-  const supaSchedule = await getScheduleFromSupabase();
-  if (supaSchedule) {
-    db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+  if (getSupabaseServerClient()) {
+    const [supaSchedule, supaSubjects] = await Promise.all([
+      getScheduleFromSupabase(),
+      hasHydratedFromSupabase ? Promise.resolve(null) : getSubjectsFromSupabase(),
+    ]);
+    if (supaSchedule) {
+      db.schedule = { ...(db.schedule || {}), ...supaSchedule };
+    }
+    if (Array.isArray(supaSubjects)) {
+      db.subjects = supaSubjects;
+    }
   }
   const access = getCompetitionAccessStatus(db);
   res.json({
@@ -4646,8 +5160,9 @@ app.post('/api/quiz/publish-bank', requirePermission('manage_quiz'), async (req,
 app.get('/api/quiz/preview-distribution', requirePermission('manage_quiz'), (req, res) => {
   const count = Number(req.query.count) || 14;
   const db = readDB();
-  const availableQuestions = (db.questions || []).filter(q => q.isActive !== false);
-  const distResult = calculateSubjectDistribution(count, db.subjects || DEFAULT_SUBJECTS, availableQuestions);
+  const availableQuestions = (db.questions || []).filter((q) => q.isActive !== false && isQuestionOwnedByUser(q, req.user));
+  const visibleSubjects = (db.subjects || []).filter((s) => isSubjectOwnedByUser(s, req.user));
+  const distResult = calculateSubjectDistribution(count, visibleSubjects.length > 0 ? visibleSubjects : DEFAULT_SUBJECTS, availableQuestions);
 
   res.json({
     success: true,
@@ -4687,15 +5202,14 @@ app.post('/api/rounds/activate/:roundNumber', requirePermission('manage_quiz'), 
 // MULTI-QUIZ ROUTES
 // ====================================================================
 
-// --- Admin: list all quizzes with participation stats
+// --- Admin: list all quizzes with participation stats (isolated per sub-admin)
 app.get('/api/admin/quizzes', requirePermission('manage_quiz', 'manage_retakes', 'manage_results'), (req, res) => {
   const db = readDB();
   const now = Date.now();
   const attempts = db.attempts || [];
   const requests = db.retakeRequests || [];
-  const scopedDepts = getScopedDepartments(req.user);
   const quizzes = (db.quizzes || [])
-    .filter((q) => isQuizInScope(q, scopedDepts, db))
+    .filter((q) => isQuizOwnedAndInScope(q, req.user, db))
     .map((q) => {
       const qa = attempts.filter((a) => attemptQuizId(a) === q.id);
       const finishedStudents = new Set(qa.filter((a) => FINISHED_ATTEMPT_STATUSES.includes(a.status)).map((a) => a.studentId));
@@ -4788,6 +5302,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
       shuffleQuestions: shuffleQuestions !== false,
       shuffleOptions: shuffleOptions !== false,
       createdAt: nowIso,
+      ownerSubAdminId: req.user?.subAdminId || null,
       createdBy: req.user?.username || 'ADMIN',
     };
     db.quizzes = [quiz, ...(db.quizzes || [])];
@@ -4809,8 +5324,8 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     return res.json({ success: true, quiz: publicQuiz(quiz), subjectBreakdown: null });
   }
 
-  // Bank mode: shuffle the pool so every quiz gets a random pick of questions (not always the first N)
-  let available = shuffleArray((db.questions || []).filter((q) => q.isActive !== false));
+  // Bank mode: shuffle only the caller's own question pool so sub-admins never pull from each other's banks
+  let available = shuffleArray((db.questions || []).filter((q) => q.isActive !== false && isQuestionOwnedByUser(q, req.user)));
 
   if (cleanSet && cleanSet.toLowerCase() !== 'all') {
     available = available.filter(
@@ -4836,8 +5351,9 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
   let targetDistribution = {};
   let subjectBreakdown = {};
 
+  const visibleSubjects = (db.subjects || []).filter((s) => isSubjectOwnedByUser(s, req.user));
   if (cleanSubj && cleanSubj.toLowerCase() !== 'all') {
-    const matchedSubjObj = (db.subjects || []).find(
+    const matchedSubjObj = visibleSubjects.find(
       (s) => String(s.name || '').trim().toLowerCase() === cleanSubj.toLowerCase() || String(s.id || '').trim().toLowerCase() === cleanSubj.toLowerCase()
     ) || { id: cleanSubj.toLowerCase().replace(/[^a-z0-9]+/g, '_'), name: cleanSubj };
 
@@ -4860,7 +5376,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
       [matchedSubjObj.name]: { required: requestedCount, available: subjPool.length, hasEnough: true },
     };
   } else {
-    const dist = calculateSubjectDistribution(requestedCount, db.subjects || DEFAULT_SUBJECTS, available);
+    const dist = calculateSubjectDistribution(requestedCount, visibleSubjects.length > 0 ? visibleSubjects : DEFAULT_SUBJECTS, available);
     if (!dist.isValid) {
       return res.status(400).json({
         error: dist.error,
@@ -4893,6 +5409,7 @@ app.post('/api/admin/quizzes', requirePermission('manage_quiz'), async (req, res
     shuffleQuestions: shuffleQuestions !== false,
     shuffleOptions: shuffleOptions !== false,
     createdAt: nowIso,
+    ownerSubAdminId: req.user?.subAdminId || null,
     createdBy: req.user?.username || 'ADMIN',
   };
   db.quizzes = [quiz, ...(db.quizzes || [])];
@@ -4920,8 +5437,8 @@ app.put('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (req, 
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   const { title, startAt, endAt, timePerQuestionSeconds, audience, shuffleQuestions, shuffleOptions } = req.body || {};
 
@@ -4975,8 +5492,8 @@ app.post('/api/admin/quizzes/:id/start', requirePermission('manage_quiz'), async
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   if (getQuizSource(quiz) === 'import' && !hasQuizQuestions(quiz)) {
     return res.status(400).json({ error: 'Cannot start this quiz before questions are imported. Use Import & Start.' });
@@ -5113,8 +5630,8 @@ async function handleQuizImportQuestions(req, res, { startImmediately }) {
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   if (getQuizSource(quiz) !== 'import') {
     return res.status(400).json({ error: 'Only import-mode quizzes support importing questions directly.' });
@@ -5211,8 +5728,8 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   if (getQuizSource(quiz) !== 'import') {
     return res.status(400).json({ error: 'Only import-mode quizzes can copy questions to the bank.' });
@@ -5226,7 +5743,9 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
 
   const bank = db.questions || [];
   const existingKeys = new Set(
-    bank.map((q) => `${String(q.subjectName || q.subject || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`)
+    bank
+      .filter((q) => isQuestionOwnedByUser(q, req.user))
+      .map((q) => `${String(q.subjectName || q.subject || '').trim().toLowerCase()}::${String(q.question || '').trim().toLowerCase()}`)
   );
 
   const toAdd = [];
@@ -5246,6 +5765,8 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
       subjectName: subj,
       topic: String(q.questionSet || q.topic || quiz.topics?.[0] || '').trim(),
       questionSet: String(q.questionSet || q.topic || quiz.topics?.[0] || '').trim(),
+      ownerSubAdminId: req.user?.subAdminId || null,
+      createdBy: req.user?.username || 'ADMIN',
       createdAt: new Date().toISOString(),
     }));
   }
@@ -5261,7 +5782,7 @@ app.post('/api/admin/quizzes/:id/copy-to-bank', requirePermission('manage_quiz')
     success: true,
     copiedCount: toAdd.length,
     skippedDuplicates,
-    totalBankCount: db.questions.length,
+    totalBankCount: db.questions.filter((q) => isQuestionOwnedByUser(q, req.user)).length,
   });
 });
 
@@ -5271,8 +5792,8 @@ app.post('/api/admin/quizzes/:id/stop', requirePermission('manage_quiz'), async 
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   const nowIso = new Date().toISOString();
   quiz.status = 'stopped';
@@ -5297,13 +5818,13 @@ app.post('/api/admin/quizzes/bulk-delete', requirePermission('manage_quiz'), asy
   const deletedIds = new Set();
   db.quizzes = (db.quizzes || []).filter((q) => {
     if (!idSet.has(q.id)) return true;
-    if (!isQuizInScope(q, scopedDepts, db)) return true;
+    if (!isQuizOwnedAndInScope(q, req.user, db)) return true;
     deletedIds.add(q.id);
     return false;
   });
   const removed = deletedIds.size;
-  if (removed === 0 && scopedDepts) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (removed === 0 && !isSuperAdmin(req.user)) {
+    return res.status(403).json({ error: `Access forbidden: you can only delete quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   const nowIso = new Date().toISOString();
   db.retakeRequests = (db.retakeRequests || []).map((r) =>
@@ -5346,8 +5867,8 @@ app.delete('/api/admin/quizzes/:id', requirePermission('manage_quiz'), async (re
   const quiz = (db.quizzes || []).find((q) => q.id === req.params.id);
   if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
   const scopedDepts = getScopedDepartments(req.user);
-  if (!isQuizInScope(quiz, scopedDepts, db)) {
-    return res.status(403).json({ error: `Access forbidden: your sub-admin account is restricted to ${formatScopeLabel(scopedDepts)}.` });
+  if (!isQuizOwnedAndInScope(quiz, req.user, db)) {
+    return res.status(403).json({ error: `Access forbidden: you can only manage quizzes created by your account (${formatScopeLabel(scopedDepts)}).` });
   }
   db.quizzes = (db.quizzes || []).filter((q) => q.id !== quiz.id);
   db.retakeRequests = (db.retakeRequests || []).map((r) =>
@@ -5511,22 +6032,35 @@ app.post('/api/admin/retake-requests/:id/reject', requirePermission('manage_reta
 app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   const studentId = req.user.studentId;
   const requestedQuizId = req.body && req.body.quizId ? String(req.body.quizId) : null;
+  const cleanSid = (studentId || '').trim().toUpperCase();
+  const cleanEmail = (req.user.email || '').trim().toLowerCase();
+  const cleanId = (req.user.id || '').trim().toUpperCase();
+
+  // Targeted parallel reads instead of a forced full refresh (the middleware already refreshed when due):
+  // the live quiz list, this student's own attempt rows and approval status.
+  let supaStudent = null;
   if (getSupabaseServerClient()) {
-    try { await refreshFromSupabase({ force: true }); } catch {}
+    const [freshQuizzes, myRows, supa] = await Promise.all([
+      getQuizzesFromSupabase().catch(() => null),
+      loadAttemptRowsForStudent(studentId).catch(() => null),
+      getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail }).catch(() => null),
+    ]);
+    supaStudent = supa;
+    const dbNow = readDB();
+    if (Array.isArray(freshQuizzes) && Date.now() - lastQuizzesWriteAt >= 2000) {
+      dbNow.quizzes = freshQuizzes;
+    }
+    if (Array.isArray(myRows)) mergeAttemptRows(dbNow, myRows);
   }
   const db = readDB();
 
   // 1. Registration must be approved
   const participants = db.participants || [];
-  const cleanSid = (studentId || '').trim().toUpperCase();
-  const cleanEmail = (req.user.email || '').trim().toLowerCase();
-  const cleanId = (req.user.id || '').trim().toUpperCase();
   let student = participants.find((p) =>
     (p.studentId && p.studentId.trim().toUpperCase() === cleanSid) ||
     (p.id && p.id.trim().toUpperCase() === cleanId) ||
     (p.email && p.email.trim().toLowerCase() === cleanEmail)
   );
-  const supaStudent = await getParticipantFromSupabase({ id: cleanId, studentId: cleanSid, email: cleanEmail });
   if (supaStudent) {
     if (!student) {
       student = supaStudent;
@@ -5622,6 +6156,9 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   // Resume an unfinished attempt
   const ongoing = mine.find((a) => a.status === 'in_progress');
   if (ongoing) {
+    if (!Array.isArray(ongoing.allocatedQuestions) || ongoing.allocatedQuestions.length === 0) {
+      ongoing.allocatedQuestions = rebuildAllocatedQuestions(ongoing, buildQuestionLookup(db));
+    }
     const ongoingQs = ongoing.allocatedQuestions || [];
     const answeredIds = new Set((ongoing.answers || []).map((a) => a.questionId));
     const allAnswered = ongoingQs.length > 0 && ongoingQs.every((q) => answeredIds.has(q.id));
@@ -5650,7 +6187,7 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     } else {
       ongoing.status = (ongoing.answers || []).length > 0 ? 'timed_out' : 'abandoned';
       ongoing.finishedAt = new Date().toISOString();
-      writeDB(db);
+      await persistAttemptChanges(db);
     }
   }
 
@@ -5732,7 +6269,8 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
   });
 
   const totalSeconds = perQ * selected.length;
-  let expiresAtMs = now + totalSeconds * 1000 + 10000;
+  // 60 s grace covers slow-network latency on start and on the last answers (the client timer paces questions)
+  let expiresAtMs = now + totalSeconds * 1000 + 60000;
   const endMs = quiz.endAt ? new Date(quiz.endAt).getTime() : null;
   if (!usedPermission && endMs && endMs < expiresAtMs) expiresAtMs = endMs; // live window cut-off (not for approved retakes)
 
@@ -5757,7 +6295,13 @@ app.post('/api/quiz/start', requireParticipant, async (req, res) => {
     answers: [],
   };
   db.attempts = [newAttempt, ...attempts];
-  await persistDB(db, { snapshotOnly: true });
+  if (usedPermission) {
+    // The consumed retake permission lives in the snapshot
+    await persistDB(db, { snapshotOnly: true });
+  } else {
+    // Write only the new attempt's own row: much faster start on slow connections
+    await persistAttemptChanges(db);
+  }
 
   addAuditLog(studentId, 'QUIZ_ATTEMPT_STARTED', 'quiz_engine', newAttempt.id, {
     quizId: quiz.id,
@@ -5999,12 +6543,15 @@ app.get('/api/quiz/attempt-status/:attemptId', requireParticipant, async (req, r
 });
 
 async function findAttemptForStudent(attemptId, studentId, { forceRefresh = false } = {}) {
-  if (forceRefresh && getSupabaseServerClient()) {
-    try { await refreshFromSupabase({ force: true }); } catch {}
-  }
   let db = readDB();
+  if (forceRefresh && getSupabaseServerClient() && attemptId) {
+    // Fast path: read just this attempt's own row (one small query) instead of a full refresh
+    const row = await loadAttemptRowById(attemptId);
+    db = readDB();
+    if (row) mergeAttemptRow(db, row);
+  }
   let attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
-  if (!attempt && !forceRefresh && getSupabaseServerClient()) {
+  if (!attempt && getSupabaseServerClient()) {
     try { await refreshFromSupabase({ force: true }); } catch {}
     db = readDB();
     attempt = (db.attempts || []).find((a) => a.id === attemptId && a.studentId === studentId);
@@ -6218,7 +6765,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     if (attemptQuiz && !attempt.isRetake && !attempt.resumedByAdmin && getQuizState(attemptQuiz) === 'ENDED') {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
-      await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
+      await persistAttemptChanges(db);
       return res.status(403).json({ error: 'This quiz has ended. No more answers can be accepted.', isLocked: true });
     }
 
@@ -6228,7 +6775,7 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     if (now > deadline) {
       attempt.status = 'timed_out';
       attempt.finishedAt = new Date().toISOString();
-      await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
+      await persistAttemptChanges(db);
       return res.status(408).json({ error: 'Submission rejected: Authoritative server time limit has expired.' });
     }
 
@@ -6285,9 +6832,11 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     const isFinished = attempt.answers.length >= attempt.allocatedQuestionIds.length;
     if (isFinished) {
       finalizeAttemptResult(db, attempt, studentId);
+      await persistDB(db, { snapshotOnly: true });
+    } else {
+      // Only this attempt's own row is written: fast on slow links, and no other student's data is overwritten
+      await persistAttemptChanges(db);
     }
-
-    await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
 
     res.json({
       success: true,
@@ -6345,8 +6894,10 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     const isFinished = totalQuestions > 0 && attempt.answers.length >= totalQuestions;
     if (isFinished) {
       finalizeAttemptResult(db, attempt, studentId);
+      await persistDB(db, { snapshotOnly: true });
+    } else {
+      await persistAttemptChanges(db);
     }
-    await persistDB(db, { snapshotOnly: true, backgroundOnLocal: true });
 
     res.json({
       success: true,
@@ -6426,7 +6977,13 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
       );
     }
 
-    finalizeAttemptResult(db, attempt, studentId);
+    // A retried /finish (slow network) must not move finishedAt or reopen anything
+    const alreadyClosed = FINISHED_ATTEMPT_STATUSES.includes(attempt.status) || attempt.status === 'abandoned';
+    if (!alreadyClosed || attempt.status === 'timed_out') {
+      finalizeAttemptResult(db, attempt, studentId);
+    } else {
+      ensureResultForFinishedAttempt(db, attempt);
+    }
     await persistDB(db, { snapshotOnly: true });
 
     const answers = attempt.answers || [];

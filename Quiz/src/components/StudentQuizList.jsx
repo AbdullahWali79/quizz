@@ -38,22 +38,29 @@ export default function StudentQuizList({ onStartQuiz }) {
   const [notice, setNotice] = useState('');
   const pendingStartRef = useRef(new Set());
 
+  const loadInFlightRef = useRef(false);
   const load = async (quiet = false) => {
+    if (quiet && (loadInFlightRef.current || document.hidden)) return;
+    loadInFlightRef.current = true;
     if (!quiet) setLoading(true);
-    const res = await apiGetStudentQuizzes();
-    if (res.success) {
-      setQuizzes(res.quizzes || []);
-      if (res.serverTime) setClockOffset(res.serverTime - Date.now());
-      setError('');
-    } else if (!quiet || quizzes.length === 0) {
-      setError(res.status === 401 || res.status === 403 ? 'Please log in again to see your quizzes.' : res.error || 'Could not load quizzes.');
+    try {
+      const res = await apiGetStudentQuizzes();
+      if (res.success) {
+        setQuizzes(res.quizzes || []);
+        if (res.serverTime) setClockOffset(res.serverTime - Date.now());
+        setError('');
+      } else if (!quiet || quizzes.length === 0) {
+        setError(res.status === 401 || res.status === 403 ? 'Please log in again to see your quizzes.' : res.error || 'Could not load quizzes.');
+      }
+    } finally {
+      loadInFlightRef.current = false;
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
     load();
-    const refresh = setInterval(() => load(true), 8000);
+    const refresh = setInterval(() => load(true), 15000);
     const onFocus = () => load(true);
     const onVis = () => { if (!document.hidden) load(true); };
     window.addEventListener('focus', onFocus);

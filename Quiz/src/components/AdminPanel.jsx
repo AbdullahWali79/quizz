@@ -431,7 +431,10 @@ export default function AdminPanel({
       playRegistrationChime();
     };
 
+    let regNotifInFlight = false;
     const syncRegistrationNotifications = async () => {
+      if (regNotifInFlight || document.hidden) return;
+      regNotifInFlight = true;
       try {
         const res = await apiGetRegistrationNotifications();
         if (res && res.success) {
@@ -449,7 +452,9 @@ export default function AdminPanel({
             showToastIfNewPending(unseenPending);
           }
         }
-      } catch {}
+      } catch {} finally {
+        regNotifInFlight = false;
+      }
     };
 
     const handleRegStorage = (e) => {
@@ -492,7 +497,7 @@ export default function AdminPanel({
     window.addEventListener('bob_student_registered_detected', handleCustomRegistered);
 
     syncRegistrationNotifications();
-    const interval = setInterval(syncRegistrationNotifications, 2500);
+    const interval = setInterval(syncRegistrationNotifications, 10000);
 
     return () => {
       window.removeEventListener('storage', handleRegStorage);
@@ -610,7 +615,11 @@ export default function AdminPanel({
     window.addEventListener('bob_student_login_detected', handleCustomLogin);
     window.addEventListener('bob_participants_updated', refreshParticipantsList);
 
+    let loginsInFlight = false;
+    let lastParticipantsRefreshAt = 0;
     const checkLogins = async () => {
+      if (loginsInFlight || document.hidden) return;
+      loginsInFlight = true;
       try {
         const res = await apiGetLiveStudentLogins();
         if (res && res.success) {
@@ -621,12 +630,17 @@ export default function AdminPanel({
             setLiveStudentLogins(deduplicateLoginsList(res.events));
           }
         }
-        refreshParticipantsList();
-      } catch {}
+        if (Date.now() - lastParticipantsRefreshAt >= 30000) {
+          lastParticipantsRefreshAt = Date.now();
+          refreshParticipantsList();
+        }
+      } catch {} finally {
+        loginsInFlight = false;
+      }
     };
 
     checkLogins();
-    const interval = setInterval(checkLogins, 2500);
+    const interval = setInterval(checkLogins, 10000);
 
     return () => {
       window.removeEventListener('storage', handleStorageEvent);
@@ -996,35 +1010,40 @@ export default function AdminPanel({
     window.addEventListener('storage', handleStorageProctor);
     window.addEventListener('bob_proctor_breach_detected', handleCustomProctor);
 
+    let alertsInFlight = false;
     const pollAlerts = async () => {
+      if (alertsInFlight || document.hidden) return;
+      alertsInFlight = true;
       const versionAtStart = proctorMutationVersionRef.current;
       try {
         const alerts = await apiGetProctorAlerts();
         if (proctorMutationVersionRef.current !== versionAtStart) return;
         if (Array.isArray(alerts)) {
           setLiveProctorAlerts(alerts);
-          const newAlerts = alerts.filter((a) => !a.acknowledged && !seenAlertIds.has(a.id));
-          const hasNew = newAlerts.length > 0;
-          newAlerts.forEach((a) => showDesktopCheatingAlert(a));
-          if (hasNew) {
-            setSeenAlertIds(new Set(alerts.filter(a => !a.acknowledged).map(a => a.id)));
+          setSeenAlertIds((prevSeen) => {
+            const newAlerts = alerts.filter((a) => !a.acknowledged && !prevSeen.has(a.id));
+            if (newAlerts.length === 0) return prevSeen;
+            newAlerts.forEach((a) => showDesktopCheatingAlert(a));
             setShowProctorToast(true);
             if (!isSirenMuted) {
               playAntiCheatBuzzer();
             }
-          }
+            return new Set(alerts.filter((a) => !a.acknowledged).map((a) => a.id));
+          });
         }
-      } catch {}
+      } catch {} finally {
+        alertsInFlight = false;
+      }
     };
 
     pollAlerts();
-    const interval = setInterval(pollAlerts, 2500);
+    const interval = setInterval(pollAlerts, 8000);
     return () => {
       window.removeEventListener('storage', handleStorageProctor);
       window.removeEventListener('bob_proctor_breach_detected', handleCustomProctor);
       clearInterval(interval);
     };
-  }, [isOpen, isAuthenticated, seenAlertIds, isSirenMuted]);
+  }, [isOpen, isAuthenticated, isSirenMuted]);
 
   const handleActionOnCheatingAlert = async (alertId, action) => {
     proctorMutationVersionRef.current += 1;
@@ -1151,6 +1170,11 @@ export default function AdminPanel({
     setIsAuthenticated(false);
     setAdminAuth(false);
     setAdminAuthToken('');
+    try {
+      localStorage.removeItem('bob_quiz_questions');
+      localStorage.removeItem('bob_competition_subjects_v2');
+    } catch {}
+    setQuestions([]);
     setPasscode('');
     setAuthError('');
     onClose && onClose();

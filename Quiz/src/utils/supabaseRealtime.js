@@ -3,12 +3,17 @@
 
 const API_BASE = '/api';
 
-const createPoller = (fn, intervalMs = 5000) => {
+const createPoller = (fn, intervalMs = 15000) => {
   if (typeof fn !== 'function') return () => {};
-  const timer = setInterval(() => {
+  let inFlight = false;
+  const timer = setInterval(async () => {
+    if (inFlight || (typeof document !== 'undefined' && document.hidden)) return;
+    inFlight = true;
     try {
-      fn();
-    } catch {}
+      await fn();
+    } catch {} finally {
+      inFlight = false;
+    }
   }, intervalMs);
   return () => clearInterval(timer);
 };
@@ -26,7 +31,7 @@ export function subscribeToParticipantsRealtime(onUpdate) {
         onUpdate({ source: 'poll', participants: data });
       }
     } catch {}
-  }, 4000);
+  }, 15000);
 }
 
 export function subscribeToAnnouncements(onUpdate) {
@@ -37,7 +42,7 @@ export function subscribeToAnnouncements(onUpdate) {
         onUpdate({ source: 'poll' });
       }
     } catch {}
-  }, 10000);
+  }, 20000);
 }
 
 export function subscribeToBuzzerRealtime(onUpdate) {
@@ -48,7 +53,7 @@ export function subscribeToBuzzerRealtime(onUpdate) {
         onUpdate({ source: 'poll' });
       }
     } catch {}
-  }, 3000);
+  }, 10000);
 }
 
 export function subscribeToCompetitionSettings(onUpdate) {
@@ -59,5 +64,5 @@ export function subscribeToCompetitionSettings(onUpdate) {
         onUpdate({ source: 'poll' });
       }
     } catch {}
-  }, 5000);
+  }, 15000);
 }

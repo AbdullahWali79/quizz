@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   User, 
   Users, 
@@ -73,6 +73,13 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
   const [indivErrors, setIndivErrors] = useState({});
   const [indivServerError, setIndivServerError] = useState('');
   const [isIndivSubmitting, setIsIndivSubmitting] = useState(false);
+  const indivSubmitLockRef = useRef(false);
+  const [indivSlowHint, setIndivSlowHint] = useState(false);
+  useEffect(() => {
+    if (!isIndivSubmitting) { setIndivSlowHint(false); return undefined; }
+    const t = setTimeout(() => setIndivSlowHint(true), 5000);
+    return () => clearTimeout(t);
+  }, [isIndivSubmitting]);
   const [successIndividual, setSuccessIndividual] = useState(null);
 
   // -------------------------------------------------------------
@@ -227,6 +234,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
   // -------------------------------------------------------------
   const handleIndividualSubmit = async (e) => {
     e.preventDefault();
+    if (indivSubmitLockRef.current) return; // second tap while the first request is still on its way
     setIndivServerError('');
     const newErrors = {};
 
@@ -263,6 +271,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     setIndivErrors(newErrors);
     if (Object.keys(newErrors).length > 0) return;
 
+    indivSubmitLockRef.current = true;
     setIsIndivSubmitting(true);
     try {
       const payload = {
@@ -297,6 +306,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
     } catch (err) {
       setIndivServerError(err.message || 'Server connection error.');
     } finally {
+      indivSubmitLockRef.current = false;
       setIsIndivSubmitting(false);
     }
   };
@@ -964,7 +974,7 @@ export default function Registration({ onParticipantRegistered, onOpenStudentPor
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-9 py-3.5 rounded-xl bg-[#2563eb] hover:bg-blue-600 text-white font-heading font-bold text-sm shadow-xl hover:shadow-blue-500/30 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isIndivSubmitting ? (
-                    <span>Registering Account...</span>
+                    <span>{indivSlowHint ? 'Slow internet — still registering, please wait (do not press again)...' : 'Registering Account...'}</span>
                   ) : (
                     <>
                       <span>Complete Individual Registration</span>

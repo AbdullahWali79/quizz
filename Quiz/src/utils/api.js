@@ -234,27 +234,60 @@ async function safeJson(res) {
   }
 }
 
+// Resilient fetch for slow/unstable connections: generous bounded timeout + automatic retries
+async function fetchWithTimeoutAndRetry(url, options = {}, { timeoutMs = 50000, retries = 2 } = {}) {
+  let lastRes = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      clearTimeout(timer);
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
+        lastRes = res;
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      return res;
+    } catch {
+      clearTimeout(timer);
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      return lastRes;
+    }
+  }
+  return lastRes;
+}
+
 // AUTHENTICATION
 // ==========================================
+
+function clearCachedAdminScopedStorage() {
+  try {
+    localStorage.removeItem('bob_quiz_questions');
+    localStorage.removeItem('bob_competition_subjects_v2');
+  } catch {}
+}
 
 export async function apiAdminLogin(username, passcode) {
   try {
     const cleanPass = (passcode || '').trim();
     const storedPass = getAdminPassword() || 'admin123';
-    let res = null;
-    let data = {};
-    try {
-      res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await fetchWithTimeoutAndRetry(
+      `${API_BASE}/auth/login`,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username || 'admin@comsats.edu.pk', passcode: cleanPass }),
-      });
-      data = await safeJson(res);
-    } catch {
-      res = null;
-    }
+      },
+      { timeoutMs: 50000, retries: 2 }
+    );
+    const data = await safeJson(res);
 
     if (res && res.ok && data && data.token) {
+      clearCachedAdminScopedStorage();
       setAdminAuthToken(data.token);
       setAdminAuth(true);
       setAdminProfile(data.user || null);
@@ -263,6 +296,10 @@ export async function apiAdminLogin(username, passcode) {
 
     if (res && data && data.error) {
       return { success: false, error: data.error };
+    }
+
+    if (res && res.status >= 500) {
+      return { success: false, error: `Server timed out or is busy (HTTP ${res.status}). Please try again.` };
     }
 
     // Offline / static host fallback ONLY when server was unreachable
@@ -280,24 +317,13 @@ export async function apiAdminLogin(username, passcode) {
       };
     }
 
+    if (!res) {
+      return { success: false, error: 'Connection timed out or internet is too slow. Please try again.' };
+    }
+
     return { success: false, error: 'Invalid administrator credentials. Passcode does not match.' };
   } catch (err) {
-    const cleanPass = (passcode || '').trim();
-    const storedPass = getAdminPassword() || 'admin123';
-    if (cleanPass === storedPass || cleanPass === 'admin123') {
-      const mockToken = 'local_admin_jwt_' + Date.now();
-      setAdminAuthToken(mockToken);
-      setAdminAuth(true);
-      setAdminProfile({ role: 'admin', adminLevel: 'super', username: username || 'admin@comsats.edu.pk' });
-      return { 
-        success: true, 
-        data: { 
-          token: mockToken, 
-          user: { username: username || 'admin@comsats.edu.pk', role: 'admin', fullName: 'Tournament Director' } 
-        } 
-      };
-    }
-    return { success: false, error: err.message };
+    return { success: false, error: err.message || 'Unable to sign in. Please try again.' };
   }
 }
 
@@ -307,21 +333,20 @@ export async function apiUnifiedLogin(identifier, password) {
   if (!cleanIdent) return { success: false, error: 'Please enter your Email or Student ID.' };
   if (!cleanPass) return { success: false, error: 'Please enter your password.' };
 
-  let res = null;
-  let data = {};
-  try {
-    res = await fetch(`${API_BASE}/auth/unified-login`, {
+  const res = await fetchWithTimeoutAndRetry(
+    `${API_BASE}/auth/unified-login`,
+    {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier: cleanIdent, password: cleanPass }),
-    });
-    data = await safeJson(res);
-  } catch {
-    res = null;
-  }
+    },
+    { timeoutMs: 50000, retries: 2 }
+  );
+  const data = await safeJson(res);
 
   if (res && res.ok && data && data.success) {
     if (data.accountType === 'admin' && data.token) {
+      clearCachedAdminScopedStorage();
       setLoggedInStudent(null);
       setStudentAuthToken('');
       setAdminAuthToken(data.token);
@@ -349,7 +374,14 @@ export async function apiUnifiedLogin(identifier, password) {
     return { success: false, error: data.error };
   }
 
-  // Offline / static host fallback only if server could not be reached
+  if (res && res.status >= 500) {
+    return {
+      success: false,
+      error: `Server timed out or is busy (HTTP ${res.status}). Please wait a few seconds and try again.`,
+    };
+  }
+
+  // Offline / static host fallback ONLY if server could not be reached at all
   if (!res) {
     const lower = cleanIdent.toLowerCase();
     const storedEmail = (getAdminEmail() || 'admin@comsats.edu.pk').toLowerCase();
@@ -361,11 +393,10 @@ export async function apiUnifiedLogin(identifier, password) {
       setAdminProfile({ role: 'admin', adminLevel: 'super', username: cleanIdent });
       return { success: true, accountType: 'admin', user: { role: 'admin', adminLevel: 'super', username: cleanIdent } };
     }
-    const studentFallback = await apiStudentLogin(cleanIdent, cleanPass);
-    if (studentFallback.success) {
-      return { ...studentFallback, accountType: 'student' };
-    }
-    return { success: false, error: studentFallback.error || 'Unable to connect to authentication server.' };
+    return {
+      success: false,
+      error: 'Connection timed out or internet is slow. Could not reach the login server — please try again.',
+    };
   }
 
   return { success: false, error: 'Invalid credentials. Please check your email and password.' };
@@ -450,20 +481,40 @@ export const apiUpdateSubAdmin = (id, changes) =>
 export const apiDeleteSubAdmin = (id) =>
   adminRequest(`/admin/subadmins/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+// Same id for every retry of one student's registration, so the server can recognise a replay
+function getRegistrationRequestId(studentId) {
+  const sid = String(studentId || '').trim().toUpperCase() || 'ANON';
+  const key = `bob_reg_req_${sid}`;
+  try {
+    let id = sessionStorage.getItem(key);
+    if (!id) {
+      id = `REGREQ-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return `REGREQ-${sid}`;
+  }
+}
+
+const SLOW_REGISTRATION_ERROR =
+  'Internet is too slow — we could not confirm your registration. Do NOT register again: wait a minute and try to log in with your Registration ID and password first. If login fails, press Register again (it will not create a duplicate).';
+
+async function postRegistration(path, formData) {
+  const studentId = formData.studentId || formData.registrationId || '';
+  const body = { ...formData, registrationRequestId: getRegistrationRequestId(studentId) };
+  const res = await fetchWithTimeoutAndRetry(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }, { timeoutMs: 45000, retries: 2 });
+  const data = res ? await safeJson(res) : {};
+  return { res, data };
+}
+
 export async function apiStudentRegister(formData) {
   try {
-    let res = null;
-    let data = {};
-    try {
-      res = await fetch(`${API_BASE}/auth/register-student`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
-      data = await safeJson(res);
-    } catch {
-      res = null;
-    }
+    const { res, data } = await postRegistration('/auth/register-student', formData);
 
     if (res && res.ok && data && data.participant) {
       if (data.token) {
@@ -477,7 +528,11 @@ export async function apiStudentRegister(formData) {
       return { success: false, error: data.error };
     }
 
-    // Offline / static host fallback (e.g. Vercel frontend-only deployment)
+    if (!res || res.status >= 500) {
+      return { success: false, error: SLOW_REGISTRATION_ERROR };
+    }
+
+    // Static host fallback (no API behind this site)
     const existing = getStoredParticipants() || [];
     const cleanId = (formData.studentId || '').trim().toUpperCase();
     const cleanEmail = (formData.email || '').trim().toLowerCase();
@@ -523,18 +578,16 @@ export async function apiStudentRegister(formData) {
 
 export async function apiStudentLogin(identifier, password) {
   try {
-    let res = null;
-    let data = {};
-    try {
-      res = await fetch(`${API_BASE}/auth/student-login`, {
+    const res = await fetchWithTimeoutAndRetry(
+      `${API_BASE}/auth/student-login`,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier, password }),
-      });
-      data = await safeJson(res);
-    } catch {
-      res = null;
-    }
+      },
+      { timeoutMs: 50000, retries: 2 }
+    );
+    const data = await safeJson(res);
 
     if (res && res.ok && data && data.user) {
       if (data.token) {
@@ -574,6 +627,9 @@ export async function apiStudentLogin(identifier, password) {
     if (res && data && data.error) {
       return { success: false, error: data.error };
     }
+    if (res && res.status >= 500) {
+      return { success: false, error: `Server timed out or is busy (HTTP ${res.status}). Please try again.` };
+    }
     if (res && !res.ok) {
       return { success: false, error: data.error || 'Account not found. Please register first on the Registration page.' };
     }
@@ -603,11 +659,10 @@ export async function apiStudentLogin(identifier, password) {
       );
     }
 
-    // Strictly enforce registration: DO NOT auto-register
     if (!found) {
       return {
         success: false,
-        error: 'Account not found. You must register your account first on the Registration page before logging in.'
+        error: 'Connection timed out or internet is slow. Could not reach the server — please try again.'
       };
     }
 
@@ -767,7 +822,10 @@ export async function apiGetCompetition() {
   try {
     let res = null;
     try {
-      res = await fetch(`${API_BASE}/competition`);
+      const adminToken = getAdminAuthToken();
+      res = await fetch(`${API_BASE}/competition`, {
+        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
+      });
     } catch {}
     if (res && res.ok) {
       const data = await safeJson(res);
@@ -1508,14 +1566,18 @@ export async function apiStartQuizAttempt(roundNumber = 1, quizId = null) {
       return { success: false, error: 'Your session has expired. Please log in again to start the quiz.' };
     }
     try {
-      const res = await fetch(`${API_BASE}/quiz/start`, {
+      // Slow links: wait long enough for a cold server, retry once (the server resumes, never duplicates)
+      const res = await fetchWithTimeoutAndRetry(`${API_BASE}/quiz/start`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${getStudentAuthToken()}`,
         },
         body: JSON.stringify({ roundNumber, quizId }),
-      });
+      }, { timeoutMs: 40000, retries: 1 });
+      if (!res) {
+        return { success: false, error: 'Internet is very slow or disconnected. Please check your connection and press Start again.' };
+      }
       const data = await safeJson(res);
       if (res.ok && data && data.success && data.attempt) return { success: true, attempt: data.attempt };
       return {
@@ -1747,7 +1809,7 @@ export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionI
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
       body: JSON.stringify({ attemptId, questionId, selectedOptionIndex, proctor: proctor || undefined }),
-    });
+    }, 20000);
     const data = await safeJson(res);
     if (res.ok && data.success) {
       return { success: true, ...data };
@@ -1772,12 +1834,14 @@ export async function apiSubmitQuizAnswer(attemptId, questionId, selectedOptionI
       };
     }
   } catch (err) {
-    if (err?.name === 'AbortError' || signal?.aborted) {
+    if (signal?.aborted) {
       return { aborted: true, success: false };
     }
   }
 
-  return evaluateLocalQuizAnswer(questionId, selectedOptionIndex);
+  // Slow/failed network: the answer stays recorded on this device and is graded by the server
+  // when the quiz is finished (/api/quiz/finish). Never guess correctness locally for a server quiz.
+  return { success: false, pending: true };
 }
 
 export async function apiSkipQuizQuestion(attemptId, questionId, signal = null) {
@@ -1797,17 +1861,17 @@ export async function apiSkipQuizQuestion(attemptId, questionId, signal = null) 
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
       body: JSON.stringify({ attemptId, questionId }),
-    });
+    }, 20000);
     return await safeJson(res);
   } catch (err) {
-    if (err?.name === 'AbortError' || signal?.aborted) {
+    if (signal?.aborted) {
       return { aborted: true, success: false };
     }
     return { success: true };
   }
 }
 
-export async function apiFinishQuizAttempt(attemptId, recordedAnswers = []) {
+export async function apiFinishQuizAttempt(attemptId, recordedAnswers = [], options = {}) {
   if (String(attemptId || '').startsWith('ATT-LOCAL-')) {
     let score = 0;
     let correctCount = 0;
@@ -1839,6 +1903,26 @@ export async function apiFinishQuizAttempt(attemptId, recordedAnswers = []) {
     };
   }
 
+  const answers = Array.isArray(recordedAnswers) ? recordedAnswers : [];
+  // Remember the submission first: if the network drops or the student refreshes, it is re-sent
+  // and the quiz is never reopened from this device.
+  savePendingQuizFinish({ attemptId, quizId: options?.quizId || null, answers });
+  markAttemptFinishedLocally(attemptId, options?.quizId || null);
+
+  const delays = [0, 1500, 3000, 5000, 8000];
+  let lastError = 'Network error while finalizing quiz.';
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i]) await new Promise((r) => setTimeout(r, delays[i]));
+    const out = await sendQuizFinishOnce(attemptId, answers);
+    if (out.done) return out.data;
+    lastError = out.error || lastError;
+    if (out.final) break;
+  }
+
+  return { success: false, finalScore: null, pendingSync: true, message: lastError };
+}
+
+async function sendQuizFinishOnce(attemptId, answers) {
   try {
     const res = await fetchWithTimeout(`${API_BASE}/quiz/finish`, {
       method: 'POST',
@@ -1846,15 +1930,119 @@ export async function apiFinishQuizAttempt(attemptId, recordedAnswers = []) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getStudentAuthToken()}`,
       },
-      body: JSON.stringify({ attemptId, answers: Array.isArray(recordedAnswers) ? recordedAnswers : [] }),
-    }, 12000);
+      body: JSON.stringify({ attemptId, answers }),
+    }, 30000);
     const data = await safeJson(res);
-    if (res.ok && data.success) {
-      return data;
+    if (res.ok && data && data.success) {
+      removePendingQuizFinish(attemptId);
+      return { done: true, data };
     }
-  } catch (err) {}
+    // The server answered definitively (not found / locked / bad request): stop resending
+    if (res.status === 400 || res.status === 404 || res.status === 423) {
+      removePendingQuizFinish(attemptId);
+      return { done: false, final: true, error: (data && data.error) || `Server responded ${res.status}` };
+    }
+    return { done: false, error: (data && data.error) || `Server responded ${res.status}` };
+  } catch {
+    return { done: false, error: 'Network error while finalizing quiz.' };
+  }
+}
 
-  return { success: false, finalScore: null, message: 'Network error while finalizing quiz.' };
+// ---- Pending quiz submissions (survive refresh / slow network) ----
+const PENDING_FINISH_KEY = 'bob_pending_quiz_finish_v1';
+const FINISHED_ATTEMPTS_KEY = 'bob_finished_attempts_v1';
+
+function readJsonList(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJsonList(key, list) {
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch {}
+}
+
+function currentStudentKey() {
+  try {
+    const s = getLoggedInStudent();
+    return String(s?.studentId || s?.id || '').trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
+export function savePendingQuizFinish({ attemptId, quizId = null, answers = [] }) {
+  if (!attemptId || String(attemptId).startsWith('ATT-LOCAL-')) return;
+  const list = readJsonList(PENDING_FINISH_KEY).filter((p) => p.attemptId !== attemptId);
+  list.push({ attemptId, quizId, answers, studentKey: currentStudentKey(), savedAt: Date.now() });
+  writeJsonList(PENDING_FINISH_KEY, list.slice(-20));
+}
+
+export function removePendingQuizFinish(attemptId) {
+  writeJsonList(PENDING_FINISH_KEY, readJsonList(PENDING_FINISH_KEY).filter((p) => p.attemptId !== attemptId));
+  clearAttemptAnswersLocal(attemptId);
+}
+
+export function getPendingQuizFinishes() {
+  const me = currentStudentKey();
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+  return readJsonList(PENDING_FINISH_KEY).filter((p) => p && p.attemptId && (!p.studentKey || !me || p.studentKey === me) && (p.savedAt || 0) > weekAgo);
+}
+
+export function markAttemptFinishedLocally(attemptId, quizId = null) {
+  if (!attemptId || String(attemptId).startsWith('ATT-LOCAL-')) return;
+  const list = readJsonList(FINISHED_ATTEMPTS_KEY).filter((p) => p.attemptId !== attemptId);
+  list.push({ attemptId, quizId, studentKey: currentStudentKey(), at: Date.now() });
+  writeJsonList(FINISHED_ATTEMPTS_KEY, list.slice(-50));
+}
+
+export function isAttemptFinishedLocally(attemptId) {
+  if (!attemptId) return false;
+  return readJsonList(FINISHED_ATTEMPTS_KEY).some((p) => p.attemptId === attemptId);
+}
+
+// Re-send every stored submission once (called on load, when back online and before starting a quiz)
+let flushInFlight = null;
+export function apiFlushPendingQuizFinishes() {
+  if (flushInFlight) return flushInFlight;
+  flushInFlight = (async () => {
+    const results = [];
+    if (!hasValidStudentJwt()) return results;
+    for (const p of getPendingQuizFinishes()) {
+      const out = await sendQuizFinishOnce(p.attemptId, Array.isArray(p.answers) ? p.answers : []);
+      results.push({ attemptId: p.attemptId, quizId: p.quizId, ...out });
+    }
+    return results;
+  })().finally(() => {
+    flushInFlight = null;
+  });
+  return flushInFlight;
+}
+
+// ---- Answers given in the current attempt (so a refresh never loses them) ----
+const ATTEMPT_ANSWERS_PREFIX = 'bob_attempt_answers_';
+
+export function saveAttemptAnswersLocal(attemptId, answers) {
+  if (!attemptId || String(attemptId).startsWith('ATT-LOCAL-')) return;
+  try { localStorage.setItem(ATTEMPT_ANSWERS_PREFIX + attemptId, JSON.stringify(answers || [])); } catch {}
+}
+
+export function loadAttemptAnswersLocal(attemptId) {
+  if (!attemptId) return [];
+  try {
+    const v = JSON.parse(localStorage.getItem(ATTEMPT_ANSWERS_PREFIX + attemptId) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+export function clearAttemptAnswersLocal(attemptId) {
+  if (!attemptId) return;
+  try { localStorage.removeItem(ATTEMPT_ANSWERS_PREFIX + attemptId); } catch {}
 }
 
 // Close the live quiz immediately because the student broke the exam rules.
@@ -2916,18 +3104,7 @@ export async function apiUnpairPartner() {
 
 export async function apiRegisterIndividual(formData) {
   try {
-    let res = null;
-    let data = {};
-    try {
-      res = await fetch(`${API_BASE}/auth/register-individual`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
-      data = await safeJson(res);
-    } catch {
-      res = null;
-    }
+    const { res, data } = await postRegistration('/auth/register-individual', formData);
 
     if (res && res.ok && data && data.participant) {
       if (data.token) {
@@ -2943,7 +3120,11 @@ export async function apiRegisterIndividual(formData) {
       return { success: false, error: data.error };
     }
 
-    // Offline / fallback handling
+    if (!res || res.status >= 500) {
+      return { success: false, error: SLOW_REGISTRATION_ERROR };
+    }
+
+    // Static host fallback (no API behind this site)
     const existing = getStoredParticipants() || [];
     const cleanStudentId = (formData.studentId || formData.registrationId || '').trim().toUpperCase();
     if (!cleanStudentId) {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -24,7 +24,17 @@ export default function UnifiedLoginModal({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [slowNetworkHint, setSlowNetworkHint] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowNetworkHint(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowNetworkHint(true), 4000);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   // Student Forgot Password states
   const [resetId, setResetId] = useState('');
@@ -241,7 +251,7 @@ export default function UnifiedLoginModal({
                   className="w-full py-3.5 px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-60 text-white font-heading font-bold text-sm shadow-lg transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>{loading ? 'Signing In...' : 'Login'}</span>
+                  <span>{loading ? (slowNetworkHint ? 'Slow internet — Signing In, please wait...' : 'Signing In...') : 'Login'}</span>
                   {!loading && <ArrowRight className="w-4 h-4" />}
                 </button>
               </form>

@@ -64,6 +64,11 @@ import {
   apiSubmitQuizAnswer, 
   apiSkipQuizQuestion, 
   apiFinishQuizAttempt,
+  apiFlushPendingQuizFinishes,
+  getPendingQuizFinishes,
+  isAttemptFinishedLocally,
+  saveAttemptAnswersLocal,
+  loadAttemptAnswersLocal,
   apiTerminateQuizAttempt,
   apiLockQuizAttempt,
   apiGetQuizAttemptStatus,
@@ -125,6 +130,8 @@ import {
 } from '../utils/soundEffects';
 import mascotSkyImg from '../assets/mascot-sky.jpg';
 import StudentQuizList from './StudentQuizList';
+
+const STUDENT_MENU_CACHE_KEY = 'bob_student_menu_visibility_v1';
 
 export default function StudentPortal({ 
   isOpen, 
@@ -193,14 +200,26 @@ export default function StudentPortal({
   const [dashboardQuizzes, setDashboardQuizzes] = useState([]);
   const [announcedSubjects, setAnnouncedSubjects] = useState([]);
   const [resultsGroupBy, setResultsGroupBy] = useState('quiz'); // 'quiz' | 'week' | 'month'
-  const [studentMenuVisibility, setStudentMenuVisibility] = useState({
-    overview: true,
-    aiPractice: true,
-    team: false,
-    quiz: true,
-    announcements: true,
-    rules: true,
-    admit: true,
+  // Menus come from the Super Admin. Start from the last known settings (saved on this device) so a
+  // refresh never flashes menus the admin turned off; with nothing saved yet, show only the Dashboard
+  // until the server answers.
+  const [studentMenuVisibility, setStudentMenuVisibility] = useState(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem(STUDENT_MENU_CACHE_KEY) || 'null');
+      if (cached && typeof cached === 'object') return { ...cached, overview: true };
+    } catch {}
+    return {
+      overview: true,
+      aiPractice: false,
+      team: false,
+      quiz: false,
+      announcements: false,
+      rules: false,
+      admit: false,
+    };
+  });
+  const [menuVisibilityLoaded, setMenuVisibilityLoaded] = useState(() => {
+    try { return Boolean(localStorage.getItem(STUDENT_MENU_CACHE_KEY)); } catch { return false; }
   });
   const [announcements, setAnnouncements] = useState([]);
   const [notifications, setNotifications] = useState([]);
@@ -220,6 +239,8 @@ export default function StudentPortal({
 
   // Active Quiz Attempt Engine States
   const [activeQuizAttempt, setActiveQuizAttempt] = useState(null);
+  const [isStartingQuiz, setIsStartingQuiz] = useState(false);
+  const [startSlowHint, setStartSlowHint] = useState(false);
   const [currentQIndex, setCurrentQIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState(null);
   const [quizTimeRemaining, setQuizTimeRemaining] = useState(15);
@@ -1091,9 +1112,12 @@ export default function StudentPortal({
   // Periodic background check so when Admin approves, dashboard updates live within seconds
   useEffect(() => {
     if (!isOpen || !currentUser) return;
-    const interval = setInterval(() => {
-      loadStudentDashboardData();
-    }, 10000);
+    let inFlight = false;
+    const interval = setInterval(async () => {
+      if (inFlight || document.hidden || activeQuizAttemptRef.current) return;
+      inFlight = true;
+      try { await loadStudentDashboardData(); } finally { inFlight = false; }
+    }, 20000);
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser)]);
 
@@ -1117,7 +1141,12 @@ export default function StudentPortal({
         quizzesRes?.studentMenuVisibility ||
         compData?.studentMenuVisibility;
       if (nextVis && typeof nextVis === 'object') {
-        setStudentMenuVisibility((prev) => ({ ...prev, ...nextVis, overview: true }));
+        setStudentMenuVisibility((prev) => {
+          const merged = { ...prev, ...nextVis, overview: true };
+          try { localStorage.setItem(STUDENT_MENU_CACHE_KEY, JSON.stringify(merged)); } catch {}
+          return merged;
+        });
+        setMenuVisibilityLoaded(true);
       }
       if (quizzesRes && quizzesRes.success && Array.isArray(quizzesRes.quizzes)) {
         setDashboardQuizzes(quizzesRes.quizzes);
@@ -1218,7 +1247,10 @@ export default function StudentPortal({
   // Live real-time schedule poller so student portal instantly reflects admin changes
   useEffect(() => {
     if (!isOpen || !currentUser) return;
+    let scheduleInFlight = false;
     const pollLiveSchedule = async () => {
+      if (scheduleInFlight || document.hidden) return;
+      scheduleInFlight = true;
       try {
         const res = await apiGetScheduleStatus();
         if (res && res.schedule) {
@@ -1246,10 +1278,12 @@ export default function StudentPortal({
           });
           try { saveStoredSchedule(res.schedule); } catch {}
         }
-      } catch {}
+      } catch {} finally {
+        scheduleInFlight = false;
+      }
     };
     pollLiveSchedule();
-    const interval = setInterval(pollLiveSchedule, 5000);
+    const interval = setInterval(pollLiveSchedule, 15000);
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser)]);
 
@@ -1302,27 +1336,34 @@ export default function StudentPortal({
     }
   };
 
-  // Poll partner data (only when Team menu is enabled) and notifications every 10 seconds when in dashboard
+  // Poll partner data (only when Team menu is enabled) and notifications every 20 seconds when in dashboard
   useEffect(() => {
     if (!isOpen || !currentUser || activeQuizAttempt) return;
 
     if (studentMenuVisibility.team) loadPartnerData();
+    let notifInFlight = false;
     const interval = setInterval(() => {
+      if (document.hidden) return;
       if (studentMenuVisibility.team) loadPartnerData();
+      if (notifInFlight) return;
+      notifInFlight = true;
       apiGetNotifications().then((nList) => {
         if (nList) setNotifications(nList);
-      }).catch(() => {});
-    }, 10000);
+      }).catch(() => {}).finally(() => {
+        notifInFlight = false;
+      });
+    }, 20000);
 
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser), Boolean(activeQuizAttempt), Boolean(studentMenuVisibility.team)]);
 
   // Redirect away from any tab hidden by Super Admin
   useEffect(() => {
+    if (!menuVisibilityLoaded) return;
     if (activeTab !== 'overview' && studentMenuVisibility[activeTab] === false) {
       setActiveTab('overview');
     }
-  }, [activeTab, studentMenuVisibility]);
+  }, [activeTab, studentMenuVisibility, menuVisibilityLoaded]);
 
   // Load practice stats when visiting AI Practice tab (no old static questions loaded)
   useEffect(() => {
@@ -1578,6 +1619,7 @@ export default function StudentPortal({
 
   // Quiz Attempt Engine Handlers
   // Show the exam rules / zero-tolerance warning before the quiz can start
+  const startInFlightRef = useRef(false);
   const [pendingQuizRound, setPendingQuizRound] = useState(1);
   const [pendingQuizId, setPendingQuizId] = useState(null);
   const openQuizRules = (roundNumber = 1, quizId = null) => {
@@ -1597,6 +1639,37 @@ export default function StudentPortal({
   };
 
   const handleStartAttempt = async (roundNumber = 1, quizId = null) => {
+    if (startInFlightRef.current) return; // double tap on a slow connection
+    startInFlightRef.current = true;
+    setIsStartingQuiz(true);
+    setStartSlowHint(false);
+    const slowTimer = setTimeout(() => setStartSlowHint(true), 4000);
+    try {
+      await handleStartAttemptInner(roundNumber, quizId);
+    } finally {
+      clearTimeout(slowTimer);
+      startInFlightRef.current = false;
+      setIsStartingQuiz(false);
+      setStartSlowHint(false);
+    }
+  };
+
+  // Restore answers saved on this device for a resumed attempt and continue after the last one
+  const applyResumedAttempt = (attempt) => {
+    const questions = Array.isArray(attempt.questions) ? attempt.questions : [];
+    const serverIdx = attempt.resumeQuestionIndex != null ? Number(attempt.resumeQuestionIndex) : Number(attempt.submittedCount) || 0;
+    const localAnswers = loadAttemptAnswersLocal(attempt.id).filter((a) => a && questions.some((q) => q.id === a.questionId));
+    const localIds = new Set(localAnswers.map((a) => a.questionId));
+    let idx = Math.max(0, serverIdx);
+    while (idx < questions.length && localIds.has(questions[idx].id)) idx += 1;
+    recordedAnswersRef.current = localAnswers;
+    questions.forEach((q, i) => {
+      if (i < idx) answeredQuestionIdsRef.current.add(`${i}:${q.id}`);
+    });
+    return { idx, allDone: questions.length > 0 && idx >= questions.length };
+  };
+
+  const handleStartAttemptInner = async (roundNumber = 1, quizId = null) => {
     fullscreenSeenRef.current = false;
     proctorTamperedRef.current = false;
     setQuizError('');
@@ -1745,12 +1818,39 @@ export default function StudentPortal({
       return true;
     };
 
+    // A finished quiz whose submission has not reached the server yet must never reopen
+    const pendingForQuiz = () => getPendingQuizFinishes().filter((p) => !effectiveQuizId || !p.quizId || p.quizId === effectiveQuizId);
+    if (pendingForQuiz().length > 0) {
+      await apiFlushPendingQuizFinishes();
+      if (pendingForQuiz().length > 0) {
+        setQuizError('You have already attempted this quiz. Your answers are saved on this device and are still being submitted — please keep this page open and check your internet connection.');
+        exitFullScreen();
+        return;
+      }
+    }
+
     try {
       const res = await apiStartQuizAttempt(roundNumber, quizId);
+      if (res && res.success && res.attempt && isAttemptFinishedLocally(res.attempt.id)) {
+        // The server still shows this attempt open (its copy is behind): re-send our submission, never resume
+        apiFlushPendingQuizFinishes().then(() => loadStudentDashboardData()).catch(() => {});
+        setQuizError('You have already attempted this quiz. Your result is being saved; you cannot attempt it again without administrator permission.');
+        exitFullScreen();
+        return;
+      }
       if (res && res.success && res.attempt && Array.isArray(res.attempt.questions) && res.attempt.questions.length > 0) {
+        // Resuming an unfinished attempt continues after the last answer given (server or this device)
+        const { idx: resumeIdx, allDone } = applyResumedAttempt(res.attempt);
+        activeQuizAttemptRef.current = res.attempt;
         setActiveQuizAttempt(res.attempt);
-        // Resuming an unfinished attempt continues at the first unanswered question
-        const resumeIdx = res.attempt.resumeQuestionIndex != null ? Number(res.attempt.resumeQuestionIndex) : Number(res.attempt.submittedCount) || 0;
+        if (allDone) {
+          // Every question was already answered before the refresh: just submit
+          setCurrentQIndex(res.attempt.questions.length - 1);
+          quizEndingRef.current = true;
+          await exitFullScreen();
+          await handleFinishAttempt(false);
+          return;
+        }
         setCurrentQIndex(Math.min(resumeIdx, res.attempt.questions.length - 1));
         setSelectedOption(null);
         setQuizTimeRemaining(res.attempt.timeLimitSeconds || 15);
@@ -1760,6 +1860,7 @@ export default function StudentPortal({
       }
       if (res && !res.success) {
         setQuizError(res.error || 'Unable to start tournament quiz. Please contact administrator.');
+        exitFullScreen();
         checkRetakeStatus(roundNumber);
         return;
       }
@@ -1767,6 +1868,11 @@ export default function StudentPortal({
     } catch {
       startLocalQuiz();
     }
+  };
+
+  const persistRecordedAnswers = () => {
+    const att = activeQuizAttemptRef.current || activeQuizAttempt;
+    if (att && att.id) saveAttemptAnswersLocal(att.id, recordedAnswersRef.current || []);
   };
 
   const enqueueQuizSubmission = (taskFn) => {
@@ -1809,6 +1915,7 @@ export default function StudentPortal({
             ...recordedAnswersRef.current,
             { questionId: pending.questionId, selectedOptionIndex: null, isSkipped: true },
           ];
+          persistRecordedAnswers();
         }
         skippedCountRef.current += 1;
         setSkippedAnswersCount((prev) => prev + 1);
@@ -1818,6 +1925,7 @@ export default function StudentPortal({
             ...recordedAnswersRef.current,
             { questionId: pending.questionId, selectedOptionIndex: pending.chosenOption, isSkipped: false },
           ];
+          persistRecordedAnswers();
         }
       }
     }
@@ -1860,6 +1968,7 @@ export default function StudentPortal({
         ...recordedAnswersRef.current,
         { questionId, selectedOptionIndex: chosenOption, isSkipped: false },
       ];
+      persistRecordedAnswers();
     }
 
     // Proctoring state at the moment the answer was given (not when the request leaves)
@@ -1943,6 +2052,7 @@ export default function StudentPortal({
         ...recordedAnswersRef.current,
         { questionId, selectedOptionIndex: null, isSkipped: true },
       ];
+      persistRecordedAnswers();
     }
 
     skippedCountRef.current += 1;
@@ -2038,8 +2148,9 @@ export default function StudentPortal({
     try {
       const res = termination
         ? await apiTerminateQuizAttempt(attemptSnapshot.id, termination.reason, termination.infractionType)
-        : await apiFinishQuizAttempt(attemptSnapshot.id, answersSnapshot);
-      const meta = buildSummaryMeta(res);
+        : await apiFinishQuizAttempt(attemptSnapshot.id, answersSnapshot, { quizId: attemptSnapshot.quizId || currentQuizId || null });
+      const isPendingSync = Boolean(res && res.pendingSync);
+      const meta = buildSummaryMeta(isPendingSync ? null : res);
       const earnedScore = (res && typeof res.finalScore === 'number')
         ? res.finalScore
         : localScoreRef.current;
@@ -2077,6 +2188,8 @@ export default function StudentPortal({
         quizId: attemptSnapshot.quizId || currentQuizId || null,
         quizTitle: attemptSnapshot.quizTitle || null,
         transcriptSerial: `BOB-TR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
+        attemptId: attemptSnapshot.id,
+        pendingSync: isPendingSync,
       };
 
       if (historyKey) {
@@ -2089,6 +2202,9 @@ export default function StudentPortal({
       setIsFinalizingQuiz(false);
       setQuizResultSummary(summary);
       setSelectedAttemptForView(summary);
+      if (isPendingSync) {
+        setQuizError('Internet is slow: your answers are saved on this device and will be submitted automatically. Your official score will appear once they reach the server. Do not close this page.');
+      }
 
       if (currentUser?.studentId) {
         localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(summary));
@@ -2167,6 +2283,56 @@ export default function StudentPortal({
       checkRetakeStatus(attemptSnapshot?.roundNumber || 1);
     }
   };
+
+  // Re-send any quiz submission stuck on a slow network (on open, every 20 s while pending, and when back online)
+  useEffect(() => {
+    if (!isOpen || !currentUser) return;
+    let stopped = false;
+    const flush = async () => {
+      if (stopped || getPendingQuizFinishes().length === 0) return;
+      const results = await apiFlushPendingQuizFinishes();
+      const delivered = (results || []).filter((r) => r.done && r.data);
+      if (stopped || delivered.length === 0) return;
+      const byAttempt = new Map(delivered.map((r) => [r.attemptId, r.data]));
+      const fix = (sum) => {
+        if (!sum || !sum.pendingSync || !byAttempt.has(sum.attemptId)) return sum;
+        const d = byAttempt.get(sum.attemptId);
+        const total = sum.totalQuestions || d.totalQuestions || 1;
+        return {
+          ...sum,
+          pendingSync: false,
+          score: typeof d.finalScore === 'number' ? d.finalScore : sum.score,
+          correctCount: typeof d.correctCount === 'number' ? d.correctCount : sum.correctCount,
+          incorrectCount: typeof d.incorrectCount === 'number' ? d.incorrectCount : sum.incorrectCount,
+          skippedCount: typeof d.skippedCount === 'number' ? d.skippedCount : sum.skippedCount,
+          percentage: typeof d.correctCount === 'number' ? Math.round((d.correctCount / total) * 100) : sum.percentage,
+        };
+      };
+      setQuizResultSummary((prev) => fix(prev));
+      setSelectedAttemptForView((prev) => fix(prev));
+      if (currentUser?.studentId) {
+        const historyKey = `bob_student_history_${currentUser.studentId}`;
+        try {
+          const h = JSON.parse(localStorage.getItem(historyKey) || '[]');
+          if (Array.isArray(h)) localStorage.setItem(historyKey, JSON.stringify(h.map(fix)));
+        } catch {}
+        try {
+          const last = JSON.parse(localStorage.getItem(`bob_student_results_${currentUser.studentId}`) || 'null');
+          if (last) localStorage.setItem(`bob_student_results_${currentUser.studentId}`, JSON.stringify(fix(last)));
+        } catch {}
+      }
+      setQuizError('');
+      loadStudentDashboardData();
+    };
+    flush();
+    const interval = setInterval(flush, 20000);
+    window.addEventListener('online', flush);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      window.removeEventListener('online', flush);
+    };
+  }, [isOpen, Boolean(currentUser)]);
 
   const handleAutoFinishAttempt = (disqualified = true) => {
     handleFinishAttempt(disqualified);
@@ -4077,6 +4243,20 @@ export default function StudentPortal({
                   </div>
                 )}
 
+                {isStartingQuiz && !activeQuizAttempt && (
+                  <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm">
+                    <div className="p-8 rounded-2xl bg-white text-center space-y-3 max-w-sm mx-4 shadow-2xl">
+                      <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <h3 className="font-heading font-black text-base text-slate-900">Starting your quiz...</h3>
+                      <p className="text-xs text-slate-500">
+                        {startSlowHint
+                          ? 'Your internet is slow. Please wait — do not press Start again or refresh. Your timer starts only when the first question appears.'
+                          : 'Loading your questions securely.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {/* ACTIVE QUIZ QUESTION CARD — FULL-WINDOW LOCKDOWN MODE */}
                 {activeQuizAttempt && (
                   <div className="fixed inset-0 z-[75] h-[100dvh] flex flex-col bg-slate-950 overflow-y-auto select-none">
@@ -4468,6 +4648,7 @@ export default function StudentPortal({
                     </h3>
                     <p className="text-xs text-slate-500">
                       You have exited full-screen exam mode. Your answers are being verified and scored.
+                      On a slow connection this can take up to a minute — please do not refresh or close this page.
                     </p>
                   </div>
                 )}
@@ -4475,7 +4656,7 @@ export default function StudentPortal({
                 {/* ANNOUNCEMENTS + ALL QUIZZES: immediately shown on login */}
                 {!activeQuizAttempt && !activeDisplayResult && !isFinalizingQuiz && (
                   <div className="space-y-4">
-                    {announcements && announcements.length > 0 && (
+                    {studentMenuVisibility.announcements !== false && announcements && announcements.length > 0 && (
                       <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5 text-slate-900">
                         <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                           <div className="flex items-center gap-2">

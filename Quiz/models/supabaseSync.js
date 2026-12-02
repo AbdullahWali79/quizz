@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 
 // SECURITY INVARIANT:
 // The server MUST authenticate with SUPABASE_SERVICE_ROLE_KEY (never an anon/publishable VITE_ key).
@@ -49,6 +50,32 @@ export function getSupabaseConfigStatus() {
   };
 }
 
+const SUPABASE_FETCH_TIMEOUT_MS = 15000;
+
+function timedSupabaseFetch(input, init = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Supabase request timed out after ${SUPABASE_FETCH_TIMEOUT_MS}ms`));
+  }, SUPABASE_FETCH_TIMEOUT_MS);
+
+  const parentSignal = init?.signal;
+  const onParentAbort = () => controller.abort(parentSignal?.reason);
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  });
+}
+
 export function getSupabaseServerClient() {
   if (supabaseClient) return supabaseClient;
   const supabaseUrl = readSupabaseUrl();
@@ -62,7 +89,8 @@ export function getSupabaseServerClient() {
   }
   try {
     supabaseClient = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false }
+      auth: { persistSession: false },
+      global: { fetch: timedSupabaseFetch },
     });
   } catch (err) {
     console.warn('⚠️ Supabase server client init failed:', err.message);
@@ -647,50 +675,56 @@ export async function getQuestionBankFromSupabase() {
 }
 
 /**
- * Load the latest application database snapshot from Supabase
+ * Load the latest application database snapshot from Supabase.
+ * Accepts optional prefetched values to avoid duplicate competition_settings queries during refresh.
  */
-export async function loadDbFromSupabase() {
+export async function loadDbFromSupabase(prefetched = null) {
   const client = getSupabaseServerClient();
   if (!client) return null;
 
   try {
-    const [{ data, error }, { data: schedData }, { data: subAdminsData }, { data: adminCredsData }, { data: subjectsData }, { data: quizzesData }, { data: questionBankData }] = await Promise.all([
+    const p = prefetched && typeof prefetched === 'object' ? prefetched : {};
+    const [
+      snapRes,
+      schedRes,
+      subAdminsRes,
+      adminCredsRes,
+      subjectsRes,
+      quizzesRes,
+      questionBankRes,
+    ] = await Promise.all([
       client
         .from('app_state_backup')
         .select('data')
         .eq('key', 'latest_full_snapshot')
         .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'schedule')
-        .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'sub_admins')
-        .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'admin_credentials')
-        .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'subjects')
-        .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'quizzes')
-        .maybeSingle(),
-      client
-        .from('competition_settings')
-        .select('value')
-        .eq('key', 'question_bank')
-        .maybeSingle(),
+      p.schedule !== undefined
+        ? Promise.resolve({ data: { value: p.schedule } })
+        : client.from('competition_settings').select('value').eq('key', 'schedule').maybeSingle(),
+      p.subAdmins !== undefined
+        ? Promise.resolve({ data: { value: { list: p.subAdmins } } })
+        : client.from('competition_settings').select('value').eq('key', 'sub_admins').maybeSingle(),
+      p.adminCreds !== undefined
+        ? Promise.resolve({ data: { value: p.adminCreds } })
+        : client.from('competition_settings').select('value').eq('key', 'admin_credentials').maybeSingle(),
+      p.subjects !== undefined
+        ? Promise.resolve({ data: { value: { list: p.subjects } } })
+        : client.from('competition_settings').select('value').eq('key', 'subjects').maybeSingle(),
+      p.quizzes !== undefined
+        ? Promise.resolve({ data: { value: { list: p.quizzes } } })
+        : client.from('competition_settings').select('value').eq('key', 'quizzes').maybeSingle(),
+      p.questionBank !== undefined
+        ? Promise.resolve({ data: { value: p.questionBank } })
+        : client.from('competition_settings').select('value').eq('key', 'question_bank').maybeSingle(),
     ]);
+
+    const { data, error } = snapRes;
+    const schedData = schedRes?.data;
+    const subAdminsData = subAdminsRes?.data;
+    const adminCredsData = adminCredsRes?.data;
+    const subjectsData = subjectsRes?.data;
+    const quizzesData = quizzesRes?.data;
+    const questionBankData = questionBankRes?.data;
 
     if (!error && data && data.data && typeof data.data === 'object') {
       const restored = data.data;
@@ -808,5 +842,115 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
     }
   } catch (err) {
     // Silent fail in background so requests aren't blocked
+  }
+}
+
+// ====================================================================
+// PER-ATTEMPT ROWS
+// The full snapshot is last-write-wins across serverless instances, so when many students are
+// answering at once one instance can overwrite another student's finished attempt with a stale
+// "in_progress" copy (the student then gets the quiz again after a refresh) or drop answers.
+// Each quiz attempt is therefore also stored in its own app_state_backup row ("att_<hash>").
+// Only that attempt's own requests write the row, and every write carries rowUpdatedAt, so the
+// newest copy of an attempt always wins when rows are merged back into the in-memory DB.
+// ====================================================================
+const ATTEMPT_ROW_PREFIX = 'att_';
+
+export function attemptRowKey(attemptId) {
+  const hash = crypto.createHash('sha1').update(String(attemptId || '')).digest('hex').slice(0, 40);
+  return `${ATTEMPT_ROW_PREFIX}${hash}`;
+}
+
+// Question text is rebuilt from the bank on resume, so rows stay small
+export function toAttemptRowData(attempt) {
+  if (!attempt || typeof attempt !== 'object') return null;
+  const { allocatedQuestions, ...rest } = attempt;
+  if (!Array.isArray(rest.allocatedQuestionIds) && Array.isArray(allocatedQuestions)) {
+    rest.allocatedQuestionIds = allocatedQuestions.map((q) => q && q.id).filter(Boolean);
+  }
+  return rest;
+}
+
+export async function upsertAttemptRows(attempts = []) {
+  const client = getSupabaseServerClient();
+  const list = (Array.isArray(attempts) ? attempts : [attempts]).filter((a) => a && a.id);
+  if (!client || list.length === 0) return false;
+  const nowIso = new Date().toISOString();
+  const rows = list.map((a) => ({
+    key: attemptRowKey(a.id),
+    data: toAttemptRowData(a),
+    updated_at: nowIso,
+  }));
+  try {
+    const { error } = await client.from('app_state_backup').upsert(rows, { onConflict: 'key' });
+    if (error) {
+      console.warn('⚠️ Attempt row upsert warning:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('⚠️ Attempt row upsert failed:', err.message);
+    return false;
+  }
+}
+
+// Rows changed after sinceIso (all rows when sinceIso is empty). Returns null on failure.
+export async function loadAttemptRows(sinceIso = null) {
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+  try {
+    const out = [];
+    const pageSize = 500;
+    for (let from = 0; from < 20000; from += pageSize) {
+      let query = client
+        .from('app_state_backup')
+        .select('data, updated_at')
+        .like('key', `${ATTEMPT_ROW_PREFIX}%`)
+        .order('updated_at', { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (sinceIso) query = query.gt('updated_at', sinceIso);
+      const { data, error } = await query;
+      if (error) return out.length ? out : null;
+      for (const row of data || []) {
+        if (row && row.data && row.data.id) out.push({ attempt: row.data, updatedAt: row.updated_at });
+      }
+      if (!data || data.length < pageSize) break;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadAttemptRowById(attemptId) {
+  const client = getSupabaseServerClient();
+  if (!client || !attemptId) return null;
+  try {
+    const { data, error } = await client
+      .from('app_state_backup')
+      .select('data')
+      .eq('key', attemptRowKey(attemptId))
+      .maybeSingle();
+    if (error || !data || !data.data) return null;
+    return data.data;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadAttemptRowsForStudent(studentId) {
+  const client = getSupabaseServerClient();
+  const sid = String(studentId || '').trim();
+  if (!client || !sid) return null;
+  try {
+    const { data, error } = await client
+      .from('app_state_backup')
+      .select('data')
+      .like('key', `${ATTEMPT_ROW_PREFIX}%`)
+      .eq('data->>studentId', sid);
+    if (error) return null;
+    return (data || []).map((r) => r && r.data).filter((a) => a && a.id);
+  } catch {
+    return null;
   }
 }
