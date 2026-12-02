@@ -241,10 +241,12 @@ export async function getSnapshotUpdatedAt() {
       .select('updated_at')
       .eq('key', 'latest_full_snapshot')
       .maybeSingle();
-    if (error || !data || !data.updated_at) return null;
+    // undefined = the request failed (slow network/timeout); null = there is no snapshot yet
+    if (error) return undefined;
+    if (!data || !data.updated_at) return null;
     return new Date(data.updated_at).getTime() || null;
   } catch {
-    return null;
+    return undefined;
   }
 }
 

@@ -423,7 +423,7 @@ async function doRefreshFromSupabase() {
       getStudentMenuVisibilityFromSupabase(),
     ]);
     const anyCloudSuccess =
-      remoteAt !== null ||
+      (remoteAt !== null && remoteAt !== undefined) ||
       cloudParticipants !== null ||
       cloudSubAdmins !== null ||
       cloudAdminCreds !== null ||
@@ -496,7 +496,14 @@ async function doRefreshFromSupabase() {
     try {
       await refreshAttemptRows(db, { reapplyCache: snapshotReplaced });
     } catch {}
-    if (anyCloudSuccess) {
+    // Hydrated = this instance holds the real cloud data, not the bundled seed file. A cold instance
+    // whose snapshot request timed out (slow Supabase link) must not answer with seed data or write it back.
+    const snapshotKnown =
+      snapshotReplaced ||
+      remoteAt === null ||               // no snapshot exists yet (fresh project)
+      lastSnapshotSeenAt > 0 ||          // loaded earlier
+      (typeof remoteAt === 'number' && remoteAt <= lastLocalWriteAt);
+    if (anyCloudSuccess && snapshotKnown) {
       hasHydratedFromSupabase = true;
     }
   } catch (err) {
@@ -558,9 +565,24 @@ app.use(async (req, res, next) => {
         // Keep active quiz answer submissions responsive by refreshing in the background when warm
         refreshFromSupabase();
       } else if (isAuthoritativeWrite || !hasHydratedFromSupabase) {
-        await refreshFromSupabase({ force: !hasHydratedFromSupabase || isAuthoritativeWrite });
+        await refreshFromSupabase({
+          force: !hasHydratedFromSupabase || isAuthoritativeWrite,
+          timeoutMs: hasHydratedFromSupabase ? SUPABASE_REFRESH_WAIT_MS : 20000,
+        });
       } else {
         await refreshFromSupabase();
+      }
+      if (getSupabaseServerClient() && !hasHydratedFromSupabase) {
+        // One more forced attempt (the first may have timed out on a slow link)
+        await refreshFromSupabase({ force: true, timeoutMs: 6000 });
+      }
+      if (getSupabaseServerClient() && !hasHydratedFromSupabase) {
+        res.set('Retry-After', '2');
+        return res.status(503).json({
+          error: 'The server is still loading the latest data (slow connection to the database). Please retry in a few seconds.',
+          retryable: true,
+          syncing: true,
+        });
       }
     } catch {}
   }
@@ -2130,6 +2152,12 @@ async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false
   if (getSupabaseServerClient() && !hasHydratedFromSupabase) {
     await refreshFromSupabase({ force: true });
   }
+  if (getSupabaseServerClient() && !hasHydratedFromSupabase) {
+    // Still holding seed data: keep the change in memory only, never overwrite the cloud snapshot with it
+    console.warn('⚠️ Skipping cloud snapshot write: instance has not loaded the cloud data yet.');
+    cachedDB = data;
+    return;
+  }
   const dirtyAttempts = collectDirtyAttempts(data);
   writeDB(data, { skipCloudSync: true });
   const updatedAtIso = new Date(lastLocalWriteAt).toISOString();
@@ -2304,6 +2332,10 @@ function requireAdmin(req, res, next) {
       if (Array.isArray(cloudSubs)) {
         db.subAdmins = cloudSubs;
         sub = cloudSubs.find((x) => x.id === req.user.subAdminId);
+      } else {
+        // Could not reach the database (slow link): ask the browser to retry, never answer "removed"
+        res.set('Retry-After', '2');
+        return res.status(503).json({ error: 'Could not verify your account right now (slow connection). Please retry.', retryable: true });
       }
     }
     if (!sub || sub.isActive === false) {
@@ -4526,7 +4558,13 @@ app.get('/api/participants', async (req, res) => {
               if (Array.isArray(cloudSubs)) {
                 db.subAdmins = cloudSubs;
                 sub = cloudSubs.find((x) => x.id === decoded.subAdminId);
+              } else {
+                res.set('Retry-After', '2');
+                return res.status(503).json({ error: 'Could not verify your account right now (slow connection). Please retry.', retryable: true });
               }
+            }
+            if (!sub || sub.isActive === false) {
+              return res.status(403).json({ error: 'Your sub-admin account has been disabled or removed.', accountDisabled: true });
             }
             if (sub && sub.isActive !== false && sanitizePermissions(sub.permissions).includes('manage_students')) {
               hasAdminAccess = true;

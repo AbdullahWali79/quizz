@@ -95,6 +95,8 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
   const canManageStudents = adminCan('manage_students');
   const canApprove = adminCan('approve_registrations');
   const [loading, setLoading] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [loadWarning, setLoadWarning] = useState('');
   const [search, setSearch] = useState(highlightSearch || '');
   const [statusFilter, setStatusFilter] = useState('All');
   const [deptFilter, setDeptFilter] = useState(() =>
@@ -202,6 +204,16 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
     try {
       // Always fetch full candidate list to calculate authoritative global stats
       const allData = await apiGetRegistrations({ status: 'All' });
+      if (!Array.isArray(allData)) {
+        // Slow/failed network: keep what is on screen instead of showing a false 0
+        setLoadWarning(hasLoadedOnce
+          ? 'Could not refresh (slow internet). Showing the last loaded list — it will retry automatically.'
+          : 'Still loading registrations — the internet or server is slow. Retrying...');
+        if (!hasLoadedOnce) setTimeout(() => fetchRegistrations(true), 4000);
+        return;
+      }
+      setLoadWarning('');
+      setHasLoadedOnce(true);
       let allUnique = [];
       if (Array.isArray(allData)) {
         const seenAll = new Set();
@@ -697,6 +709,9 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'} mt-0.5`}>
                   Review, approve, reject, or request corrections for student individual competition enrollments.
                 </p>
+                {loadWarning && (
+                  <p className="mt-1.5 text-xs font-semibold text-amber-600">{loadWarning}</p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -755,7 +770,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <span className="text-[10px] font-heading font-semibold text-slate-400 uppercase tracking-wider">Total</span>
-                <div className="text-xl font-heading font-black text-blue-400 mt-0.5">{stats.total}</div>
+                <div className="text-xl font-heading font-black text-blue-400 mt-0.5">{hasLoadedOnce ? stats.total : '…'}</div>
               </button>
               <button
                 type="button"
@@ -767,7 +782,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <span className="text-[10px] font-heading font-semibold text-emerald-400 uppercase tracking-wider">Approved</span>
-                <div className="text-xl font-heading font-black text-emerald-400 mt-0.5">{stats.approved}</div>
+                <div className="text-xl font-heading font-black text-emerald-400 mt-0.5">{hasLoadedOnce ? stats.approved : '…'}</div>
               </button>
               <button
                 type="button"
@@ -779,7 +794,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <span className="text-[10px] font-heading font-semibold text-amber-400 uppercase tracking-wider">Pending (Action)</span>
-                <div className="text-xl font-heading font-black text-amber-400 mt-0.5">{stats.pending}</div>
+                <div className="text-xl font-heading font-black text-amber-400 mt-0.5">{hasLoadedOnce ? stats.pending : '…'}</div>
               </button>
               <button
                 type="button"
@@ -791,7 +806,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <span className="text-[10px] font-heading font-semibold text-rose-400 uppercase tracking-wider">Rejected</span>
-                <div className="text-xl font-heading font-black text-rose-400 mt-0.5">{stats.rejected}</div>
+                <div className="text-xl font-heading font-black text-rose-400 mt-0.5">{hasLoadedOnce ? stats.rejected : '…'}</div>
               </button>
               <button
                 type="button"
@@ -803,7 +818,7 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                 }`}
               >
                 <span className="text-[10px] font-heading font-semibold text-purple-400 uppercase tracking-wider">Corrections</span>
-                <div className="text-xl font-heading font-black text-purple-400 mt-0.5">{stats.corrections}</div>
+                <div className="text-xl font-heading font-black text-purple-400 mt-0.5">{hasLoadedOnce ? stats.corrections : '…'}</div>
               </button>
             </div>
           </div>
@@ -946,7 +961,9 @@ export default function RegistrationManager({ isDark, highlightSearch = '' }) {
                   {registrations.length === 0 ? (
                     <tr>
                       <td colSpan={(canManageStudents || canApprove) ? 7 : 6} className="p-8 text-center text-slate-500">
-                        No student registrations match current filter criteria.
+                        {!hasLoadedOnce
+                          ? (loadWarning || 'Loading registrations...')
+                          : 'No student registrations match current filter criteria.'}
                       </td>
                     </tr>
                   ) : (

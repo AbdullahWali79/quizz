@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Navbar from './components/Navbar';
+import NetworkStatusBanner from './components/NetworkStatusBanner';
 import Hero from './components/Hero';
 import CountdownTimer from './components/CountdownTimer';
 import About from './components/About';
@@ -277,6 +278,8 @@ export default function App() {
       theme === 'light' ? 'bg-[#f8fafc] text-slate-900' : 'bg-[#080d1a] text-slate-100'
     }`}>
       
+      <NetworkStatusBanner />
+
       {/* Navigation Bar with Single Unified Login Button */}
       <Navbar 
         onOpenRegister={handleOpenRegister} 

@@ -382,6 +382,9 @@ export default function AdminPanel({
   const [pendingRegistrationsCount, setPendingRegistrationsCount] = useState(0);
   const [recentRegistrationToast, setRecentRegistrationToast] = useState(null);
   const [showRegNotifDropdown, setShowRegNotifDropdown] = useState(false);
+  const [approvingIds, setApprovingIds] = useState({}); // notif key -> 'working' | 'done'
+  const [approvalPopup, setApprovalPopup] = useState(null);
+  const approvalPopupTimerRef = useRef(null);
   const seenRegNotifIdsRef = useRef(new Set());
   const canApproveRegistrations = isSuperAdmin || can('approve_registrations');
   const canViewRegistrations = isSuperAdmin || can('approve_registrations') || can('manage_students');
@@ -521,12 +524,32 @@ export default function AdminPanel({
     } catch {}
   };
 
+  const showApprovalPopup = (popup) => {
+    setApprovalPopup({ ...popup, key: Date.now() });
+    clearTimeout(approvalPopupTimerRef.current);
+    approvalPopupTimerRef.current = setTimeout(() => setApprovalPopup(null), popup.type === 'error' ? 7000 : 4500);
+  };
+
   const handleApproveFromNotification = async (notif) => {
     if (!notif || !canApproveRegistrations) return;
     const targetId = notif.participantId || notif.studentId || notif.email || notif.fullName;
     const sName = notif.fullName || targetId;
+    const itemKey = notif.id || notif.studentId;
+    if (approvingIds[itemKey]) return; // already in progress (double click on a slow link)
+    setApprovingIds((prev) => ({ ...prev, [itemKey]: 'working' }));
     try {
-      await apiUpdateRegistrationStatus(targetId, 'Approved', 'Approved by admin via registration notification');
+      const result = await apiUpdateRegistrationStatus(targetId, 'Approved', 'Approved by admin via registration notification');
+      if (!result || !result.success) {
+        throw new Error(result?.error || 'The server did not confirm the approval.');
+      }
+      // Show "Approved" on the card for a moment before it leaves the list
+      setApprovingIds((prev) => ({ ...prev, [itemKey]: 'done' }));
+      showApprovalPopup({
+        type: 'success',
+        title: `${sName} approved`,
+        text: `${notif.studentId ? notif.studentId + ' • ' : ''}The student can now log in and take assigned quizzes.`,
+      });
+      await new Promise((r) => setTimeout(r, 900));
       await apiDismissRegistrationNotification(notif.id, false, notif.studentId).catch(() => {});
       setRecentRegistrationToast((prev) =>
         prev && (prev.id === notif.id || prev.studentId === notif.studentId) ? null : prev
@@ -539,12 +562,23 @@ export default function AdminPanel({
         )
       );
       setPendingRegistrationsCount((c) => Math.max(0, c - 1));
-      setSaveAlert({ type: 'success', text: `Approved student registration for ${sName}!` });
-      setTimeout(() => setSaveAlert(false), 3500);
+      setApprovingIds((prev) => {
+        const next = { ...prev };
+        delete next[itemKey];
+        return next;
+      });
       await refreshParticipantsList();
     } catch (err) {
-      setSaveAlert({ type: 'error', text: err.message || 'Failed to approve candidate.' });
-      setTimeout(() => setSaveAlert(false), 3500);
+      setApprovingIds((prev) => {
+        const next = { ...prev };
+        delete next[itemKey];
+        return next;
+      });
+      showApprovalPopup({
+        type: 'error',
+        title: `Could not approve ${sName}`,
+        text: `${err.message || 'Failed to approve candidate.'} Nothing was changed — please try again.`,
+      });
     }
   };
 
@@ -926,7 +960,7 @@ export default function AdminPanel({
 
       // Central server sync for Competition Subjects & Settings
       apiGetCompetition().then((comp) => {
-        if (comp && Array.isArray(comp.subjects)) {
+        if (comp && !comp.fromCache && Array.isArray(comp.subjects)) {
           setSubjects(comp.subjects);
           saveStoredSubjects(comp.subjects);
         }
@@ -2442,13 +2476,28 @@ export default function AdminPanel({
   );
 
   const effectivePendingCount = useMemo(() => {
-    const fromParticipants = uniqueParticipants.filter((p) => {
+    const statusOf = (p) => {
       const isApp = p.registrationStatus === 'Approved' || p.status === 'Verified' || p.status === 'Approved';
-      const st = isApp ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
-      return st === 'Pending';
+      return isApp ? 'Approved' : (p.registrationStatus || p.status || 'Pending');
+    };
+    const fromParticipants = uniqueParticipants.filter((p) => statusOf(p) === 'Pending').length;
+    if (uniqueParticipants.length === 0) {
+      // Candidate list not loaded yet: fall back to the notification counters
+      return Math.max(pendingRegistrationsCount, pendingRegNotifications.length);
+    }
+    // Stale notifications (student already approved/rejected or not in this admin's scope) must not count
+    const byKey = new Map();
+    for (const p of uniqueParticipants) {
+      for (const k of [p.id, p.studentId]) {
+        if (k) byKey.set(String(k).trim().toLowerCase(), p);
+      }
+    }
+    const notifStillPending = pendingRegNotifications.filter((n) => {
+      const p = byKey.get(String(n.participantId || '').trim().toLowerCase()) || byKey.get(String(n.studentId || '').trim().toLowerCase());
+      return p && statusOf(p) === 'Pending';
     }).length;
-    return Math.max(fromParticipants, pendingRegistrationsCount, pendingRegNotifications.length);
-  }, [uniqueParticipants, pendingRegistrationsCount, pendingRegNotifications.length]);
+    return Math.max(fromParticipants, notifStillPending);
+  }, [uniqueParticipants, pendingRegistrationsCount, pendingRegNotifications]);
 
   // Nav items configuration (clean single-line labels, grouped by domain)
   const navTabs = [
@@ -2651,6 +2700,37 @@ export default function AdminPanel({
      ========================================================================= */
   return (
     <div className={`fixed inset-0 z-50 flex flex-col h-screen w-screen overflow-hidden font-sans transition-colors duration-300 ${containerTheme}`}>
+      {/* Approval result popup: floats above the header and the notifications dropdown */}
+      {approvalPopup && (
+        <div
+          key={approvalPopup.key}
+          role="status"
+          aria-live="polite"
+          className={`fixed top-20 right-4 z-[120] w-[min(92vw,360px)] p-4 rounded-2xl border shadow-2xl animate-fadeIn flex items-start gap-3 ${
+            approvalPopup.type === 'error'
+              ? 'bg-rose-50 border-rose-300 text-rose-800'
+              : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+          }`}
+        >
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+            approvalPopup.type === 'error' ? 'bg-rose-500 text-white' : 'bg-emerald-600 text-white'
+          }`}>
+            {approvalPopup.type === 'error' ? <AlertCircle className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <strong className="block text-sm font-heading font-black">{approvalPopup.title}</strong>
+            <span className="block text-xs mt-0.5 leading-relaxed">{approvalPopup.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setApprovalPopup(null)}
+            className="p-1 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       
       {/* 1. TOP GLOBAL NAVIGATION BAR */}
       <header className={`h-16 border-b px-4 sm:px-6 flex items-center justify-between shrink-0 z-30 transition-colors ${headerTheme}`}>
@@ -2827,15 +2907,28 @@ export default function AdminPanel({
                           </div>
 
                           <div className="flex items-center gap-2 pt-1">
-                            {canApproveRegistrations && (
-                              <button
-                                type="button"
-                                onClick={() => handleApproveFromNotification(notif)}
-                                className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-[11px] transition cursor-pointer"
-                              >
-                                ✓ Approve
-                              </button>
-                            )}
+                            {canApproveRegistrations && (() => {
+                              const st = approvingIds[notif.id || notif.studentId];
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(st)}
+                                  onClick={() => handleApproveFromNotification(notif)}
+                                  className={`flex-1 px-2.5 py-1.5 rounded-lg text-white font-heading font-black text-[11px] transition flex items-center justify-center gap-1.5 ${
+                                    st === 'done'
+                                      ? 'bg-emerald-700 cursor-default'
+                                      : st === 'working'
+                                        ? 'bg-emerald-500/80 cursor-wait'
+                                        : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer'
+                                  }`}
+                                >
+                                  {st === 'working' && (
+                                    <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  )}
+                                  {st === 'done' ? '✓ Approved' : st === 'working' ? 'Approving...' : '✓ Approve'}
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => {

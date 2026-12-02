@@ -235,30 +235,49 @@ async function safeJson(res) {
 }
 
 // Resilient fetch for slow/unstable connections: generous bounded timeout + automatic retries
+// Tell the UI how the connection is doing (App shows a small banner)
+function emitNetworkStatus(state) {
+  try { window.dispatchEvent(new CustomEvent('bob_network_status', { detail: { state, at: Date.now() } })); } catch {}
+}
+
 async function fetchWithTimeoutAndRetry(url, options = {}, { timeoutMs = 50000, retries = 2 } = {}) {
   let lastRes = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const slowTimer = setTimeout(() => emitNetworkStatus('slow'), 6000);
+    const backoff = Math.min(8000, 1000 * 2 ** attempt);
     try {
       const res = await fetch(url, { ...options, signal: controller.signal });
       clearTimeout(timer);
+      clearTimeout(slowTimer);
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
         lastRes = res;
-        await new Promise((r) => setTimeout(r, 1000));
+        emitNetworkStatus('retrying');
+        const retryAfter = Number(res.headers.get('Retry-After')) || 0;
+        await new Promise((r) => setTimeout(r, Math.max(backoff, retryAfter * 1000)));
         continue;
       }
+      emitNetworkStatus(res.status >= 500 ? 'server_busy' : 'ok');
       return res;
     } catch {
       clearTimeout(timer);
+      clearTimeout(slowTimer);
       if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 1000));
+        emitNetworkStatus('retrying');
+        await new Promise((r) => setTimeout(r, backoff));
         continue;
       }
+      emitNetworkStatus('failed');
       return lastRes;
     }
   }
   return lastRes;
+}
+
+// Admin data reads: wait for slow links / cold servers and retry; null response = could not load
+function adminGet(url, headers = {}) {
+  return fetchWithTimeoutAndRetry(url, { headers }, { timeoutMs: 30000, retries: 3 });
 }
 
 // AUTHENTICATION
@@ -823,9 +842,7 @@ export async function apiGetCompetition() {
     let res = null;
     try {
       const adminToken = getAdminAuthToken();
-      res = await fetch(`${API_BASE}/competition`, {
-        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
-      });
+      res = await adminGet(`${API_BASE}/competition`, adminToken ? { Authorization: `Bearer ${adminToken}` } : {});
     } catch {}
     if (res && res.ok) {
       const data = await safeJson(res);
@@ -843,6 +860,7 @@ export async function apiGetCompetition() {
       subjects: getStoredSubjects(),
       rounds: getStoredRounds(),
       rules: getStoredRules(),
+      fromCache: true, // server could not be reached: callers must not overwrite live data with this
     };
   } catch {
     return {
@@ -850,6 +868,7 @@ export async function apiGetCompetition() {
       subjects: getStoredSubjects(),
       rounds: getStoredRounds(),
       rules: getStoredRules(),
+      fromCache: true, // server could not be reached: callers must not overwrite live data with this
     };
   }
 }
@@ -879,25 +898,22 @@ export async function apiSaveCompetition(data) {
 export async function apiGetParticipants() {
   try {
     const adminToken = getAdminAuthToken();
-    let res = null;
-    try {
-      res = await fetch(`${API_BASE}/participants`, {
-        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
-      });
-    } catch {}
+    const res = await adminGet(`${API_BASE}/participants`, adminToken ? { Authorization: `Bearer ${adminToken}` } : {});
     if (res && res.ok) {
       const data = await safeJson(res);
       const deleted = getDeletedParticipantKeys();
-      if (Array.isArray(data)) return data.filter((p) => !isParticipantDeleted(p, deleted));
-      if (data && Array.isArray(data.participants)) return data.participants.filter((p) => !isParticipantDeleted(p, deleted));
+      const list = Array.isArray(data) ? data : (data && Array.isArray(data.participants) ? data.participants : null);
+      if (list) {
+        // An admin must get full records; an ID-less (public) list means the server could not verify
+        // the admin yet — keep what is on screen instead of showing 0 students
+        if (adminToken && list.length > 0 && !list.some((p) => p && (p.studentId || p.id))) return null;
+        return list.filter((p) => !isParticipantDeleted(p, deleted));
+      }
     }
-    if (!adminToken) return [];
-    const localList = getStoredParticipants() || [];
-    return localList.filter((p) => !isParticipantDeleted(p));
+    // Could not load (slow/failed network): null = keep the list already on screen
+    return null;
   } catch {
-    if (!getAdminAuthToken()) return [];
-    const localList = getStoredParticipants() || [];
-    return localList.filter((p) => !isParticipantDeleted(p));
+    return null;
   }
 }
 
@@ -914,9 +930,7 @@ export async function apiGetRegistrations(filters = {}) {
   // Query Server API (requires admin token)
   try {
     const query = new URLSearchParams(filters).toString();
-    const res = await fetch(`${API_BASE}/registrations?${query}`, {
-      headers: { Authorization: `Bearer ${getAdminAuthToken()}` },
-    });
+    const res = await adminGet(`${API_BASE}/registrations?${query}`, { Authorization: `Bearer ${getAdminAuthToken()}` });
     if (res && res.ok) {
       serverSucceeded = true;
       const data = await safeJson(res);
@@ -932,11 +946,8 @@ export async function apiGetRegistrations(filters = {}) {
     }
   } catch {}
 
-  // Fallback to LocalStorage only if the server was unreachable
-  if (!serverSucceeded && combined.length === 0) {
-    const local = getStoredParticipants() || [];
-    return local.filter((p) => !isParticipantDeleted(p, deleted));
-  }
+  // Could not load (slow/failed network): null = keep the list already on screen, never show a false 0
+  if (!serverSucceeded) return null;
 
   return combined;
 }
@@ -946,17 +957,19 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
   const cleanStatus = status === 'Approved' ? 'Approved' : status;
   const verifiedStatus = status === 'Approved' ? 'Verified' : status;
 
-  // Call Server API with fallbacks
+  // Call Server API with fallbacks (first call waits/retries on slow links and busy servers)
   const encodedId = encodeURIComponent(rawId);
+  let serverOk = false;
+  let serverError = '';
   try {
-    let res = await fetch(`${API_BASE}/registrations/${encodedId}/status`, {
+    let res = await fetchWithTimeoutAndRetry(`${API_BASE}/registrations/${encodedId}/status`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${getAdminAuthToken()}`,
       },
       body: JSON.stringify({ id: rawId, status: cleanStatus, notes }),
-    });
+    }, { timeoutMs: 30000, retries: 2 });
 
     if (!res || !res.ok) {
       res = await fetch(`${API_BASE}/participants/${encodedId}/status`, {
@@ -979,7 +992,22 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
         body: JSON.stringify({ id: rawId, status: cleanStatus, notes }),
       });
     }
-  } catch {}
+    if (res && res.ok) {
+      serverOk = true;
+    } else if (res) {
+      const data = await safeJson(res);
+      serverError = (data && data.error) || `Server responded ${res.status}`;
+    } else {
+      serverError = 'No response from the server (slow or no internet).';
+    }
+  } catch {
+    serverError = 'No response from the server (slow or no internet).';
+  }
+
+  if (!serverOk) {
+    // Do not pretend it worked: nothing was saved on the server
+    return { success: false, id: rawId, error: serverError };
+  }
 
   // 3. Keep localStorage & events synchronized
   try {
@@ -1356,7 +1384,7 @@ export async function apiGetQuestions(params = {}, { strict = false } = {}) {
     const query = new URLSearchParams(params).toString();
     const headers = { Authorization: `Bearer ${adminToken}` };
 
-    const res = await fetch(`${API_BASE}/questions?${query}`, { headers });
+    const res = await adminGet(`${API_BASE}/questions?${query}`, headers);
     if (res && (res.status === 401 || res.status === 403)) {
       return strict ? null : [];
     }
