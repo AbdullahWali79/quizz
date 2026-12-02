@@ -961,6 +961,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
   const encodedId = encodeURIComponent(rawId);
   let serverOk = false;
   let serverError = '';
+  let studentMissing = false;
   try {
     let res = await fetchWithTimeoutAndRetry(`${API_BASE}/registrations/${encodedId}/status`, {
       method: 'PUT',
@@ -997,6 +998,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
     } else if (res) {
       const data = await safeJson(res);
       serverError = (data && data.error) || `Server responded ${res.status}`;
+      if (res.status === 404) studentMissing = true;
     } else {
       serverError = 'No response from the server (slow or no internet).';
     }
@@ -1006,7 +1008,7 @@ export async function apiUpdateRegistrationStatus(id, status, notes = '') {
 
   if (!serverOk) {
     // Do not pretend it worked: nothing was saved on the server
-    return { success: false, id: rawId, error: serverError };
+    return { success: false, id: rawId, error: serverError, studentMissing };
   }
 
   // 3. Keep localStorage & events synchronized

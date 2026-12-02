@@ -326,6 +326,20 @@ async function persistAttemptChanges(db) {
 // A participant registered on this instance in the last few minutes may not be in Supabase yet
 const PENDING_SYNC_WINDOW_MS = 10 * 60 * 1000;
 
+// Remove "new registration" bell items that belong to students who no longer exist
+function dropRegistrationNotificationsFor(db, keys) {
+  const clean = new Set([...keys].map((k) => String(k || '').trim().toLowerCase()).filter(Boolean));
+  if (clean.size === 0 || !Array.isArray(db.adminRegistrationNotifications)) return 0;
+  const before = db.adminRegistrationNotifications.length;
+  db.adminRegistrationNotifications = db.adminRegistrationNotifications.filter((n) => {
+    if (!n) return false;
+    const sid = String(n.studentId || '').trim().toLowerCase();
+    const pid = String(n.participantId || '').trim().toLowerCase();
+    return !((sid && clean.has(sid)) || (pid && clean.has(pid)));
+  });
+  return before - db.adminRegistrationNotifications.length;
+}
+
 // Fields whose authoritative value lives in the Supabase participants table columns
 const CLOUD_PARTICIPANT_FIELDS = [
   'id', 'studentId', 'fullName', 'email', 'phone', 'mobile', 'department', 'degreeProgram',
@@ -3663,6 +3677,10 @@ app.get('/api/admin/registration-notifications', requirePermission('approve_regi
     const sidKey = String(n.studentId || '').trim().toLowerCase();
     const pidKey = String(n.participantId || '').trim().toLowerCase();
     const matched = (sidKey && participantMap.get(sidKey)) || (pidKey && participantMap.get(pidKey));
+    if (!matched) {
+      const createdMs = new Date(n.createdAt || n.registeredAt || 0).getTime() || 0;
+      if (Date.now() - createdMs > PENDING_SYNC_WINDOW_MS) continue; // student was deleted
+    }
     if (scoped) {
       if (matched) {
         if (!isParticipantInScope(matched, scoped)) continue;
@@ -4144,7 +4162,13 @@ const handleUpdateRegistrationStatus = async (req, res) => {
   }
 
   if (index === -1) {
-    return res.status(404).json({ error: 'Candidate registration not found.' });
+    if (dropRegistrationNotificationsFor(db, [cleanId, targetIdParam]) > 0) {
+      await persistDB(db);
+    }
+    return res.status(404).json({
+      error: 'This student no longer exists (the account was deleted). Ask the student to register again.',
+      studentMissing: true,
+    });
   }
 
   const scopedDepts = getScopedDepartments(req.user);
@@ -4525,6 +4549,7 @@ app.delete('/api/participants/:id', requirePermission('manage_students'), async 
 
   // Delete from Supabase first: the next refresh would otherwise bring the student back
   const supabaseError = await deleteParticipantsFromSupabase([...ids, ...studentIds]);
+  dropRegistrationNotificationsFor(db, [...ids, ...studentIds]);
 
   await persistDB(db);
 
@@ -4574,6 +4599,7 @@ app.post('/api/participants/bulk-delete', requirePermission('manage_students'), 
 
   db.participants = kept;
   const supabaseError = await deleteParticipantsFromSupabase([...allTargetKeys]);
+  dropRegistrationNotificationsFor(db, allTargetKeys);
   await persistDB(db);
 
   addAuditLog(req.user.username, 'PARTICIPANTS_BULK_DELETED', 'participant', `${deletedCount} candidates`);
@@ -4608,6 +4634,7 @@ app.delete('/api/participants', requireSuperAdmin, async (req, res) => {
     participants: participants.map((p) => ({ ...p })),
   };
   db.participants = [];
+  db.adminRegistrationNotifications = [];
   const supaAllErr = await deleteAllParticipantsFromSupabase();
   const supaIdsErr = allTargetKeys.length > 0 ? await deleteParticipantsFromSupabase(allTargetKeys) : null;
   await persistDB(db);

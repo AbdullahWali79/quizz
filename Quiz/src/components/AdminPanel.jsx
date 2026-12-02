@@ -539,6 +539,26 @@ export default function AdminPanel({
     setApprovingIds((prev) => ({ ...prev, [itemKey]: 'working' }));
     try {
       const result = await apiUpdateRegistrationStatus(targetId, 'Approved', 'Approved by admin via registration notification');
+      if (result && result.studentMissing) {
+        // The student was deleted: remove the stale bell item instead of failing silently
+        await apiDismissRegistrationNotification(notif.id, false, notif.studentId).catch(() => {});
+        setRegistrationNotifications((prev) =>
+          (prev || []).filter((n) => !(n.id === notif.id || (notif.studentId && n.studentId === notif.studentId)))
+        );
+        setPendingRegistrationsCount((c) => Math.max(0, c - 1));
+        setApprovingIds((prev) => {
+          const next = { ...prev };
+          delete next[itemKey];
+          return next;
+        });
+        showApprovalPopup({
+          type: 'error',
+          title: `${sName} no longer exists`,
+          text: 'This student account was deleted, so the notification was removed. Ask the student to register again.',
+        });
+        await refreshParticipantsList();
+        return;
+      }
       if (!result || !result.success) {
         throw new Error(result?.error || 'The server did not confirm the approval.');
       }
