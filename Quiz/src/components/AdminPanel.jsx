@@ -500,7 +500,7 @@ export default function AdminPanel({
     window.addEventListener('bob_student_registered_detected', handleCustomRegistered);
 
     syncRegistrationNotifications();
-    const interval = setInterval(syncRegistrationNotifications, 10000);
+    const interval = setInterval(syncRegistrationNotifications, 20000);
 
     return () => {
       window.removeEventListener('storage', handleRegStorage);
@@ -674,7 +674,7 @@ export default function AdminPanel({
     };
 
     checkLogins();
-    const interval = setInterval(checkLogins, 10000);
+    const interval = setInterval(checkLogins, 20000);
 
     return () => {
       window.removeEventListener('storage', handleStorageEvent);
@@ -1071,7 +1071,7 @@ export default function AdminPanel({
     };
 
     pollAlerts();
-    const interval = setInterval(pollAlerts, 8000);
+    const interval = setInterval(pollAlerts, 12000);
     return () => {
       window.removeEventListener('storage', handleStorageProctor);
       window.removeEventListener('bob_proctor_breach_detected', handleCustomProctor);

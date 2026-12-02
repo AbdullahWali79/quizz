@@ -1117,7 +1117,7 @@ export default function StudentPortal({
       if (inFlight || document.hidden || activeQuizAttemptRef.current) return;
       inFlight = true;
       try { await loadStudentDashboardData(); } finally { inFlight = false; }
-    }, 20000);
+    }, 30000);
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser)]);
 
@@ -1283,7 +1283,7 @@ export default function StudentPortal({
       }
     };
     pollLiveSchedule();
-    const interval = setInterval(pollLiveSchedule, 15000);
+    const interval = setInterval(pollLiveSchedule, 30000);
     return () => clearInterval(interval);
   }, [isOpen, Boolean(currentUser)]);
 

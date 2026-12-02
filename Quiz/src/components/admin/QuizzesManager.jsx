@@ -345,7 +345,7 @@ export default function QuizzesManager({ isDark = true }) {
 
   useEffect(() => {
     load();
-    const timer = setInterval(() => load(true), 15000);
+    const timer = setInterval(() => load(true), 30000);
     return () => clearInterval(timer);
   }, []);
 

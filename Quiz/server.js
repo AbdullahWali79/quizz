@@ -17,6 +17,8 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import {
   syncDbToSupabase,
+  getSettingsUpdatedAt,
+  noteSettingValue,
   syncParticipantToSupabase,
   loadDbFromSupabase,
   getSupabaseServerClient,
@@ -118,7 +120,9 @@ let lastSnapshotSeenAt = 0;    // updated_at of the Supabase snapshot we last lo
 let lastCloudRefreshAt = 0;
 let cloudRefreshInFlight = null;
 let hasHydratedFromSupabase = false;
-const CLOUD_REFRESH_INTERVAL_MS = 8000;
+// Idle background refresh per server instance. Every write path forces its own refresh, so this only
+// bounds how stale a read can be; 8s cost a lot of Supabase disk IO for no visible gain.
+const CLOUD_REFRESH_INTERVAL_MS = 20000;
 const SUPABASE_REFRESH_WAIT_MS = 12000;
 
 // ====================================================================
@@ -404,6 +408,64 @@ function normalizeStudentMenuVisibility(raw) {
   };
 }
 
+// competition_settings rows cached per instance: { key -> { updatedAt, value } }
+const SETTINGS_FETCHERS = {
+  sub_admins: getSubAdminsFromSupabase,
+  admin_credentials: getAdminCredentialsFromSupabase,
+  subjects: getSubjectsFromSupabase,
+  quizzes: getQuizzesFromSupabase,
+  question_bank: getQuestionBankFromSupabase,
+  ai_provider_config: getAiProviderConfigFromSupabase,
+  student_menu_visibility: getStudentMenuVisibilityFromSupabase,
+};
+const settingsCache = new Map();
+
+// Download only the settings whose updated_at moved since the last refresh.
+// Returns { values: key -> latest known value (null when unknown), changed: Set of keys fetched now, stampsOk }
+async function loadChangedSettings() {
+  const stamps = await getSettingsUpdatedAt();
+  const stampsOk = stamps !== undefined;
+  const keys = Object.keys(SETTINGS_FETCHERS);
+  const toFetch = [];
+  for (const k of keys) {
+    const cached = settingsCache.get(k);
+    if (!stampsOk) {
+      toFetch.push(k); // cannot tell what changed: read everything (old behaviour)
+    } else if (!(k in stamps)) {
+      settingsCache.set(k, { updatedAt: null, value: null }); // row does not exist
+    } else if (!cached || cached.updatedAt !== stamps[k] || cached.value === null) {
+      toFetch.push(k);
+    }
+  }
+  const fetched = await Promise.all(toFetch.map((k) => SETTINGS_FETCHERS[k]().catch(() => null)));
+  const changed = new Set();
+  toFetch.forEach((k, i) => {
+    const v = fetched[i];
+    const ok = k === 'ai_provider_config' ? v !== undefined : v !== null && v !== undefined;
+    if (!ok) return; // failed: keep whatever this instance already holds
+    settingsCache.set(k, { updatedAt: stampsOk ? stamps[k] : undefined, value: v });
+    changed.add(k);
+  });
+  const values = {};
+  for (const k of keys) {
+    const c = settingsCache.get(k);
+    values[k] = c && c.value !== undefined ? c.value : null;
+  }
+  return { values, changed, stampsOk };
+}
+
+// Snapshots leave question text out of attempts; rebuild it from the bank
+function rehydrateAttemptQuestions(db) {
+  if (!db || !Array.isArray(db.attempts)) return;
+  let lookup = null;
+  for (const a of db.attempts) {
+    if (!a || (Array.isArray(a.allocatedQuestions) && a.allocatedQuestions.length > 0)) continue;
+    if (!Array.isArray(a.allocatedQuestionIds) || a.allocatedQuestionIds.length === 0) continue;
+    lookup = lookup || buildQuestionLookup(db);
+    a.allocatedQuestions = rebuildAllocatedQuestions(a, lookup);
+  }
+}
+
 async function doRefreshFromSupabase() {
   if (!getSupabaseServerClient()) {
     hasHydratedFromSupabase = true;
@@ -411,32 +473,31 @@ async function doRefreshFromSupabase() {
   }
   let snapshotReplaced = false;
   try {
-    const [remoteAt, cloudParticipants, cloudSubAdmins, cloudAdminCreds, cloudSubjects, cloudQuizzes, cloudQuestionBank, cloudAiCfg, cloudStudentMenus] = await Promise.all([
+    const [remoteAt, cloudParticipants, settings] = await Promise.all([
       getSnapshotUpdatedAt(),
       loadParticipantsFromSupabase(),
-      getSubAdminsFromSupabase(),
-      getAdminCredentialsFromSupabase(),
-      getSubjectsFromSupabase(),
-      getQuizzesFromSupabase(),
-      getQuestionBankFromSupabase(),
-      getAiProviderConfigFromSupabase(),
-      getStudentMenuVisibilityFromSupabase(),
+      loadChangedSettings(),
     ]);
+    const sv = settings.values;
+    const fresh = (k) => settings.changed.has(k);
+    const cloudSubAdmins = Array.isArray(sv.sub_admins) ? sv.sub_admins : null;
+    const cloudAdminCreds = sv.admin_credentials || null;
+    const cloudSubjects = Array.isArray(sv.subjects) ? sv.subjects : null;
+    const cloudQuizzes = Array.isArray(sv.quizzes) ? sv.quizzes : null;
+    const cloudQuestionBank = sv.question_bank || null;
+    const cloudStudentMenus = sv.student_menu_visibility || null;
     const anyCloudSuccess =
       (remoteAt !== null && remoteAt !== undefined) ||
       cloudParticipants !== null ||
-      cloudSubAdmins !== null ||
-      cloudAdminCreds !== null ||
-      cloudSubjects !== null ||
-      cloudQuizzes !== null ||
-      cloudQuestionBank !== null;
+      settings.stampsOk ||
+      settings.changed.size > 0;
 
     if (remoteAt && remoteAt > lastSnapshotSeenAt && remoteAt > lastLocalWriteAt) {
       const snapshot = await loadDbFromSupabase({
-        subAdmins: Array.isArray(cloudSubAdmins) ? cloudSubAdmins : undefined,
+        subAdmins: cloudSubAdmins || undefined,
         adminCreds: cloudAdminCreds || undefined,
-        subjects: Array.isArray(cloudSubjects) ? cloudSubjects : undefined,
-        quizzes: Array.isArray(cloudQuizzes) ? cloudQuizzes : undefined,
+        subjects: cloudSubjects || undefined,
+        quizzes: cloudQuizzes || undefined,
         questionBank: cloudQuestionBank || undefined,
       });
       if (snapshot && typeof snapshot === 'object') {
@@ -461,6 +522,7 @@ async function doRefreshFromSupabase() {
         if (Array.isArray(preservedQuestions)) cachedDB.questions = preservedQuestions;
         if (Array.isArray(preservedPublished)) cachedDB.publishedQuestions = preservedPublished;
         if (preservedMenus) cachedDB.studentMenuVisibility = preservedMenus;
+        rehydrateAttemptQuestions(cachedDB);
         lastSnapshotSeenAt = remoteAt;
       }
     }
@@ -468,30 +530,38 @@ async function doRefreshFromSupabase() {
     if (cloudParticipants) {
       db.participants = mergeParticipantsFromCloud(db.participants, cloudParticipants);
     }
-    if (Array.isArray(cloudSubAdmins) && Date.now() - lastSubAdminWriteAt >= 2000) {
-      db.subAdmins = cloudSubAdmins;
+    // Apply a setting when it was just downloaded (it changed in the cloud) or a new snapshot was loaded.
+    // Copies are applied so in-place edits never alter the cached cloud value.
+    const take = (k) => fresh(k) || snapshotReplaced;
+    const copy = (v) => (v && typeof v === 'object' ? structuredClone(v) : v);
+    if (cloudSubAdmins && take('sub_admins') && Date.now() - lastSubAdminWriteAt >= 2000) {
+      db.subAdmins = copy(cloudSubAdmins);
     }
-    if (cloudAdminCreds && Date.now() - lastAdminCredsWriteAt >= 2000) {
+    if (cloudAdminCreds && take('admin_credentials') && Date.now() - lastAdminCredsWriteAt >= 2000) {
       if (cloudAdminCreds.adminEmail) db.adminEmail = cloudAdminCreds.adminEmail;
       if (cloudAdminCreds.adminPasswordHash) db.adminPasswordHash = cloudAdminCreds.adminPasswordHash;
     }
-    if (Array.isArray(cloudSubjects) && Date.now() - lastSubjectsWriteAt >= 2000) {
-      db.subjects = cloudSubjects;
+    if (cloudSubjects && take('subjects') && Date.now() - lastSubjectsWriteAt >= 2000) {
+      db.subjects = copy(cloudSubjects);
+      noteSettingValue('subjects', { list: cloudSubjects });
     }
-    if (Array.isArray(cloudQuizzes) && Date.now() - lastQuizzesWriteAt >= 2000) {
-      db.quizzes = cloudQuizzes;
+    if (cloudQuizzes && take('quizzes') && Date.now() - lastQuizzesWriteAt >= 2000) {
+      db.quizzes = copy(cloudQuizzes);
+      noteSettingValue('quizzes', { list: cloudQuizzes });
     }
-    if (cloudQuestionBank && Array.isArray(cloudQuestionBank.questions) && Date.now() - lastQuestionsWriteAt >= 2000) {
-      db.questions = cloudQuestionBank.questions.map(normalizeQuestion).filter(Boolean);
+    if (cloudQuestionBank && Array.isArray(cloudQuestionBank.questions) && take('question_bank') && Date.now() - lastQuestionsWriteAt >= 2000) {
+      db.questions = copy(cloudQuestionBank.questions).map(normalizeQuestion).filter(Boolean);
       db.publishedQuestions = Array.isArray(cloudQuestionBank.publishedQuestions)
-        ? cloudQuestionBank.publishedQuestions
+        ? copy(cloudQuestionBank.publishedQuestions)
         : [];
     }
-    if (cloudAiCfg !== undefined) {
-      db.aiProviderConfig = cloudAiCfg;
+    if (take('ai_provider_config') && settingsCache.has('ai_provider_config')) {
+      const aiCfg = settingsCache.get('ai_provider_config').value;
+      if (aiCfg !== undefined && aiCfg !== null) db.aiProviderConfig = copy(aiCfg);
     }
-    if (cloudStudentMenus && Date.now() - lastStudentMenusWriteAt >= 2000) {
-      db.studentMenuVisibility = normalizeStudentMenuVisibility(cloudStudentMenus);
+    if (cloudStudentMenus && take('student_menu_visibility') && Date.now() - lastStudentMenusWriteAt >= 2000) {
+      db.studentMenuVisibility = normalizeStudentMenuVisibility(copy(cloudStudentMenus));
+      noteSettingValue('student_menu_visibility', db.studentMenuVisibility);
     }
     try {
       await refreshAttemptRows(db, { reapplyCache: snapshotReplaced });

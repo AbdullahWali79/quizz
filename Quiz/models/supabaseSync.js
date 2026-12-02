@@ -253,6 +253,93 @@ export async function getSnapshotUpdatedAt() {
 /**
  * Look up a single student participant directly in Supabase participants table
  */
+// One tiny query (keys + timestamps only, no values) so a refresh downloads only the settings that changed.
+// Returns { key: ms|null } or undefined when the request failed.
+export const REFRESHED_SETTING_KEYS = [
+  'sub_admins', 'admin_credentials', 'subjects', 'quizzes', 'question_bank',
+  'ai_provider_config', 'student_menu_visibility',
+];
+export async function getSettingsUpdatedAt() {
+  const client = getSupabaseServerClient();
+  if (!client) return undefined;
+  try {
+    const { data, error } = await client
+      .from('competition_settings')
+      .select('key, updated_at')
+      .in('key', REFRESHED_SETTING_KEYS);
+    if (error || !Array.isArray(data)) return undefined;
+    const out = {};
+    for (const row of data) {
+      if (row && row.key) out[row.key] = row.updated_at ? new Date(row.updated_at).getTime() || 0 : 0;
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
+// Settings written by the full-DB sync are re-written only when this instance's value really changed
+// (each blind re-write cost disk IO and could push an old copy over a newer one from another instance)
+const settingValueHashes = new Map();
+function hashSettingValue(value) {
+  try {
+    return crypto.createHash('sha1').update(JSON.stringify(value === undefined ? null : value)).digest('hex');
+  } catch {
+    return '';
+  }
+}
+export function noteSettingValue(key, value) {
+  settingValueHashes.set(key, hashSettingValue(value));
+}
+function settingChanged(key, value) {
+  return settingValueHashes.get(key) !== hashSettingValue(value);
+}
+
+// The snapshot is re-read by every server instance after each write, so keep it lean:
+// old logs/notifications are trimmed and question text inside attempts is rebuilt from the bank on load.
+const SNAPSHOT_LIMITS = {
+  auditLogs: 200,
+  scoringEvents: 100,
+  emailOutbox: 150,
+  buzzerEvents: 200,
+  documentSecurityLogs: 200,
+};
+const NOTIFICATIONS_PER_STUDENT = 25;
+const NOTIFICATIONS_TOTAL = 600;
+export function slimSnapshotForCloud(db) {
+  if (!db || typeof db !== 'object') return db;
+  const slim = { ...db };
+  for (const [field, limit] of Object.entries(SNAPSHOT_LIMITS)) {
+    if (Array.isArray(slim[field]) && slim[field].length > limit) slim[field] = slim[field].slice(0, limit);
+  }
+  if (Array.isArray(slim.notifications) && slim.notifications.length > NOTIFICATIONS_PER_STUDENT) {
+    const perStudent = new Map();
+    const kept = [];
+    for (const n of slim.notifications) {
+      if (!n) continue;
+      const k = String(n.studentId || '');
+      const c = perStudent.get(k) || 0;
+      if (c >= NOTIFICATIONS_PER_STUDENT) continue;
+      perStudent.set(k, c + 1);
+      kept.push(n);
+      if (kept.length >= NOTIFICATIONS_TOTAL) break;
+    }
+    slim.notifications = kept;
+  }
+  if (Array.isArray(slim.attempts)) {
+    slim.attempts = slim.attempts.map((a) => {
+      if (!a || !Array.isArray(a.allocatedQuestions)) return a;
+      const ids = Array.isArray(a.allocatedQuestionIds) && a.allocatedQuestionIds.length > 0
+        ? a.allocatedQuestionIds
+        : a.allocatedQuestions.map((q) => q && q.id).filter(Boolean);
+      if (ids.length === 0) return a;
+      const { allocatedQuestions, ...rest } = a;
+      return { ...rest, allocatedQuestionIds: ids };
+    });
+  }
+  return slim;
+}
+
 export async function getParticipantFromSupabase({ id, studentId, email, identifier }) {
   const client = getSupabaseServerClient();
   if (!client) return null;
@@ -446,6 +533,7 @@ export async function syncSubjectsToSupabase(subjects) {
       console.warn('⚠️ Supabase subjects sync warning:', error.message);
       return false;
     }
+    noteSettingValue('subjects', { list: subjects });
     return true;
   } catch (err) {
     console.warn('⚠️ Error syncing subjects to Supabase:', err.message);
@@ -492,6 +580,7 @@ export async function syncQuizzesToSupabase(quizzes) {
       console.warn('⚠️ Supabase quizzes sync warning:', error.message);
       return false;
     }
+    noteSettingValue('quizzes', { list: quizzes });
     return true;
   } catch (err) {
     console.warn('⚠️ Error syncing quizzes to Supabase:', err.message);
@@ -572,6 +661,7 @@ export async function syncStudentMenuVisibilityToSupabase(visibility) {
       console.warn('⚠️ Supabase student menu visibility sync warning:', error.message);
       return false;
     }
+    noteSettingValue('student_menu_visibility', visibility);
     return true;
   } catch (err) {
     console.warn('⚠️ Error syncing student menu visibility:', err.message);
@@ -775,7 +865,7 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
         .from('app_state_backup')
         .upsert({
           key: 'latest_full_snapshot',
-          data: db,
+          data: slimSnapshotForCloud(db),
           updated_at: updatedAtIso || new Date().toISOString()
         }, { onConflict: 'key' });
       if (snapErr) {
@@ -794,50 +884,27 @@ export async function syncDbToSupabase(db, updatedAtIso, { snapshotOnly = false 
     // Participants are not bulk-upserted here: a stale server copy would revert admin edits
     // and bring back deleted students. Single writes go through syncParticipantToSupabase().
 
-    // 3. Sync dynamic competition settings (schedule, buzzer state, details, subjects, quizzes) in parallel
+    // 3. Sync dynamic competition settings (schedule, buzzer state, details, subjects, quizzes) in parallel,
+    //    but only the ones whose value changed on this instance
     const settingsWrites = [];
     const nowIso = new Date().toISOString();
-    if (db.schedule) {
+    const queueSetting = (key, value) => {
+      if (!settingChanged(key, value)) return;
       settingsWrites.push(
         Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'schedule', value: db.schedule, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
+          client.from('competition_settings').upsert({ key, value, updated_at: nowIso }, { onConflict: 'key' })
+        ).then((r) => {
+          if (!r || !r.error) noteSettingValue(key, value);
+        }).catch(() => {})
       );
-    }
-    if (db.buzzerState) {
-      settingsWrites.push(
-        Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'buzzer_state', value: db.buzzerState, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
-      );
-    }
-    if (db.details) {
-      settingsWrites.push(
-        Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'details', value: db.details, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
-      );
-    }
-    if (Array.isArray(db.subjects)) {
-      settingsWrites.push(
-        Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'subjects', value: { list: db.subjects }, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
-      );
-    }
-    if (Array.isArray(db.quizzes)) {
-      settingsWrites.push(
-        Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'quizzes', value: { list: db.quizzes }, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
-      );
-    }
+    };
+    if (db.schedule) queueSetting('schedule', db.schedule);
+    if (db.buzzerState) queueSetting('buzzer_state', db.buzzerState);
+    if (db.details) queueSetting('details', db.details);
+    if (Array.isArray(db.subjects)) queueSetting('subjects', { list: db.subjects });
+    if (Array.isArray(db.quizzes)) queueSetting('quizzes', { list: db.quizzes });
     if (db.studentMenuVisibility && typeof db.studentMenuVisibility === 'object') {
-      settingsWrites.push(
-        Promise.resolve(
-          client.from('competition_settings').upsert({ key: 'student_menu_visibility', value: db.studentMenuVisibility, updated_at: nowIso }, { onConflict: 'key' })
-        ).catch(() => {})
-      );
+      queueSetting('student_menu_visibility', db.studentMenuVisibility);
     }
     if (settingsWrites.length > 0) {
       await Promise.all(settingsWrites);
