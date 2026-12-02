@@ -2187,13 +2187,68 @@ function readDB() {
   return cachedDB;
 }
 
+let snapshotSyncInFlight = null;
+let snapshotSyncNext = null; // { data, iso, snapshotOnly, promise, resolve }
+let immediateCloudSync = null;
+let immediateCloudSyncFull = false;
+
+function startSnapshotSync(data, iso, snapshotOnly) {
+  const run = syncDbToSupabase(data, iso, { snapshotOnly }).catch(() => {});
+  snapshotSyncInFlight = run.finally(() => {
+    snapshotSyncInFlight = null;
+    const next = snapshotSyncNext;
+    snapshotSyncNext = null;
+    if (next) {
+      startSnapshotSync(next.data, next.iso, next.snapshotOnly).then(next.resolve, next.resolve);
+    }
+  });
+  return snapshotSyncInFlight;
+}
+
+function queueSnapshotSync(data, iso, { snapshotOnly = false } = {}) {
+  if (!snapshotSyncInFlight) return startSnapshotSync(data, iso, snapshotOnly);
+  if (!snapshotSyncNext) {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    snapshotSyncNext = { data, iso, snapshotOnly, promise, resolve };
+  } else {
+    snapshotSyncNext.data = data;
+    snapshotSyncNext.iso = iso;
+    snapshotSyncNext.snapshotOnly = snapshotSyncNext.snapshotOnly && snapshotOnly;
+  }
+  return snapshotSyncNext.promise;
+}
+
+function scheduleCloudSync({ snapshotOnly = false } = {}) {
+  if (!snapshotOnly) immediateCloudSyncFull = true;
+  if (immediateCloudSync) return;
+  immediateCloudSync = setImmediate(() => {
+    immediateCloudSync = null;
+    const full = immediateCloudSyncFull;
+    immediateCloudSyncFull = false;
+    const data = cachedDB;
+    if (!data) return;
+    upsertDirtyAttempts(collectDirtyAttempts(data)).catch(() => {});
+    queueSnapshotSync(data, new Date(lastLocalWriteAt).toISOString(), { snapshotOnly: !full });
+  });
+}
+
+// A direct upload of the latest data makes a scheduled same-tick upload unnecessary
+function takeScheduledCloudSync() {
+  if (!immediateCloudSync) return null;
+  clearImmediate(immediateCloudSync);
+  immediateCloudSync = null;
+  const full = immediateCloudSyncFull;
+  immediateCloudSyncFull = false;
+  return { full };
+}
+
 function writeDB(data, { skipCloudSync = false } = {}) {
   cachedDB = data;
   lastLocalWriteAt = Date.now();
   const canSyncFullSnapshot = !getSupabaseServerClient() || hasHydratedFromSupabase;
-  if (!skipCloudSync && canSyncFullSnapshot) {
-    upsertDirtyAttempts(collectDirtyAttempts(data)).catch(() => {});
-    syncDbToSupabase(data, new Date(lastLocalWriteAt).toISOString()).catch(() => {});
+  if (!skipCloudSync && canSyncFullSnapshot && getSupabaseServerClient()) {
+    scheduleCloudSync();
   }
   if (!canSyncFullSnapshot) {
     return true;
@@ -2231,15 +2286,17 @@ async function persistDB(data, { snapshotOnly = false, backgroundOnLocal = false
   const dirtyAttempts = collectDirtyAttempts(data);
   writeDB(data, { skipCloudSync: true });
   const updatedAtIso = new Date(lastLocalWriteAt).toISOString();
+  const scheduled = takeScheduledCloudSync();
+  if (scheduled && scheduled.full) snapshotOnly = false;
   if (backgroundOnLocal && !process.env.VERCEL) {
     upsertDirtyAttempts(dirtyAttempts).catch(() => {});
-    syncDbToSupabase(data, updatedAtIso, { snapshotOnly }).catch(() => {});
+    queueSnapshotSync(data, updatedAtIso, { snapshotOnly });
     return;
   }
   try {
     await Promise.all([
       upsertDirtyAttempts(dirtyAttempts).catch(() => {}),
-      syncDbToSupabase(data, updatedAtIso, { snapshotOnly }),
+      queueSnapshotSync(data, updatedAtIso, { snapshotOnly }),
     ]);
   } catch {}
 }
@@ -6940,11 +6997,10 @@ app.post('/api/quiz/submit-answer', requireParticipant, (req, res) => {
     const isFinished = attempt.answers.length >= attempt.allocatedQuestionIds.length;
     if (isFinished) {
       finalizeAttemptResult(db, attempt, studentId);
-      await persistDB(db, { snapshotOnly: true });
-    } else {
-      // Only this attempt's own row is written: fast on slow links, and no other student's data is overwritten
-      await persistAttemptChanges(db);
     }
+    // Only this attempt's own row is written (also when it finishes): fast on slow links, no other
+    // student's data is overwritten, and the big snapshot is not rewritten for every student
+    await persistAttemptChanges(db);
 
     res.json({
       success: true,
@@ -7002,10 +7058,8 @@ app.post('/api/quiz/skip-question', requireParticipant, (req, res) => {
     const isFinished = totalQuestions > 0 && attempt.answers.length >= totalQuestions;
     if (isFinished) {
       finalizeAttemptResult(db, attempt, studentId);
-      await persistDB(db, { snapshotOnly: true });
-    } else {
-      await persistAttemptChanges(db);
     }
+    await persistAttemptChanges(db);
 
     res.json({
       success: true,
@@ -7092,7 +7146,7 @@ app.post('/api/quiz/finish', requireParticipant, (req, res) => {
     } else {
       ensureResultForFinishedAttempt(db, attempt);
     }
-    await persistDB(db, { snapshotOnly: true });
+    await persistAttemptChanges(db);
 
     const answers = attempt.answers || [];
     const totalQuestions = (attempt.allocatedQuestionIds || attempt.allocatedQuestions || []).length;
@@ -10234,14 +10288,13 @@ app.post('/api/proctor/report-infraction', requireParticipant, (req, res) => {
   };
 
   db.liveProctorAlerts = [alert, ...(db.liveProctorAlerts || [])].slice(0, 100);
-  writeDB(db);
-
   addAuditLog(student.studentId, 'PROCTOR_INFRACTION_DETECTED', 'proctor', alert.id, {
     fullName: student.fullName,
     email: student.email,
     infractionType: alert.infractionType,
     details: alert.details,
-  });
+  }, { persist: false });
+  writeDB(db);
 
   res.json({ success: true, alert });
 });
